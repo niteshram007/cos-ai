@@ -58,18 +58,40 @@ class Settings(BaseSettings):
     # is delayed by the same amount, so a coalesced notification is always covered by the fetch.
     webhook_dedupe_seconds: int = 10
 
-    # --- LLM / embeddings (used from Phase 1 onwards) ----------------------
+    # --- Ingestion (Phase 1) ---------------------------------------------
+    # "app": application permissions scoped by Exchange RBAC (recommended). "delegated": use the
+    # principal's own token (useful in a sandbox before RBAC scoping is set up).
+    graph_sync_auth: Literal["app", "delegated"] = "app"
+    # Well-known folder names synced for mail (delta runs per folder).
+    mail_sync_folders: CsvList = Field(default_factory=lambda: ["inbox", "sentitems"])
+    mail_backfill_days: int = 90
+    calendar_past_days: int = 90
+    calendar_future_days: int = 180
+    # Email domains treated as internal (defaults to the principal's own domain).
+    internal_domains: CsvList = Field(default_factory=list)
+
+    # --- LLM / embeddings ----------------------------------------------------
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-opus-5-5"
-    embedding_provider: Literal["voyage", "azure_openai", "local"] = "voyage"
+    chat_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    chat_max_tool_iterations: int = 8
+    # "voyage" (default), "local_hash" (dev/test only: NOT semantic), or "none" (full-text only).
+    embedding_provider: Literal["voyage", "local_hash", "none"] = "voyage"
+    embedding_model: str = "voyage-3.5"
     embedding_dim: int = 1024
+    voyage_api_key: str | None = None
 
     # --- Telemetry ---------------------------------------------------------
     otel_exporter_otlp_endpoint: str | None = None
     otel_service_name: str = "cos-api"
 
     @field_validator(
-        "graph_delegated_scopes", "allowed_user_emails", "allowed_user_oids", mode="before"
+        "graph_delegated_scopes",
+        "allowed_user_emails",
+        "allowed_user_oids",
+        "mail_sync_folders",
+        "internal_domains",
+        mode="before",
     )
     @classmethod
     def _split_csv(cls, v: object) -> object:

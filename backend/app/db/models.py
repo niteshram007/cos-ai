@@ -152,6 +152,7 @@ class SourceItem(UUIDPk, Timestamps, Base):
         ARRAY(UUID(as_uuid=True)), default=list, nullable=False
     )
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # events
     subject: Mapped[str | None] = mapped_column(Text)
     body_text: Mapped[str | None] = mapped_column(Text)
     web_link: Mapped[str | None] = mapped_column(Text)
@@ -164,6 +165,8 @@ class SourceItem(UUIDPk, Timestamps, Base):
     __table_args__ = (
         UniqueConstraint("principal_id", "source", "external_id"),
         Index("ix_source_items_principal_occurred", "principal_id", "occurred_at"),
+        Index("ix_source_items_principal_source_occurred", "principal_id", "source", "occurred_at"),
+        Index("ix_source_items_author", "author_person_id"),
         Index("ix_source_items_thread", "principal_id", "thread_id"),
         Index("ix_source_items_participants", "participant_person_ids", postgresql_using="gin"),
     )
@@ -222,3 +225,38 @@ class AuditLog(Base):
     hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
 
     __table_args__ = (Index("ix_audit_log_principal_ts", "principal_id", "ts"),)
+
+
+class Conversation(UUIDPk, Timestamps, Base):
+    """A chat thread between the principal and the agent."""
+
+    __tablename__ = "conversations"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str | None] = mapped_column(String(256))
+
+    __table_args__ = (Index("ix_conversations_principal_updated", "principal_id", "updated_at"),)
+
+
+class ConversationMessage(Base):
+    """One API-level message. `content` stores Claude content blocks exactly as returned (thinking
+    blocks included) so the history can be replayed unchanged."""
+
+    __tablename__ = "conversation_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # user | assistant
+    content: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
+    # Shown in the UI (user turns and final assistant text); tool-result turns are hidden.
+    visible: Mapped[bool] = mapped_column(default=True, nullable=False)
+    meta: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_conversation_messages_conv", "conversation_id", "id"),)

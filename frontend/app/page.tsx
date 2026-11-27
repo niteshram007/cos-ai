@@ -1,132 +1,155 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { AppShell } from "@/components/AppShell";
-import { api, ApiError, type Me } from "@/lib/api";
-
-type CheckState = { status: "idle" | "running" | "ok" | "error"; detail?: string };
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { Authed, Card, fmtTime, fmtWhen, useMe } from "@/components/Authed";
+import { api, type CalendarEvent, type MailSummary, type SourceStatus } from "@/lib/api";
 
 function greeting(now: Date) {
   const h = now.getHours();
   return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
-function CheckRow({
-  label,
-  hint,
-  state,
-  onRun,
-}: {
-  label: string;
-  hint: string;
-  state: CheckState;
-  onRun: () => void;
-}) {
-  const badge = {
-    idle: "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-    running: "bg-amber-100 text-amber-800",
-    ok: "bg-emerald-100 text-emerald-800",
-    error: "bg-rose-100 text-rose-800",
-  }[state.status];
+function EventRow({ e, now }: { e: CalendarEvent; now: number }) {
+  const live = new Date(e.start).getTime() <= now && (!e.end || new Date(e.end).getTime() > now);
+  const others = e.attendees.length;
   return (
-    <li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <div className="font-medium">{label}</div>
-        <div className="text-xs text-slate-500">{hint}</div>
-        {state.detail && <div className="mt-1 text-xs break-all text-slate-500">{state.detail}</div>}
+    <li className={`flex gap-4 py-3 ${e.is_cancelled ? "opacity-50" : ""}`}>
+      <div className="w-24 shrink-0 text-sm tabular-nums text-slate-500">
+        {e.is_all_day ? "All day" : `${fmtTime(e.start)}${e.end ? `–${fmtTime(e.end)}` : ""}`}
       </div>
-      <div className="flex items-center gap-2">
-        <span className={`rounded px-2 py-0.5 text-xs ${badge}`}>{state.status}</span>
-        <button
-          onClick={onRun}
-          disabled={state.status === "running"}
-          className="rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-900"
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          {live && <span className="h-2 w-2 rounded-full bg-emerald-500" aria-label="In progress" />}
+          <span className={`truncate font-medium ${e.is_cancelled ? "line-through" : ""}`}>
+            {e.subject ?? "(no title)"}
+          </span>
+        </div>
+        <div className="mt-0.5 text-xs text-slate-500">
+          {[e.location, others ? `${others} attendee${others > 1 ? "s" : ""}` : null, e.response === "notResponded" ? "Not responded" : null]
+            .filter(Boolean)
+            .join(" · ")}
+        </div>
+      </div>
+      {e.join_url && !e.is_cancelled && (
+        <a
+          href={e.join_url}
+          target="_blank"
+          rel="noreferrer"
+          className="self-center rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
         >
-          Run
-        </button>
-      </div>
+          Join
+        </a>
+      )}
     </li>
   );
 }
 
-export default function TodayPage() {
-  const router = useRouter();
-  const [me, setMe] = useState<Me | null>(null);
-  const [checks, setChecks] = useState<Record<string, CheckState>>({
-    delegated: { status: "idle" },
-    app: { status: "idle" },
-  });
-  const [webhook, setWebhook] = useState<Record<string, string> | null>(null);
+function MailRow({ m }: { m: MailSummary }) {
+  return (
+    <li className="py-3">
+      <a href={m.web_link ?? undefined} target="_blank" rel="noreferrer" className="block hover:opacity-80">
+        <div className="flex items-center gap-2">
+          {m.is_read === false && <span className="h-2 w-2 shrink-0 rounded-full bg-brand-600" aria-label="Unread" />}
+          <span className={`truncate text-sm ${m.is_read === false ? "font-semibold" : ""}`}>
+            {m.from ?? m.from_email ?? "Unknown sender"}
+          </span>
+          {m.importance === "high" && <span className="text-xs text-rose-600">!</span>}
+          <span className="ml-auto shrink-0 text-xs text-slate-500">{fmtWhen(m.received)}</span>
+        </div>
+        <div className="truncate text-sm">{m.subject ?? "(no subject)"}</div>
+        {m.preview && <div className="truncate text-xs text-slate-500">{m.preview}</div>}
+      </a>
+    </li>
+  );
+}
+
+function Today() {
+  const me = useMe();
+  const [events, setEvents] = useState<CalendarEvent[] | null>(null);
+  const [mail, setMail] = useState<MailSummary[] | null>(null);
+  const [sources, setSources] = useState<Record<string, SourceStatus> | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    api
-      .me()
-      .then(setMe)
-      .catch((err) => {
-        if (err instanceof ApiError && err.status === 401) router.replace("/login");
-      });
-  }, [router]);
-
-  useEffect(() => {
-    if (me) api.webhookConfig().then(setWebhook).catch(() => setWebhook(null));
-  }, [me]);
-
-  const run = useCallback(async (key: "delegated" | "app") => {
-    setChecks((c) => ({ ...c, [key]: { status: "running" } }));
-    try {
-      const res = key === "delegated" ? await api.graphDelegated() : await api.graphApp();
-      const user = res.user as { displayName?: string } | undefined;
-      setChecks((c) => ({ ...c, [key]: { status: "ok", detail: `Graph returned ${user?.displayName ?? "user"}` } }));
-    } catch (err) {
-      const detail = err instanceof ApiError ? JSON.stringify(err.detail) : String(err);
-      setChecks((c) => ({ ...c, [key]: { status: "error", detail } }));
-    }
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
   }, []);
 
-  const logout = useCallback(async () => {
-    await api.logout().catch(() => undefined);
-    router.replace("/login");
-  }, [router]);
-
-  if (!me) {
-    return <div className="p-8 text-sm text-slate-500">Loading…</div>;
-  }
+  useEffect(() => {
+    api.calendarDay().then((r) => setEvents(r.events)).catch(() => setEvents([]));
+    api.recentMail(8).then((r) => setMail(r.messages)).catch(() => setMail([]));
+    api.sources().then((r) => setSources(r.sources)).catch(() => setSources(null));
+  }, []);
 
   const firstName = (me.display_name ?? me.email).split(" ")[0];
+  const notConnected = sources && !sources.mail.connected && !sources.calendar.connected;
+  const syncing = sources && (!sources.mail.backfill_complete || !sources.calendar.backfill_complete);
 
   return (
-    <AppShell me={me} onLogout={logout}>
+    <>
       <h1 className="text-2xl font-semibold">
         {greeting(new Date())}, {firstName}
       </h1>
       <p className="mt-1 text-sm text-slate-500">
-        Your daily brief appears here once mail and calendar ingestion is live (Phase 1).
+        {new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })}
       </p>
 
-      <section className="mt-8 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="text-base font-semibold">Microsoft 365 connection</h2>
-        <ul className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
-          <CheckRow
-            label="Delegated access (as you)"
-            hint="GET /me with your signed-in token — used for actions taken on your behalf."
-            state={checks.delegated}
-            onRun={() => run("delegated")}
-          />
-          <CheckRow
-            label="Application access (background sync)"
-            hint="GET /users/{id} with the app token — used by background ingestion."
-            state={checks.app}
-            onRun={() => run("app")}
-          />
-        </ul>
-        {webhook && (
-          <div className="mt-4 rounded-md bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-400">
-            <div>Webhook: {webhook.notification_url}</div>
-            <div>Lifecycle: {webhook.lifecycle_url}</div>
-          </div>
-        )}
-      </section>
-    </AppShell>
+      {notConnected && (
+        <div className="mt-6 rounded-xl border border-brand-100 bg-brand-50 p-4 text-sm dark:border-slate-800 dark:bg-slate-900">
+          Connect Outlook mail and calendar to get started.{" "}
+          <Link href="/settings" className="font-medium text-brand-700 underline dark:text-brand-100">
+            Go to Settings
+          </Link>
+        </div>
+      )}
+      {!notConnected && syncing && (
+        <p className="mt-4 text-xs text-amber-700">Initial sync in progress — results will fill in shortly.</p>
+      )}
+
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card title="Today's meetings">
+          {events === null ? (
+            <p className="text-sm text-slate-500">Loading…</p>
+          ) : events.length === 0 ? (
+            <p className="text-sm text-slate-500">No meetings today.</p>
+          ) : (
+            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+              {events.map((e) => (
+                <EventRow key={e.id} e={e} now={now} />
+              ))}
+            </ul>
+          )}
+        </Card>
+        <Card
+          title="Inbox"
+          action={
+            <Link href="/ask" className="text-xs text-brand-700 hover:underline dark:text-brand-100">
+              Ask about your inbox →
+            </Link>
+          }
+        >
+          {mail === null ? (
+            <p className="text-sm text-slate-500">Loading…</p>
+          ) : mail.length === 0 ? (
+            <p className="text-sm text-slate-500">No messages yet.</p>
+          ) : (
+            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+              {mail.map((m) => (
+                <MailRow key={m.id} m={m} />
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}
+
+export default function TodayPage() {
+  return (
+    <Authed>
+      <Today />
+    </Authed>
   );
 }

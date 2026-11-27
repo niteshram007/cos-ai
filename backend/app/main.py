@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.v1 import auth, diagnostics, webhooks
+from app.api.v1 import auth, chat, diagnostics, memory, webhooks
 from app.core.config import get_settings
 from app.core.logging import configure_logging, correlation_id
 from app.core.redis import get_redis
@@ -58,7 +58,7 @@ def create_app() -> FastAPI:
         log.exception("unhandled error", extra={"path": request.url.path})
         return JSONResponse({"detail": "internal_error"}, status_code=500)
 
-    for router in (auth.router, diagnostics.router, webhooks.router):
+    for router in (auth.router, chat.router, diagnostics.router, memory.router, webhooks.router):
         app.include_router(router, prefix="/api/v1")
 
     @app.get("/healthz", include_in_schema=False)

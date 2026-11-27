@@ -1,19 +1,34 @@
 """Connector SDK — the plug-in point for every data source (Microsoft first, internal tools later).
 
-A connector knows how to (1) declare the change-notification subscriptions it needs, (2) turn a
-notification into fetched, normalised items, and (3) run delta sync / backfill for correctness.
-Phase 1 implements the Microsoft mail and calendar connectors against this interface.
+A connector declares the change-notification subscriptions it wants, the sync cursors it keeps,
+and how to run one incremental sync round for a cursor. Notifications only *trigger* a sync
+round; the delta query is the single path that reads data, which keeps webhook and reconciler
+behaviour identical and makes missed notifications harmless.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import GraphSubscription, Principal, SyncState
+from app.db.models import Principal, SyncState
+
+if TYPE_CHECKING:
+    from app.connectors.microsoft.graph_client import GraphClient
+    from app.ingestion.pipeline import IngestionPipeline
+
+
+PersonRole = Literal["from", "to", "cc", "bcc", "organizer", "attendee"]
+
+
+@dataclass(frozen=True)
+class PersonRef:
+    email: str
+    name: str | None
+    role: PersonRole
 
 
 @dataclass(frozen=True)
@@ -27,21 +42,43 @@ class NormalizedItem:
     source: str
     external_id: str
     occurred_at: datetime
+    ends_at: datetime | None = None
     thread_id: str | None = None
     subject: str | None = None
     body_text: str | None = None
     web_link: str | None = None
-    author_email: str | None = None
-    participant_emails: list[str] = field(default_factory=list)
+    people: list[PersonRef] = field(default_factory=list)
     is_deleted: bool = False
-    raw: dict[str, Any] = field(default_factory=dict)
+    sensitivity: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def author(self) -> PersonRef | None:
+        return next((p for p in self.people if p.role in ("from", "organizer")), None)
 
 
 @dataclass
-class SyncResult:
-    items: list[NormalizedItem]
-    delta_link: str | None
+class SyncContext:
+    db: AsyncSession
+    graph: GraphClient
+    principal: Principal
+    pipeline: IngestionPipeline
+
+
+@dataclass
+class SyncStats:
+    upserted: int = 0
+    deleted: int = 0
+    unchanged: int = 0
+    pages: int = 0
+    completed: bool = True  # False when the round stopped early (resumes from checkpoint)
+
+    def add(self, other: SyncStats) -> None:
+        self.upserted += other.upserted
+        self.deleted += other.deleted
+        self.unchanged += other.unchanged
+        self.pages += other.pages
+        self.completed = self.completed and other.completed
 
 
 class Connector(Protocol):
@@ -49,18 +86,14 @@ class Connector(Protocol):
 
     def subscription_specs(self, principal: Principal) -> list[SubscriptionSpec]: ...
 
-    async def handle_notification(
-        self,
-        db: AsyncSession,
-        principal: Principal,
-        subscription: GraphSubscription,
-        change_type: str,
-        resource: str,
-    ) -> list[NormalizedItem]: ...
+    async def ensure_sync_states(self, ctx: SyncContext) -> list[SyncState]:
+        """Create the cursors this connector needs for the principal (idempotent)."""
+        ...
 
-    async def delta_sync(
-        self, db: AsyncSession, principal: Principal, state: SyncState
-    ) -> SyncResult: ...
+    async def sync(self, ctx: SyncContext, state: SyncState) -> SyncStats:
+        """Run one incremental round for a cursor: initial backfill on first run, resuming from
+        a checkpoint after interruption, otherwise from the stored delta link. Commits per page."""
+        ...
 
 
 _REGISTRY: dict[str, Connector] = {}

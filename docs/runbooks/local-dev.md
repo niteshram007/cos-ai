@@ -41,6 +41,24 @@ For option B with a tunnel pointed at :3000, set `SESSION_COOKIE_SECURE=true` (t
 3. **Application access → Run** shows your display name (app token, `GET /users/{id}`).
 4. Webhook handshake: `curl -X POST "${PUBLIC_BASE_URL}/api/v1/webhooks/graph?validationToken=hello"` returns `hello`.
 
+## 5. Phase 1: connect mail and calendar
+1. Choose the sync mode:
+   - **Sandbox without Exchange RBAC scoping yet:** set `GRAPH_SYNC_AUTH=delegated` and
+     `GRAPH_DELEGATED_SCOPES=User.Read,Mail.Read,Calendars.Read`, add those delegated permissions
+     to the app registration, then sign out and back in so the token includes them.
+   - **Recommended:** `GRAPH_SYNC_AUTH=app`, with Mail.Read and Calendars.Read granted through
+     Exchange RBAC for Applications ([graph-permissions.md](../graph-permissions.md) §3).
+2. Set `ANTHROPIC_API_KEY` (chat) and `VOYAGE_API_KEY` (semantic search; without it search is
+   full-text only).
+3. **Settings → Connect Microsoft 365.** A worker creates the webhooks (they need the public HTTPS
+   tunnel; if creation fails, data still syncs every 20 minutes) and starts the backfill.
+4. Watch **Settings → Data sources** until both show **Synced**. Then open **Today** and **Ask**.
+
+Exit checks for Phase 1:
+- A new email appears in **Today → Inbox** within about a minute (webhook) or 20 minutes (poll).
+- Deleting an email removes it; archiving it does not.
+- **Ask** answers "What's on my calendar today?" with citations that open Outlook.
+
 ## Tests
 ```bash
 make test     # backend tests start an embedded Postgres 16 + pgvector automatically

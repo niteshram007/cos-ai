@@ -7,7 +7,7 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 - **Local setup:** [docs/runbooks/local-dev.md](docs/runbooks/local-dev.md)
 - **Decisions:** [docs/adr/](docs/adr/)
 
-## Status: Phase 0 (foundations)
+## Status: Phase 1 (Outlook mail and calendar)
 
 | Area | State |
 |---|---|
@@ -17,11 +17,18 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 | Graph client: 429/`Retry-After`, 401 refresh, paging, delta, `$batch`, per-mailbox concurrency cap, host pinning | ✅ |
 | Webhook endpoint: validation handshake, clientState + tenant checks, burst coalescing, 202 + enqueue | ✅ |
 | Subscription manager: create, renew, lifecycle (`reauthorizationRequired`, `subscriptionRemoved`, `missed`) | ✅ |
-| Celery queues + beat (renewal every 15 min, delta reconciler every 20 min) | ✅ (connectors arrive in Phase 1) |
+| Celery queues + beat (renewal every 15 min, delta reconciler every 20 min) | ✅ |
 | Schema v1 + Alembic (pgvector HNSW, full-text search, append-only hash-chained audit log) | ✅ |
 | Connector SDK interface | ✅ |
 | Next.js dashboard: sign-in, Today page with Graph connectivity checks | ✅ |
 | Docker Compose, Nginx, CI | ✅ |
+| **Phase 1:** mail connector — per-folder delta sync (90-day backfill), archive-aware deletes, 410 resync | ✅ |
+| **Phase 1:** calendar connector — `calendarView` delta over a rolling window (recurrences expanded) | ✅ |
+| **Phase 1:** notifications trigger coalesced delta rounds; per-source sync lock; resumable checkpoints | ✅ |
+| **Phase 1:** ingestion pipeline — text clean-up, quoted-reply stripping, entity resolution (people, orgs), chunking, idempotent upserts | ✅ |
+| **Phase 1:** embeddings (Voyage, pluggable) + hybrid retrieval (full-text + pgvector, RRF, person/date filters) | ✅ |
+| **Phase 1:** Claude chat agent — read-only tools, streaming (SSE), citations, audit of every tool call, conversation history | ✅ |
+| **Phase 1:** dashboard — Today (meetings + inbox), Ask (chat), Settings (sources, time zone, Graph checks) | ✅ |
 
 ## Layout
 ```

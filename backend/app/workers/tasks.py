@@ -1,85 +1,224 @@
 """Celery tasks. Celery workers are synchronous, so each task runs its async body with
-`asyncio.run` and opens its own DB session (see app.db.session.worker_session)."""
+`asyncio.run` and opens its own DB session and Redis client (both are bound to an event loop)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine
+import uuid
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, TypeVar
 
+from redis.asyncio import Redis
 from sqlalchemy import select
 
 from app.audit.writer import write_audit
-from app.connectors.base import get_connector, registered_connectors
-from app.connectors.microsoft.factory import app_graph_client
+from app.connectors.microsoft.factory import sync_graph_client
 from app.connectors.microsoft.subscriptions import (
     create_subscription,
     renew_subscription,
     subscriptions_due,
 )
-from app.core.redis import get_redis
+from app.core.config import get_settings
 from app.db.models import GraphSubscription, Principal, SyncState
 from app.db.session import worker_session
+from app.ingestion.embeddings import get_embedder
+from app.ingestion.pipeline import embed_pending_chunks
+from app.ingestion.service import ensure_subscriptions, run_source_sync
 from app.workers.celery_app import celery_app
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
+
+TASK_SYNC = "sync.run"
+TASK_EMBED = "ingest.embed"
+SYNC_COALESCE_SECONDS = 5
+SYNC_LOCK_SECONDS = 15 * 60
 
 
 def run_async(coro: Coroutine[Any, Any, T]) -> T:
     return asyncio.run(coro)
 
 
+@asynccontextmanager
+async def worker_redis() -> AsyncIterator[Redis]:
+    redis = Redis.from_url(get_settings().redis_url, decode_responses=True)
+    try:
+        yield redis
+    finally:
+        await redis.aclose()
+
+
+async def enqueue_embedding(principal_id: uuid.UUID, item_ids: list[uuid.UUID]) -> None:
+    if get_embedder() is None:
+        return
+    celery_app.send_task(
+        TASK_EMBED,
+        kwargs={"principal_id": str(principal_id), "item_ids": [str(i) for i in item_ids]},
+    )
+
+
+async def request_sync(redis: Redis, principal_id: uuid.UUID | str, source: str) -> bool:
+    """Coalesce sync requests: the first request in a window schedules a run after the window,
+    so the run observes every change the window absorbed. Returns True if a run was scheduled."""
+    if not await redis.set(
+        f"syncq:{principal_id}:{source}", "1", nx=True, ex=SYNC_COALESCE_SECONDS
+    ):
+        return False
+    celery_app.send_task(
+        TASK_SYNC,
+        kwargs={"principal_id": str(principal_id), "source": source},
+        countdown=SYNC_COALESCE_SECONDS,
+    )
+    return True
+
+
 # --- notifications -----------------------------------------------------------
-async def _process_notification(
-    subscription_id: str, change_type: str, resource: str, resource_id: str
-) -> None:
-    async with worker_session() as db:
+async def _process_notification(subscription_id: str) -> None:
+    async with worker_session() as db, worker_redis() as redis:
         sub = await db.get(GraphSubscription, subscription_id)
         if sub is None:
             log.warning("notification for unknown subscription", extra={"sub": subscription_id})
             return
         sub.last_notification_at = datetime.now(timezone.utc)
-        connector = get_connector(sub.source)
-        if connector is None:
-            log.info("no connector registered yet", extra={"source": sub.source})
-            await db.commit()
-            return
-        principal = await db.get(Principal, sub.principal_id)
-        if principal is None:
-            return
-        items = await connector.handle_notification(db, principal, sub, change_type, resource)
-        # Phase 1: persist items via app.ingestion (normalise → resolve → chunk → embed).
-        log.info("notification processed", extra={"source": sub.source, "items": len(items)})
         await db.commit()
+        await request_sync(redis, sub.principal_id, sub.source)
 
 
 @celery_app.task(name="graph.process_notification", bind=True, max_retries=5)
 def process_notification(
     self: Any, subscription_id: str, change_type: str, resource: str, resource_id: str
 ) -> None:
+    # Notifications only trigger a delta round; the resource itself is never trusted or fetched.
     try:
-        run_async(_process_notification(subscription_id, change_type, resource, resource_id))
+        run_async(_process_notification(subscription_id))
     except Exception as exc:
         raise self.retry(exc=exc, countdown=min(2**self.request.retries * 10, 600)) from exc
 
 
-# --- lifecycle ---------------------------------------------------------------
-async def _lifecycle(subscription_id: str, event: str) -> None:
+# --- sync --------------------------------------------------------------------
+class SyncBusy(Exception):
+    pass
+
+
+async def _sync(principal_id: str, source: str) -> dict[str, Any]:
+    async with worker_redis() as redis:
+        lock_key = f"synclock:{principal_id}:{source}"
+        if not await redis.set(lock_key, "1", nx=True, ex=SYNC_LOCK_SECONDS):
+            raise SyncBusy(lock_key)
+        try:
+            async with worker_session() as db:
+                principal = await db.get(Principal, uuid.UUID(principal_id))
+                if principal is None:
+                    return {"skipped": "unknown principal"}
+                async with sync_graph_client(db, principal.id) as graph:
+                    stats = await run_source_sync(db, graph, principal, source, enqueue_embedding)
+                result = vars(stats)
+                log.info("sync round complete", extra={"source": source, **result})
+                return result
+        finally:
+            await redis.delete(lock_key)
+
+
+@celery_app.task(name=TASK_SYNC, bind=True, max_retries=20)
+def sync_run(self: Any, principal_id: str, source: str) -> dict[str, Any]:
+    try:
+        return run_async(_sync(principal_id, source))
+    except SyncBusy as exc:
+        # Another round is running; run again afterwards so changes after its start are seen.
+        raise self.retry(exc=exc, countdown=15) from exc
+    except Exception as exc:
+        log.exception("sync round failed", extra={"source": source})
+        raise self.retry(exc=exc, countdown=min(2**self.request.retries * 30, 1800)) from exc
+
+
+async def _delta_all() -> int:
     async with worker_session() as db:
+        pairs = (
+            await db.execute(select(SyncState.principal_id, SyncState.source).distinct())
+        ).all()
+    for principal_id, source in pairs:
+        celery_app.send_task(
+            TASK_SYNC, kwargs={"principal_id": str(principal_id), "source": source}
+        )
+    return len(pairs)
+
+
+@celery_app.task(name="sync.delta_all")
+def delta_all() -> int:
+    return run_async(_delta_all())
+
+
+async def _connect(principal_id: str) -> dict[str, Any]:
+    async with worker_session() as db, worker_redis() as redis:
+        principal = await db.get(Principal, uuid.UUID(principal_id))
+        if principal is None:
+            return {"error": "unknown principal"}
+        async with sync_graph_client(db, principal.id) as graph:
+            subscriptions = await ensure_subscriptions(db, graph, redis, principal)
+        await write_audit(
+            db,
+            action="sources.connect",
+            actor_type="system",
+            actor_id="worker",
+            principal_id=principal.id,
+            details={"subscriptions": subscriptions},
+        )
+        await db.commit()
+    for source in ("mail", "calendar"):
+        celery_app.send_task(TASK_SYNC, kwargs={"principal_id": principal_id, "source": source})
+    return {"subscriptions": subscriptions}
+
+
+@celery_app.task(name="sources.connect")
+def connect_sources(principal_id: str) -> dict[str, Any]:
+    return run_async(_connect(principal_id))
+
+
+# --- embeddings ----------------------------------------------------------------
+async def _embed(item_ids: list[str]) -> int:
+    embedder = get_embedder()
+    if embedder is None:
+        return 0
+    async with worker_session() as db:
+        return await embed_pending_chunks(db, embedder, [uuid.UUID(i) for i in item_ids])
+
+
+@celery_app.task(name=TASK_EMBED, bind=True, max_retries=8)
+def embed(self: Any, principal_id: str, item_ids: list[str]) -> int:
+    try:
+        return run_async(_embed(item_ids))
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=min(2**self.request.retries * 15, 1800)) from exc
+
+
+# --- lifecycle / maintenance ---------------------------------------------------
+async def _recreate(db: Any, graph: Any, redis: Redis, old: GraphSubscription) -> None:
+    await create_subscription(
+        db,
+        graph,
+        redis,
+        principal_id=old.principal_id,
+        source=old.source,
+        resource=old.resource,
+        change_types=old.change_types,
+    )
+
+
+async def _lifecycle(subscription_id: str, event: str) -> None:
+    async with worker_session() as db, worker_redis() as redis:
         sub = await db.get(GraphSubscription, subscription_id)
         if sub is None:
             return
-        async with app_graph_client(mailbox_key=str(sub.principal_id)) as graph:
+        async with sync_graph_client(db, sub.principal_id) as graph:
             if event == "reauthorizationRequired":
                 if not await renew_subscription(db, graph, sub):
-                    await _recreate(db, graph, sub)
+                    await _recreate(db, graph, redis, sub)
             elif event == "subscriptionRemoved":
                 sub.status = "removed"
-                await _recreate(db, graph, sub)
-            # Every lifecycle event may mean notifications were lost: reconcile with delta sync.
+                await _recreate(db, graph, redis, sub)
         await write_audit(
             db,
             action=f"graph.lifecycle.{event}",
@@ -89,19 +228,8 @@ async def _lifecycle(subscription_id: str, event: str) -> None:
             target=subscription_id,
         )
         await db.commit()
-    celery_app.send_task("sync.delta_all")
-
-
-async def _recreate(db: Any, graph: Any, old: GraphSubscription) -> None:
-    await create_subscription(
-        db,
-        graph,
-        get_redis(),
-        principal_id=old.principal_id,
-        source=old.source,
-        resource=old.resource,
-        change_types=old.change_types,
-    )
+        # Any lifecycle event may mean notifications were lost: reconcile with a delta round.
+        await request_sync(redis, sub.principal_id, sub.source)
 
 
 @celery_app.task(name="graph.lifecycle")
@@ -109,17 +237,16 @@ def lifecycle(subscription_id: str, event: str) -> None:
     run_async(_lifecycle(subscription_id, event))
 
 
-# --- maintenance -------------------------------------------------------------
 async def _renew_subscriptions() -> dict[str, int]:
     renewed = recreated = failed = 0
-    async with worker_session() as db:
+    async with worker_session() as db, worker_redis() as redis:
         for sub in await subscriptions_due(db, datetime.now(timezone.utc)):
             try:
-                async with app_graph_client(mailbox_key=str(sub.principal_id)) as graph:
+                async with sync_graph_client(db, sub.principal_id) as graph:
                     if await renew_subscription(db, graph, sub):
                         renewed += 1
                     else:
-                        await _recreate(db, graph, sub)
+                        await _recreate(db, graph, redis, sub)
                         recreated += 1
                 await db.commit()
             except Exception:
@@ -134,33 +261,3 @@ async def _renew_subscriptions() -> dict[str, int]:
 @celery_app.task(name="graph.renew_subscriptions")
 def renew_subscriptions() -> dict[str, int]:
     return run_async(_renew_subscriptions())
-
-
-async def _delta_all() -> int:
-    connectors = registered_connectors()
-    if not connectors:
-        return 0
-    runs = 0
-    async with worker_session() as db:
-        states = (await db.scalars(select(SyncState))).all()
-        for state in states:
-            connector = get_connector(state.source)
-            principal = await db.get(Principal, state.principal_id)
-            if connector is None or principal is None:
-                continue
-            try:
-                result = await connector.delta_sync(db, principal, state)
-                state.delta_link = result.delta_link or state.delta_link
-                state.last_synced_at = datetime.now(timezone.utc)
-                state.last_error = None
-                runs += 1
-            except Exception as exc:
-                state.last_error = str(exc)[:1000]
-                log.exception("delta sync failed", extra={"source": state.source})
-            await db.commit()
-    return runs
-
-
-@celery_app.task(name="sync.delta_all")
-def delta_all() -> int:
-    return run_async(_delta_all())

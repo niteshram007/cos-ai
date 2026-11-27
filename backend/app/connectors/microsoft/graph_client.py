@@ -60,6 +60,13 @@ class DeltaResult:
 
 
 @dataclass
+class DeltaPage:
+    items: list[dict[str, Any]]
+    next_link: str | None
+    delta_link: str | None
+
+
+@dataclass
 class BatchRequest:
     id: str
     method: str
@@ -195,8 +202,14 @@ class GraphClient:
             await self._sleep(_retry_after(response, attempt))
             attempt += 1
 
-    async def get_json(self, path_or_url: str, *, params: dict[str, Any] | None = None) -> Any:
-        return (await self.request("GET", path_or_url, params=params)).json()
+    async def get_json(
+        self,
+        path_or_url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        return (await self.request("GET", path_or_url, params=params, headers=headers)).json()
 
     # -- paging / delta -----------------------------------------------------
     async def iter_pages(
@@ -210,6 +223,27 @@ class GraphClient:
             if not next_link:
                 return
             page = await self.get_json(next_link)
+
+    async def delta_pages(
+        self,
+        path_or_link: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> AsyncIterator[DeltaPage]:
+        """Yield delta pages one at a time so callers can persist and checkpoint per page.
+        `path_or_link` is the initial delta path, a stored nextLink (resume) or a deltaLink."""
+        page = await self.get_json(path_or_link, params=params, headers=headers)
+        while True:
+            next_link = page.get("@odata.nextLink")
+            yield DeltaPage(
+                items=page.get("value", []),
+                next_link=next_link,
+                delta_link=page.get("@odata.deltaLink"),
+            )
+            if not next_link:
+                return
+            page = await self.get_json(next_link, headers=headers)
 
     async def delta(
         self, path_or_delta_link: str, *, params: dict[str, Any] | None = None

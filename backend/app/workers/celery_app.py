@@ -26,6 +26,9 @@ celery_app.conf.update(
         "graph.lifecycle": {"queue": "webhooks"},
         "graph.renew_subscriptions": {"queue": "maintenance"},
         "sync.delta_all": {"queue": "maintenance"},
+        "sync.run": {"queue": "ingestion"},
+        "sources.connect": {"queue": "ingestion"},
+        "ingest.embed": {"queue": "embedding"},
     },
     task_acks_late=True,  # redeliver if a worker dies mid-task; tasks must be idempotent
     task_reject_on_worker_lost=True,

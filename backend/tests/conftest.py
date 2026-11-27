@@ -28,6 +28,8 @@ os.environ.update(
         "SESSION_COOKIE_SECURE": "false",
         "ALLOWED_USER_EMAILS": CEO_EMAIL,
         "REDIS_URL": "redis://fake:6379/0",
+        "EMBEDDING_PROVIDER": "local_hash",
+        "ANTHROPIC_API_KEY": "test-key",
     }
 )
 
@@ -124,3 +126,13 @@ async def principal(db):
     )
     await db.commit()
     return p
+
+
+@pytest.fixture
+async def login(client, fake_redis, principal):
+    """Authenticate `client` as `principal`; returns the CSRF token."""
+    from app.auth.sessions import SessionStore
+
+    session_id, data = await SessionStore(fake_redis, 3600).create(principal.id)
+    client.cookies.set("cos_session", session_id)
+    return data.csrf_token

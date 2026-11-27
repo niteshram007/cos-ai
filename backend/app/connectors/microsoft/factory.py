@@ -43,3 +43,10 @@ def delegated_graph_client(db: AsyncSession, principal_id: uuid.UUID) -> GraphCl
         mailbox_key=str(principal_id),
         max_concurrency=settings.graph_max_concurrency_per_mailbox,
     )
+
+
+def sync_graph_client(db: AsyncSession, principal_id: uuid.UUID) -> GraphClient:
+    """Client used by ingestion, per GRAPH_SYNC_AUTH (app-only by default)."""
+    if get_settings().graph_sync_auth == "delegated":
+        return delegated_graph_client(db, principal_id)
+    return app_graph_client(mailbox_key=str(principal_id))

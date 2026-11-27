@@ -18,6 +18,7 @@ dependencies = [
   "celery[redis]>=5.4",
   "redis>=5.0",
   "cryptography>=42",
+  "anthropic>=2.14,<3",
 ]
 
 [project.optional-dependencies]
