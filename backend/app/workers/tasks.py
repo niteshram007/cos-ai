@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy import select
 
 from app.audit.writer import write_audit
+from app.connectors.base import registered_connectors
 from app.connectors.microsoft.factory import sync_graph_client
 from app.connectors.microsoft.subscriptions import (
     create_subscription,
@@ -22,6 +23,7 @@ from app.connectors.microsoft.subscriptions import (
     subscriptions_due,
 )
 from app.core.config import get_settings
+from app.core.metrics import record_items, record_sync
 from app.db.models import GraphSubscription, Principal, SyncState
 from app.db.session import worker_session
 from app.ingestion.embeddings import get_embedder
@@ -34,6 +36,7 @@ T = TypeVar("T")
 
 TASK_SYNC = "sync.run"
 TASK_EMBED = "ingest.embed"
+TASK_INTEL_ITEMS = "intel.process_items"
 SYNC_COALESCE_SECONDS = 5
 SYNC_LOCK_SECONDS = 15 * 60
 
@@ -51,13 +54,13 @@ async def worker_redis() -> AsyncIterator[Redis]:
         await redis.aclose()
 
 
-async def enqueue_embedding(principal_id: uuid.UUID, item_ids: list[uuid.UUID]) -> None:
-    if get_embedder() is None:
-        return
-    celery_app.send_task(
-        TASK_EMBED,
-        kwargs={"principal_id": str(principal_id), "item_ids": [str(i) for i in item_ids]},
-    )
+async def on_items_changed(principal_id: uuid.UUID, item_ids: list[uuid.UUID]) -> None:
+    """Post-commit hook from the ingestion pipeline: embeddings + intelligence."""
+    kwargs = {"principal_id": str(principal_id), "item_ids": [str(i) for i in item_ids]}
+    if get_embedder() is not None:
+        celery_app.send_task(TASK_EMBED, kwargs=kwargs)
+    if get_settings().anthropic_api_key:
+        celery_app.send_task(TASK_INTEL_ITEMS, kwargs=kwargs)
 
 
 async def request_sync(redis: Redis, principal_id: uuid.UUID | str, source: str) -> bool:
@@ -113,8 +116,16 @@ async def _sync(principal_id: str, source: str) -> dict[str, Any]:
                 principal = await db.get(Principal, uuid.UUID(principal_id))
                 if principal is None:
                     return {"skipped": "unknown principal"}
-                async with sync_graph_client(db, principal.id) as graph:
-                    stats = await run_source_sync(db, graph, principal, source, enqueue_embedding)
+                try:
+                    async with sync_graph_client(db, principal.id) as graph:
+                        stats = await run_source_sync(
+                            db, graph, principal, source, on_items_changed
+                        )
+                except Exception:
+                    record_sync(source, "error")
+                    raise
+                record_sync(source, "ok")
+                record_items(source, stats.upserted)
                 result = vars(stats)
                 log.info("sync round complete", extra={"source": source, **result})
                 return result
@@ -167,8 +178,10 @@ async def _connect(principal_id: str) -> dict[str, Any]:
             details={"subscriptions": subscriptions},
         )
         await db.commit()
-    for source in ("mail", "calendar"):
-        celery_app.send_task(TASK_SYNC, kwargs={"principal_id": principal_id, "source": source})
+    for connector in registered_connectors():
+        celery_app.send_task(
+            TASK_SYNC, kwargs={"principal_id": principal_id, "source": connector.source}
+        )
     return {"subscriptions": subscriptions}
 
 
@@ -261,3 +274,322 @@ async def _renew_subscriptions() -> dict[str, int]:
 @celery_app.task(name="graph.renew_subscriptions")
 def renew_subscriptions() -> dict[str, int]:
     return run_async(_renew_subscriptions())
+
+
+async def _channel_subscribe(principal_id: str, team_id: str, channel_id: str) -> str:
+    from app.connectors.microsoft.teams import TeamsChannelConnector
+
+    spec = TeamsChannelConnector.channel_subscription(team_id, channel_id)
+    async with worker_session() as db, worker_redis() as redis:
+        principal = await db.get(Principal, uuid.UUID(principal_id))
+        if principal is None:
+            return "unknown principal"
+        try:
+            async with sync_graph_client(db, principal.id) as graph:
+                await create_subscription(
+                    db,
+                    graph,
+                    redis,
+                    principal_id=principal.id,
+                    source="teams_channel",
+                    resource=spec.resource,
+                    change_types=spec.change_types,
+                )
+            await db.commit()
+            result = "created"
+        except Exception as exc:  # webhooks are optional; the reconciler still syncs
+            await db.rollback()
+            log.warning("channel subscription failed", extra={"err": str(exc)[:200]})
+            result = "failed"
+    celery_app.send_task(
+        TASK_SYNC, kwargs={"principal_id": principal_id, "source": "teams_channel"}
+    )
+    return result
+
+
+@celery_app.task(name="sources.channel_subscribe")
+def channel_subscribe(principal_id: str, team_id: str, channel_id: str) -> str:
+    return run_async(_channel_subscribe(principal_id, team_id, channel_id))
+
+
+async def _unsubscribe(subscription_ids: list[str]) -> int:
+    from app.connectors.microsoft.subscriptions import delete_subscription
+
+    done = 0
+    async with worker_session() as db:
+        for sub_id in subscription_ids:
+            sub = await db.get(GraphSubscription, sub_id)
+            if sub is None:
+                continue
+            try:
+                async with sync_graph_client(db, sub.principal_id) as graph:
+                    await delete_subscription(db, graph, sub)
+                done += 1
+            except Exception:
+                log.exception("subscription delete failed", extra={"subscription_id": sub_id})
+                sub.status = "deleted"
+            await db.commit()
+    return done
+
+
+@celery_app.task(name="graph.unsubscribe")
+def unsubscribe(subscription_ids: list[str]) -> int:
+    return run_async(_unsubscribe(subscription_ids))
+
+
+# --- intelligence (Phase 3) ----------------------------------------------------
+async def _process_items(principal_id: str, item_ids: list[str]) -> dict[str, int]:
+    from app.intelligence.extraction import extract_item
+    from app.intelligence.llm import LLMRefusal, worker_llm
+    from app.intelligence.meetings import meetings_for_transcripts
+
+    ids = [uuid.UUID(i) for i in item_ids]
+    extracted = digests = 0
+    async with worker_session() as db, worker_llm() as llm:
+        principal = await db.get(Principal, uuid.UUID(principal_id))
+        if principal is None:
+            return {}
+        for meeting in await meetings_for_transcripts(db, ids):
+            celery_app.send_task(TASK_DIGEST, kwargs={"meeting_id": str(meeting.id)})
+            digests += 1
+        for item_id in ids:
+            try:
+                if await extract_item(db, llm, principal, item_id) is not None:
+                    extracted += 1
+                await db.commit()
+            except LLMRefusal:
+                await db.rollback()
+                log.info("extraction declined by model", extra={"item": str(item_id)})
+    return {"extracted": extracted, "digests_queued": digests}
+
+
+@celery_app.task(name=TASK_INTEL_ITEMS, bind=True, max_retries=5)
+def process_items(self: Any, principal_id: str, item_ids: list[str]) -> dict[str, int]:
+    try:
+        return run_async(_process_items(principal_id, item_ids))
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=min(2**self.request.retries * 30, 1800)) from exc
+
+
+TASK_DIGEST = "intel.digest"
+TASK_PREP = "intel.prep"
+
+
+async def _digest(meeting_id: str) -> bool:
+    from app.db.models import Meeting
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.meetings import generate_digest
+
+    async with worker_session() as db, worker_llm() as llm:
+        meeting = await db.get(Meeting, uuid.UUID(meeting_id))
+        if meeting is None:
+            return False
+        principal = await db.get(Principal, meeting.principal_id)
+        assert principal is not None
+        done = await generate_digest(db, llm, principal, meeting) is not None
+        await db.commit()
+        return done
+
+
+@celery_app.task(name=TASK_DIGEST, bind=True, max_retries=5)
+def digest(self: Any, meeting_id: str) -> bool:
+    try:
+        return run_async(_digest(meeting_id))
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=min(2**self.request.retries * 60, 1800)) from exc
+
+
+async def _prep(calendar_item_id: str) -> bool:
+    from app.db.models import SourceItem
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.meetings import generate_prep
+
+    async with worker_session() as db, worker_llm() as llm:
+        event = await db.get(SourceItem, uuid.UUID(calendar_item_id))
+        if event is None:
+            return False
+        principal = await db.get(Principal, event.principal_id)
+        assert principal is not None
+        await generate_prep(db, llm, principal, event)
+        await db.commit()
+        return True
+
+
+@celery_app.task(name=TASK_PREP, bind=True, max_retries=3)
+def prep(self: Any, calendar_item_id: str) -> bool:
+    try:
+        return run_async(_prep(calendar_item_id))
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=60) from exc
+
+
+async def _prep_upcoming() -> int:
+    from app.intelligence.meetings import meetings_needing_prep
+
+    async with worker_session() as db, worker_redis() as redis:
+        events = await meetings_needing_prep(db, datetime.now(timezone.utc))
+        queued = 0
+        for e in events:
+            if await redis.set(f"prepq:{e.id}", "1", nx=True, ex=30 * 60):
+                celery_app.send_task(TASK_PREP, kwargs={"calendar_item_id": str(e.id)})
+                queued += 1
+    return queued
+
+
+@celery_app.task(name="intel.prep_upcoming")
+def prep_upcoming() -> int:
+    if not get_settings().anthropic_api_key:
+        return 0
+    return run_async(_prep_upcoming())
+
+
+async def _digest_sweep() -> int:
+    from app.db.models import Meeting
+
+    async with worker_session() as db:
+        ids = list(
+            await db.scalars(
+                select(Meeting.id).where(
+                    Meeting.transcript_status == "available", Meeting.digest.is_(None)
+                )
+            )
+        )
+    for mid in ids:
+        celery_app.send_task(TASK_DIGEST, kwargs={"meeting_id": str(mid)})
+    return len(ids)
+
+
+@celery_app.task(name="intel.digest_sweep")
+def digest_sweep() -> int:
+    if not get_settings().anthropic_api_key:
+        return 0
+    return run_async(_digest_sweep())
+
+
+async def _daily_briefs() -> int:
+    from sqlalchemy import func
+
+    from app.db.models import Brief
+    from app.intelligence.brief import generate_brief, is_brief_due
+    from app.intelligence.llm import worker_llm
+
+    now = datetime.now(timezone.utc)
+    generated = 0
+    async with worker_session() as db, worker_redis() as redis:
+        principals = list(
+            await db.scalars(
+                select(Principal).where(Principal.id.in_(select(SyncState.principal_id)))
+            )
+        )
+        for principal in principals:
+            last = await db.scalar(
+                select(func.max(Brief.brief_date)).where(Brief.principal_id == principal.id)
+            )
+            if not is_brief_due(principal, now, last):
+                continue
+            if not await redis.set(f"brieflock:{principal.id}", "1", nx=True, ex=15 * 60):
+                continue
+            async with worker_llm() as llm:
+                brief = await generate_brief(db, llm, principal, now)
+            await db.commit()
+            generated += 1
+            if (principal.preferences or {}).get("brief_email"):
+                await _email_brief(db, principal, brief.content, brief.brief_date)
+    return generated
+
+
+async def _email_brief(db: Any, principal: Principal, content: str, day: Any) -> None:
+    """Self-addressed, CEO-enabled delivery: no approval needed, but audited."""
+    from app.actions.executor import execute
+    from app.connectors.microsoft.factory import delegated_graph_client
+
+    try:
+        async with delegated_graph_client(db, principal.id) as graph:
+            await execute(
+                db,
+                graph,
+                principal,
+                "send_email",
+                {
+                    "to": [principal.email],
+                    "cc": [],
+                    "subject": f"Your brief for {day:%A %d %B}",
+                    "body": content,
+                    "reply_to_id": None,
+                },
+            )
+        await write_audit(
+            db,
+            action="brief.emailed",
+            actor_type="system",
+            actor_id="worker",
+            principal_id=principal.id,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        log.exception("brief email failed")
+
+
+@celery_app.task(name="intel.daily_briefs")
+def daily_briefs() -> int:
+    if not get_settings().anthropic_api_key:
+        return 0
+    return run_async(_daily_briefs())
+
+
+# --- actions (Phase 4) -----------------------------------------------------------
+async def _expire_approvals() -> int:
+    from app.actions.service import expire_stale
+
+    async with worker_session() as db:
+        return await expire_stale(db)
+
+
+@celery_app.task(name="actions.expire_approvals")
+def expire_approvals() -> int:
+    return run_async(_expire_approvals())
+
+
+# --- retention (Phase 5) ---------------------------------------------------------
+async def _retention() -> dict[str, int]:
+    from datetime import timedelta
+
+    from sqlalchemy import delete
+
+    from app.db.models import Conversation, SourceItem
+
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    deleted_items = deleted_convs = 0
+    async with worker_session() as db:
+        if settings.retention_days > 0:
+            result = await db.execute(
+                delete(SourceItem).where(
+                    SourceItem.occurred_at < now - timedelta(days=settings.retention_days)
+                )
+            )
+            deleted_items = int(result.rowcount or 0)  # type: ignore[attr-defined]
+        if settings.conversation_retention_days > 0:
+            result = await db.execute(
+                delete(Conversation).where(
+                    Conversation.updated_at
+                    < now - timedelta(days=settings.conversation_retention_days)
+                )
+            )
+            deleted_convs = int(result.rowcount or 0)  # type: ignore[attr-defined]
+        if deleted_items or deleted_convs:
+            await write_audit(
+                db,
+                action="retention.purge",
+                actor_type="system",
+                actor_id="worker",
+                details={"items": deleted_items, "conversations": deleted_convs},
+            )
+        await db.commit()
+    return {"items": deleted_items, "conversations": deleted_convs}
+
+
+@celery_app.task(name="maintenance.retention")
+def retention() -> dict[str, int]:
+    return run_async(_retention())

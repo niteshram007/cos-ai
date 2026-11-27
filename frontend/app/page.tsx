@@ -3,7 +3,18 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Authed, Card, fmtTime, fmtWhen, useMe } from "@/components/Authed";
-import { api, type CalendarEvent, type MailSummary, type SourceStatus } from "@/lib/api";
+import { Markdown } from "@/components/Markdown";
+import { Badge, ErrorBox, RISK_LABELS, btn } from "@/components/ui";
+import {
+  api,
+  ApiError,
+  errorText,
+  type Brief,
+  type CalendarEvent,
+  type MailSummary,
+  type SourceStatus,
+  type TriageItem,
+} from "@/lib/api";
 
 function greeting(now: Date) {
   const h = now.getHours();
@@ -21,9 +32,12 @@ function EventRow({ e, now }: { e: CalendarEvent; now: number }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           {live && <span className="h-2 w-2 rounded-full bg-emerald-500" aria-label="In progress" />}
-          <span className={`truncate font-medium ${e.is_cancelled ? "line-through" : ""}`}>
+          <Link
+            href={`/meetings/${e.id}`}
+            className={`truncate font-medium hover:underline ${e.is_cancelled ? "line-through" : ""}`}
+          >
             {e.subject ?? "(no title)"}
-          </span>
+          </Link>
         </div>
         <div className="mt-0.5 text-xs text-slate-500">
           {[e.location, others ? `${others} attendee${others > 1 ? "s" : ""}` : null, e.response === "notResponded" ? "Not responded" : null]
@@ -61,6 +75,131 @@ function MailRow({ m }: { m: MailSummary }) {
         {m.preview && <div className="truncate text-xs text-slate-500">{m.preview}</div>}
       </a>
     </li>
+  );
+}
+
+function BriefCard() {
+  const [brief, setBrief] = useState<Brief | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.latestBrief().then((r) => setBrief(r.brief)).catch(() => setBrief(null));
+  }, []);
+
+  const generate = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setBrief((await api.generateBrief()).brief);
+    } catch (err) {
+      setError(
+        err instanceof ApiError && err.status === 503
+          ? "The AI service isn't configured on the server, so the brief can't be generated."
+          : errorText(err, "Couldn't generate the brief. Please try again."),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title={brief ? `Daily brief · ${new Date(brief.date + "T00:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}` : "Daily brief"}
+      action={
+        <button onClick={generate} disabled={busy} className={btn}>
+          {busy ? "Generating…" : brief ? "Refresh" : "Generate now"}
+        </button>
+      }
+    >
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {brief === undefined ? (
+        <p className="text-sm text-slate-500">Loading…</p>
+      ) : brief ? (
+        <Markdown text={brief.content} citations={brief.citations} />
+      ) : (
+        !error && <p className="text-sm text-slate-500">No brief yet. It is generated each morning, or generate one now.</p>
+      )}
+    </Card>
+  );
+}
+
+function TriageRow({ t, onDone }: { t: TriageItem; onDone: (id: string) => void }) {
+  return (
+    <li className="flex gap-3 py-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium">{t.from ?? "Unknown"}</span>
+          <Badge tone={t.score >= 70 ? "bad" : t.score >= 50 ? "warn" : "neutral"}>{t.score}</Badge>
+          <span className="ml-auto shrink-0 text-xs text-slate-500">{fmtWhen(t.received)}</span>
+        </div>
+        <a href={t.web_link ?? undefined} target="_blank" rel="noreferrer" className="block truncate text-sm hover:underline">
+          {t.subject ?? "(no subject)"}
+        </a>
+        {t.summary && <div className="text-xs text-slate-500">{t.summary}</div>}
+        {t.risk_flags.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {t.risk_flags.map((f) => (
+              <Badge key={f} tone="bad">
+                ⚠ {RISK_LABELS[f] ?? f}
+              </Badge>
+            ))}
+          </div>
+        )}
+      </div>
+      <button onClick={() => onDone(t.id)} className={`${btn} self-start`} aria-label={`Mark ${t.subject ?? "item"} done`}>
+        Done
+      </button>
+    </li>
+  );
+}
+
+function TriageCard() {
+  const [items, setItems] = useState<{ needs: TriageItem[]; important: TriageItem[] } | null>(null);
+
+  useEffect(() => {
+    api
+      .triage()
+      .then((r) => setItems({ needs: r.needs_reply, important: r.important }))
+      .catch(() => setItems({ needs: [], important: [] }));
+  }, []);
+
+  const done = async (id: string) => {
+    setItems((s) => s && { needs: s.needs.filter((x) => x.id !== id), important: s.important.filter((x) => x.id !== id) });
+    await api.markHandled(id).catch(() => undefined);
+  };
+
+  return (
+    <Card title="Needs your attention">
+      {items === null ? (
+        <p className="text-sm text-slate-500">Loading…</p>
+      ) : items.needs.length + items.important.length === 0 ? (
+        <p className="text-sm text-slate-500">Nothing waiting on you.</p>
+      ) : (
+        <>
+          {items.needs.length > 0 && (
+            <>
+              <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Needs your reply</h3>
+              <ul className="mb-3 divide-y divide-slate-200 dark:divide-slate-800">
+                {items.needs.slice(0, 8).map((t) => (
+                  <TriageRow key={t.id} t={t} onDone={done} />
+                ))}
+              </ul>
+            </>
+          )}
+          {items.important.length > 0 && (
+            <>
+              <h3 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Important</h3>
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+                {items.important.slice(0, 6).map((t) => (
+                  <TriageRow key={t.id} t={t} onDone={done} />
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      )}
+    </Card>
   );
 }
 
@@ -107,8 +246,20 @@ function Today() {
         <p className="mt-4 text-xs text-amber-700">Initial sync in progress — results will fill in shortly.</p>
       )}
 
+      <div className="mt-6 grid grid-cols-1 gap-6">
+        <BriefCard />
+      </div>
+
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card title="Today's meetings">
+        <TriageCard />
+        <Card
+          title="Today's meetings"
+          action={
+            <Link href="/meetings" className="text-xs text-brand-700 hover:underline dark:text-brand-100">
+              All meetings →
+            </Link>
+          }
+        >
           {events === null ? (
             <p className="text-sm text-slate-500">Loading…</p>
           ) : events.length === 0 ? (

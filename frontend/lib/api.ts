@@ -66,7 +66,133 @@ export type ChatEvent =
   | { type: "tool_start"; data: { name: string } }
   | { type: "tool_end"; data: { name: string } }
   | { type: "done"; data: { citations: Record<string, Citation> } }
-  | { type: "error"; data: { message: string } };
+  | { type: "error"; data: { message: string } }
+  | { type: "approval"; data: ApprovalCard };
+
+export type ApprovalCard = {
+  id: string;
+  tool: string;
+  summary: string;
+  warnings: string[];
+  payload: Record<string, unknown>;
+};
+
+export type SourceName = "mail" | "calendar" | "teams_chat" | "teams_channel" | "transcript" | "call";
+
+export type Brief = { date: string; content: string; citations: Record<string, Citation>; created_at: string };
+
+export type TriageItem = {
+  id: string;
+  source: string;
+  subject: string | null;
+  from: string | null;
+  received: string;
+  summary: string | null;
+  score: number;
+  priority: string;
+  category: string | null;
+  risk_flags: string[];
+  web_link: string | null;
+};
+
+export type Triage = Record<"needs_reply" | "important" | "fyi" | "low", TriageItem[]>;
+
+export type MeetingSummary = {
+  id: string;
+  subject: string | null;
+  start: string;
+  end: string | null;
+  is_cancelled: boolean | null;
+  is_online: boolean;
+  join_url: string | null;
+  location: string | null;
+  response: string | null;
+  web_link: string | null;
+  attendees: { name: string | null; email: string | null }[];
+  transcript_status: string | null;
+  has_prep: boolean;
+  has_digest: boolean;
+};
+
+export type PrepPack = {
+  summary: string;
+  suggested_objective: string;
+  attendees: { name: string; context: string }[];
+  open_items: { description: string; source_id: string | null }[];
+  talking_points: string[];
+  risks: string[];
+  sources?: Record<string, Citation>;
+};
+
+export type MeetingDigest = {
+  summary: string;
+  decisions: { description: string; decided_by: string | null }[];
+  action_items: { owner_name: string | null; owner_is_ceo: boolean; description: string; due_date: string | null }[];
+  open_questions: string[];
+  follow_up_email: { subject: string; body: string };
+};
+
+export type MeetingDetail = MeetingSummary & {
+  body: string;
+  prep: PrepPack | null;
+  prep_generated_at: string | null;
+  digest: MeetingDigest | null;
+  digest_generated_at: string | null;
+  transcripts: { id: string; subject: string | null; excerpt: string }[];
+  related: (Citation & { snippet: string })[];
+};
+
+export type Commitment = {
+  id: string;
+  direction: "i_owe" | "owed_to_me";
+  description: string;
+  counterparty: string | null;
+  due_date: string | null;
+  status: "open" | "done" | "dismissed";
+  origin: string;
+  confidence: number | null;
+  source: { id: string; subject: string | null; web_link: string | null; source: string } | null;
+  created_at: string;
+};
+
+export type Approval = {
+  id: string;
+  tool: string;
+  summary: string;
+  rationale: string | null;
+  warnings: string[];
+  payload: Record<string, unknown>;
+  edited: boolean;
+  status: string;
+  created_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  reject_reason: string | null;
+  source_item_ids: string[];
+};
+
+export type Notification = {
+  id: string;
+  kind: string;
+  title: string;
+  body: string | null;
+  link: string | null;
+  read: boolean;
+  created_at: string;
+};
+
+export type Preferences = {
+  timezone: string;
+  brief_time: string | null;
+  vip_emails: string[];
+  brief_email: boolean;
+};
+
+export type TeamsListing = {
+  teams: { id: string; name: string | null; channels: { id: string; name: string | null; membership: string | null; opted_in: boolean }[] }[];
+};
 
 export class ApiError extends Error {
   constructor(
@@ -165,9 +291,9 @@ export const api = {
     ),
   recentMail: (limit = 8) => request<{ messages: MailSummary[] }>(`/api/v1/mail/recent?limit=${limit}`),
   sources: () =>
-    request<{ sources: Record<"mail" | "calendar", SourceStatus>; timezone: string }>("/api/v1/sources"),
+    request<{ sources: Record<SourceName, SourceStatus>; timezone: string }>("/api/v1/sources"),
   connectMicrosoft: () => request<{ status: string }>("/api/v1/sources/microsoft/connect", { method: "POST" }),
-  syncNow: (source: "mail" | "calendar") =>
+  syncNow: (source: SourceName) =>
     request<{ status: string }>(`/api/v1/sources/${source}/sync`, { method: "POST" }),
   setTimezone: (timezone: string) =>
     request<{ timezone: string }>("/api/v1/me/preferences", {
@@ -186,7 +312,69 @@ export const api = {
   chat: (message: string, conversationId: string | null, onEvent: (e: ChatEvent) => void) =>
     streamEvents("/api/v1/chat", { message, conversation_id: conversationId }, onEvent),
 
+  // Phase 2
+  meetings: (when: "upcoming" | "past", days = 7) =>
+    request<{ meetings: MeetingSummary[] }>(`/api/v1/meetings?when=${when}&days=${days}`),
+  meeting: (id: string) => request<MeetingDetail>(`/api/v1/meetings/${id}`),
+  generatePrep: (id: string) =>
+    request<{ prep: PrepPack }>(`/api/v1/meetings/${id}/prep`, { method: "POST" }),
+  teamsChannels: () => request<TeamsListing>("/api/v1/teams/channels"),
+  optInChannel: (teamId: string, channelId: string, teamName: string, channelName: string) =>
+    request<{ status: string }>(`/api/v1/teams/channels/${encodeURIComponent(teamId)}/${encodeURIComponent(channelId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ team_name: teamName, channel_name: channelName }),
+    }),
+  optOutChannel: (teamId: string, channelId: string) =>
+    request<{ status: string }>(`/api/v1/teams/channels/${encodeURIComponent(teamId)}/${encodeURIComponent(channelId)}`, {
+      method: "DELETE",
+    }),
+
+  // Phase 3
+  latestBrief: () => request<{ brief: Brief | null }>("/api/v1/briefs/latest"),
+  generateBrief: () => request<{ brief: Brief }>("/api/v1/briefs/generate", { method: "POST" }),
+  triage: (days = 7) => request<Triage>(`/api/v1/inbox/triage?days=${days}`),
+  markHandled: (id: string) => request<{ handled: boolean }>(`/api/v1/inbox/${id}/handled`, { method: "POST" }),
+  commitments: (status: "open" | "done" | "dismissed" | "all" = "open") =>
+    request<Record<"i_owe" | "owed_to_me", Commitment[]>>(`/api/v1/commitments?status=${status}`),
+  updateCommitment: (id: string, patch: Partial<Pick<Commitment, "status" | "description" | "due_date">>) =>
+    request<{ id: string; status: string }>(`/api/v1/commitments/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  createCommitment: (body: { direction: Commitment["direction"]; description: string; counterparty_name?: string | null; due_date?: string | null }) =>
+    request<{ id: string }>("/api/v1/commitments", { method: "POST", body: JSON.stringify(body) }),
+  notifications: (unreadOnly = false) =>
+    request<{ notifications: Notification[] }>(`/api/v1/notifications?unread_only=${unreadOnly}`),
+  markNotificationsRead: () => request<{ updated: number }>("/api/v1/notifications/read", { method: "POST" }),
+  preferences: () => request<Preferences>("/api/v1/me/preferences"),
+  updatePreferences: (body: Partial<Omit<Preferences, "timezone">> & { timezone?: string }) =>
+    request<Preferences>("/api/v1/me/preferences", { method: "PATCH", body: JSON.stringify(body) }),
+
+  // Phase 4
+  approvals: (view: "pending" | "history" = "pending") =>
+    request<{ approvals: Approval[] }>(`/api/v1/approvals?view=${view}`),
+  approve: (id: string, payload?: Record<string, unknown>, remember = false) =>
+    request<Approval>(`/api/v1/approvals/${id}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ payload: payload ?? null, remember }),
+    }),
+  reject: (id: string, reason?: string) =>
+    request<Approval>(`/api/v1/approvals/${id}/reject`, { method: "POST", body: JSON.stringify({ reason: reason || null }) }),
+  policy: () => request<{ auto_allow: { tool: string; scope: string }[] }>("/api/v1/policy"),
+  deletePolicyRule: (index: number) =>
+    request<{ auto_allow: { tool: string; scope: string }[] }>(`/api/v1/policy/rules/${index}`, { method: "DELETE" }),
+
   browserTz,
 };
 
 export const loginUrl = (next = "/") => `/api/v1/auth/login?next=${encodeURIComponent(next)}`;
+
+/** Human-readable message for an API failure (FastAPI `detail` may be a string, list or object). */
+export function errorText(err: unknown, fallback = "Something went wrong."): string {
+  if (!(err instanceof ApiError)) return fallback;
+  const d = err.detail;
+  if (typeof d === "string") return `${d} (${err.status})`;
+  if (Array.isArray(d)) {
+    const msgs = d.map((x) => (x && typeof x === "object" && "msg" in x ? String((x as { msg: unknown }).msg) : String(x)));
+    return `${msgs.join("; ")} (${err.status})`;
+  }
+  if (d && typeof d === "object") return `${JSON.stringify(d)} (${err.status})`;
+  return `${fallback} (${err.status})`;
+}

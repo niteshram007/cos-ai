@@ -10,13 +10,32 @@ OVERLAP_CHARS = 300
 
 
 def _who(item: NormalizedItem, roles: tuple[str, ...], limit: int = 8) -> str:
-    names = [p.name or p.email for p in item.people if p.role in roles]
+    names = [p.name or p.email or "unknown" for p in item.people if p.role in roles]
     more = f" +{len(names) - limit}" if len(names) > limit else ""
     return ", ".join(names[:limit]) + more
 
 
 def header(item: NormalizedItem) -> str:
     when = item.occurred_at.strftime("%Y-%m-%d %H:%M UTC")
+    if item.source in ("teams_chat", "teams_channel"):
+        where = "Teams channel" if item.source == "teams_channel" else "Teams chat"
+        return "\n".join(
+            [
+                f"{where}: {item.subject or '(untitled)'}",
+                f"From: {_who(item, ('from',))}",
+                f"Date: {when}",
+            ]
+        )
+    if item.source == "transcript":
+        return "\n".join(
+            [
+                f"Meeting transcript: {item.subject or '(untitled)'}",
+                f"When: {when}",
+                f"Speakers: {_who(item, ('speaker',), limit=12)}",
+            ]
+        )
+    if item.source == "call":
+        return "\n".join([f"Call: {item.subject or ''}", f"When: {when}"])
     if item.source == "calendar":
         end = f" – {item.ends_at.strftime('%H:%M UTC')}" if item.ends_at else ""
         parts = [
@@ -47,7 +66,7 @@ def _split(text: str) -> list[str]:
         end = min(start + TARGET_CHARS, len(text))
         if end < len(text):
             # Prefer a paragraph, then a sentence, then a word boundary.
-            for sep in ("\n\n", ". ", " "):
+            for sep in ("\n\n", "\n", ". ", " "):
                 cut = text.rfind(sep, start + TARGET_CHARS // 2, end)
                 if cut != -1:
                     end = cut + len(sep)

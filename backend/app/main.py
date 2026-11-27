@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -10,9 +11,20 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.v1 import auth, chat, diagnostics, memory, webhooks
+from app.api.v1 import (
+    approvals,
+    auth,
+    chat,
+    diagnostics,
+    intel,
+    meetings,
+    memory,
+    teams,
+    webhooks,
+)
 from app.core.config import get_settings
 from app.core.logging import configure_logging, correlation_id
+from app.core.metrics import metrics_response, observe_http
 from app.core.redis import get_redis
 from app.core.telemetry import setup_telemetry
 from app.db.session import get_sessionmaker
@@ -46,10 +58,19 @@ def create_app() -> FastAPI:
         incoming = request.headers.get("x-request-id", "")
         rid = incoming if _REQUEST_ID_RE.match(incoming) else uuid.uuid4().hex
         token = correlation_id.set(rid)
+        started = time.perf_counter()
         try:
             response = await call_next(request)
         finally:
             correlation_id.reset(token)
+        # Label by route template (bounded cardinality), never the raw path.
+        route = request.scope.get("route")
+        observe_http(
+            request.method,
+            getattr(route, "path", "unmatched"),
+            response.status_code,
+            time.perf_counter() - started,
+        )
         response.headers["X-Request-ID"] = rid
         return response
 
@@ -58,8 +79,25 @@ def create_app() -> FastAPI:
         log.exception("unhandled error", extra={"path": request.url.path})
         return JSONResponse({"detail": "internal_error"}, status_code=500)
 
-    for router in (auth.router, chat.router, diagnostics.router, memory.router, webhooks.router):
+    routers = (
+        approvals.router,
+        auth.router,
+        chat.router,
+        diagnostics.router,
+        intel.router,
+        meetings.router,
+        memory.router,
+        teams.router,
+        webhooks.router,
+    )
+    for router in routers:
         app.include_router(router, prefix="/api/v1")
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        # Nginx only exposes this to private networks (infra/nginx/nginx.prod.conf).
+        body, content_type = metrics_response()
+        return Response(body, media_type=content_type)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:

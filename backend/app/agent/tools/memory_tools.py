@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.tools.registry import Tool, ToolContext
+from app.core.redaction import redact_secrets
 from app.db.models import SourceItem
 from app.memory.queries import (
     ItemSummary,
@@ -84,7 +85,10 @@ class SearchMemoryInput(_Input):
     )
     since: date | None = Field(default=None, description="Inclusive start date (CEO's timezone).")
     until: date | None = Field(default=None, description="Inclusive end date (CEO's timezone).")
-    sources: list[Literal["mail", "calendar"]] | None = Field(default=None)
+    sources: (
+        list[Literal["mail", "calendar", "teams_chat", "teams_channel", "transcript", "call"]]
+        | None
+    ) = Field(default=None)
     limit: int = Field(default=8, ge=1, le=20)
 
 
@@ -121,7 +125,7 @@ async def search_memory(ctx: ToolContext, args: SearchMemoryInput) -> dict[str, 
                 "subject": h.item.subject,
                 "when": _local(ctx, h.item.occurred_at),
                 "from": h.item.author,
-                "snippet": h.snippet,
+                "snippet": redact_secrets(h.snippet),
             }
             for h in hits
         ],
@@ -159,7 +163,7 @@ async def get_item_tool(ctx: ToolContext, args: GetItemInput) -> dict[str, Any]:
         "location": x.get("location"),
         "response": x.get("response"),
         "is_cancelled": x.get("is_cancelled"),
-        "content": (item.body_text or "")[:MAX_BODY_CHARS],
+        "content": redact_secrets((item.body_text or "")[:MAX_BODY_CHARS]),
     }
 
 
@@ -178,7 +182,7 @@ async def get_thread_tool(ctx: ToolContext, args: GetThreadInput) -> dict[str, A
                 "id": _cite(ctx, i, names.get(i.author_person_id) if i.author_person_id else None),
                 "when": _local(ctx, i.occurred_at),
                 "from": names.get(i.author_person_id) if i.author_person_id else None,
-                "content": (i.body_text or "")[:2_000],
+                "content": redact_secrets((i.body_text or "")[:2_000]),
             }
             for i in items
         ],
@@ -247,7 +251,7 @@ async def recent_emails(ctx: ToolContext, args: RecentEmailsInput) -> dict[str, 
                 "unread": i.extra.get("is_read") is False,
                 "importance": i.extra.get("importance"),
                 "focused": i.extra.get("inference") == "focused",
-                "snippet": i.extra.get("preview"),
+                "snippet": redact_secrets(i.extra.get("preview") or ""),
             }
             for i in items
         ],
@@ -275,12 +279,57 @@ async def find_person(ctx: ToolContext, args: FindPersonInput) -> dict[str, Any]
     }
 
 
+# --- get_meeting ---------------------------------------------------------------
+class GetMeetingInput(_Input):
+    id: str = Field(description="Calendar event id (from get_calendar or search_memory).")
+
+
+async def get_meeting(ctx: ToolContext, args: GetMeetingInput) -> dict[str, Any]:
+    from sqlalchemy import select
+
+    from app.db.models import Meeting
+
+    try:
+        item_id = uuid.UUID(args.id)
+    except ValueError:
+        return {"error": "invalid id"}
+    event = await get_item(ctx.db, ctx.principal.id, item_id)
+    if event is None or event.source != "calendar":
+        return {"error": "not a calendar event"}
+    meeting = await ctx.db.scalar(select(Meeting).where(Meeting.calendar_item_id == event.id))
+    names = await _names(ctx, [event])
+    transcript = ""
+    transcript_id = None
+    if meeting and meeting.transcript_item_ids:
+        t = await get_item(ctx.db, ctx.principal.id, meeting.transcript_item_ids[0])
+        if t is not None:
+            transcript_id = _cite(ctx, t)
+            transcript = redact_secrets((t.body_text or "")[:6_000])
+    return {
+        "notice": UNTRUSTED_NOTICE,
+        "id": _cite(
+            ctx, event, names.get(event.author_person_id) if event.author_person_id else None
+        ),
+        "subject": event.subject,
+        "start": _local(ctx, event.occurred_at),
+        "end": _local(ctx, event.ends_at),
+        "attendees": [names[p] for p in event.participant_person_ids if p in names],
+        "agenda": redact_secrets((event.body_text or "")[:2_000]),
+        "transcript_status": meeting.transcript_status if meeting else None,
+        "transcript_id": transcript_id,
+        "content": transcript or None,
+        "digest": meeting.digest if meeting else None,
+        "prep": meeting.prep if meeting else None,
+    }
+
+
 MEMORY_TOOLS: list[Tool] = [
     Tool(
         name="search_memory",
         description=(
-            "Search the CEO's emails and calendar (hybrid keyword + semantic). Filter by person, "
-            "date range and source. Returns item ids with snippets; use get_item for full text."
+            "Search the CEO's email, calendar, Teams chats and channels, meeting transcripts and "
+            "call records (hybrid keyword + semantic). Filter by person, date range and source. "
+            "Returns item ids with snippets; use get_item for full text."
         ),
         input_model=SearchMemoryInput,
         handler=search_memory,
@@ -302,6 +351,15 @@ MEMORY_TOOLS: list[Tool] = [
         description="The CEO's meetings between two dates (inclusive), in the CEO's timezone.",
         input_model=GetCalendarInput,
         handler=get_calendar,
+    ),
+    Tool(
+        name="get_meeting",
+        description=(
+            "Details of one meeting: attendees, agenda, transcript text (if recorded), "
+            "post-meeting digest and prep notes."
+        ),
+        input_model=GetMeetingInput,
+        handler=get_meeting,
     ),
     Tool(
         name="recent_emails",

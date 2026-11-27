@@ -5,9 +5,12 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 - **Plan:** [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
 - **Graph permissions and admin steps:** [docs/graph-permissions.md](docs/graph-permissions.md)
 - **Local setup:** [docs/runbooks/local-dev.md](docs/runbooks/local-dev.md)
+- **Next step — real-tenant integration:** [docs/integration-checklist.md](docs/integration-checklist.md)
 - **Decisions:** [docs/adr/](docs/adr/)
+- **Runbooks:** [deployment](docs/runbooks/deployment.md) · [backup & restore](docs/runbooks/backup-restore.md) · [key rotation](docs/runbooks/key-rotation.md) · [incident response](docs/runbooks/incident-response.md) · [pilot plan](docs/runbooks/pilot-plan.md) · [security review](docs/runbooks/security-review-checklist.md)
+- **Evals:** [backend/evals/](backend/evals/README.md)
 
-## Status: Phase 1 (Outlook mail and calendar)
+## Status: Phases 0–5 built; real-tenant integration next
 
 | Area | State |
 |---|---|
@@ -29,12 +32,17 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 | **Phase 1:** embeddings (Voyage, pluggable) + hybrid retrieval (full-text + pgvector, RRF, person/date filters) | ✅ |
 | **Phase 1:** Claude chat agent — read-only tools, streaming (SSE), citations, audit of every tool call, conversation history | ✅ |
 | **Phase 1:** dashboard — Today (meetings + inbox), Ask (chat), Settings (sources, time zone, Graph checks) | ✅ |
+| **Phase 2:** Teams chats (watermark sync), opted-in channels (delta + replies), meeting transcripts (VTT → speaker turns, linked to calendar), call records (metadata) | ✅ |
+| **Phase 3:** per-item extraction (summary, priority, needs-reply, commitments, decisions, risk flags) + importance score; inbox triage; commitments tracker; meeting prep packs (T-30 min); post-meeting digests with follow-up draft; daily brief; notifications; extraction eval | ✅ |
+| **Phase 4:** action tools (draft, send/reply, respond to invite, schedule, Teams post, find times); policy engine (recipient verification, internal-only auto rules); approval queue with edit/remember/reject/expiry, re-validation and exactly-once execution; red-team suite as release gate | ✅ |
+| **Phase 5:** Prometheus metrics, Key Vault key provider + key rotation CLI, secret redaction before the LLM, private-event stripping, chat rate limit, retention purge, CSP/HSTS, production compose + TLS Nginx, backups/restore, load tests, runbooks, DPIA template | ✅ (pilot, pen test and DPIA sign-off are organisational steps) |
 
 ## Layout
 ```
-backend/   FastAPI app, Celery workers, Alembic migrations, tests
+backend/   FastAPI app, Celery workers, Alembic migrations, tests, evals
 frontend/  Next.js (App Router, Tailwind)
-infra/     docker-compose.yml, nginx
+infra/     docker-compose.yml (dev), docker-compose.prod.yml, nginx, backup scripts
+loadtest/  Locust scenarios
 docs/      plan, permissions, ADRs, runbooks
 ```
 

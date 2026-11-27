@@ -21,14 +21,18 @@ if TYPE_CHECKING:
     from app.ingestion.pipeline import IngestionPipeline
 
 
-PersonRole = Literal["from", "to", "cc", "bcc", "organizer", "attendee"]
+PersonRole = Literal["from", "to", "cc", "bcc", "organizer", "attendee", "speaker", "member"]
 
 
 @dataclass(frozen=True)
 class PersonRef:
-    email: str
+    """A person mentioned by a source item. Mail/calendar give an email address; Teams gives
+    an Entra (AAD) object id and sometimes an email. At least one of the two is needed."""
+
+    email: str | None
     name: str | None
     role: PersonRole
+    aad_id: str | None = None
 
 
 @dataclass(frozen=True)

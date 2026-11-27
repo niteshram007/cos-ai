@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Authed } from "@/components/Authed";
 import { Markdown } from "@/components/Markdown";
 import { useRouter } from "next/navigation";
-import { api, ApiError, type ChatMessage, type Citation } from "@/lib/api";
+import Link from "next/link";
+import { api, ApiError, type ApprovalCard, type ChatMessage, type Citation } from "@/lib/api";
 
 const SUGGESTIONS = [
   "What's on my calendar today, and what should I prepare?",
@@ -19,7 +20,32 @@ const TOOL_LABELS: Record<string, string> = {
   get_calendar: "Checking the calendar",
   recent_emails: "Checking the inbox",
   find_person: "Looking up people",
+  get_meeting: "Reading the meeting",
+  draft_email: "Drafting an email",
+  send_email: "Preparing an email",
+  respond_to_invite: "Preparing a response",
+  schedule_meeting: "Preparing a meeting",
+  post_teams_message: "Preparing a Teams message",
+  find_meeting_times: "Finding free times",
 };
+
+type UiMessage = ChatMessage & { approvals?: ApprovalCard[] };
+
+function ApprovalNotice({ a }: { a: ApprovalCard }) {
+  return (
+    <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+      <div className="font-medium">Waiting for your approval: {a.summary}</div>
+      {a.warnings.map((w) => (
+        <div key={w} className="text-xs">
+          ⚠ {w}
+        </div>
+      ))}
+      <Link href="/approvals" className="mt-1 inline-block text-xs font-medium underline">
+        Review in Approvals →
+      </Link>
+    </div>
+  );
+}
 
 type Conversation = { id: string; title: string | null; updated_at: string };
 
@@ -27,7 +53,7 @@ function Ask() {
   const router = useRouter();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -71,7 +97,7 @@ function Ask() {
       { role: "user", text: message, citations: {} },
       { role: "assistant", text: "", citations: {} },
     ]);
-    const patchLast = (fn: (m: ChatMessage) => ChatMessage) =>
+    const patchLast = (fn: (m: UiMessage) => UiMessage) =>
       setMessages((all) => [...all.slice(0, -1), fn(all[all.length - 1])]);
 
     try {
@@ -90,6 +116,9 @@ function Ask() {
           case "done":
             patchLast((m) => ({ ...m, citations: event.data.citations as Record<string, Citation> }));
             break;
+          case "approval":
+            patchLast((m) => ({ ...m, approvals: [...(m.approvals ?? []), event.data] }));
+            break;
           case "error":
             setError(event.data.message);
             break;
@@ -99,7 +128,7 @@ function Ask() {
       // Drop the empty reply placeholder; keep any partial answer that already streamed.
       setMessages((all) => {
         const last = all[all.length - 1];
-        return last?.role === "assistant" && !last.text ? all.slice(0, -1) : all;
+        return last?.role === "assistant" && !last.text && !last.approvals?.length ? all.slice(0, -1) : all;
       });
       if (err instanceof ApiError && err.status === 401) {
         router.replace("/login");
@@ -118,7 +147,7 @@ function Ask() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-6rem)] gap-6">
+    <div className="flex h-[calc(100dvh-11rem)] gap-6 md:h-[calc(100vh-6rem)]">
       <aside className="hidden w-56 shrink-0 flex-col lg:flex">
         <button
           onClick={newChat}
@@ -175,8 +204,11 @@ function Ask() {
                     {m.text ? (
                       <Markdown text={m.text} citations={m.citations} />
                     ) : (
-                      <span className="text-sm text-slate-400">…</span>
+                      !m.approvals?.length && <span className="text-sm text-slate-400">…</span>
                     )}
+                    {m.approvals?.map((a) => (
+                      <ApprovalNotice key={a.id} a={a} />
+                    ))}
                   </div>
                 ),
               )}

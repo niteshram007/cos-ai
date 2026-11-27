@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import logging
 import uuid
 from functools import lru_cache
 
@@ -13,8 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.msal_app import GRAPH_DEFAULT_SCOPE, app_only_msal, build_msal_app
 from app.core.config import get_settings
-from app.core.crypto import EncryptedBlob, EnvelopeCipher, LocalKeyProvider
+from app.core.crypto import DecryptionError, EncryptedBlob, EnvelopeCipher, LocalKeyProvider
+from app.core.keyvault import build_key_provider
 from app.db.models import OAuthTokenCache
+
+log = logging.getLogger(__name__)
 
 
 class ReauthRequired(Exception):
@@ -27,13 +32,23 @@ class TokenAcquisitionError(Exception):
 
 @lru_cache
 def get_cipher() -> EnvelopeCipher:
+    """Key Vault when configured; otherwise the local KEK plus any previous local keys, so rows
+    encrypted before a rotation still decrypt until `python -m app.cli rotate-token-keys`."""
     settings = get_settings()
+    if settings.key_vault_url:
+        return EnvelopeCipher(build_key_provider(settings))
     if not settings.token_encryption_key:
         raise RuntimeError("TOKEN_ENCRYPTION_KEY is not set (run `make keygen`)")
-    provider = LocalKeyProvider.from_b64(
-        settings.token_encryption_key, settings.token_encryption_key_version
+    keys: dict[str, bytes] = {}
+    for entry in filter(
+        None, (e.strip() for e in settings.token_encryption_previous_keys.split(","))
+    ):
+        version, _, b64 = entry.partition(":")
+        keys[version] = base64.b64decode(b64, validate=True)
+    keys[settings.token_encryption_key_version] = base64.b64decode(
+        settings.token_encryption_key, validate=True
     )
-    return EnvelopeCipher(provider)
+    return EnvelopeCipher(LocalKeyProvider(keys, settings.token_encryption_key_version))
 
 
 def _context(principal_id: uuid.UUID) -> str:
@@ -52,7 +67,13 @@ class TokenCacheStore:
         )
         if row is not None:
             blob = EncryptedBlob(row.ciphertext, row.wrapped_key, row.key_version)
-            cache.deserialize(self._cipher.decrypt(blob, context=_context(principal_id)).decode())
+            try:
+                plaintext = self._cipher.decrypt(blob, context=_context(principal_id))
+            except DecryptionError:
+                # Unknown/retired key: fail closed to "sign in again" rather than crashing.
+                log.warning("token cache undecryptable; re-authentication required")
+                return cache
+            cache.deserialize(plaintext.decode())
         return cache
 
     async def save(

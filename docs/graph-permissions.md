@@ -27,7 +27,9 @@ This page is for the Microsoft 365, Exchange and Teams admins. It lists every pe
 | `Mail.ReadWrite` | 4 | Create drafts in the CEO's mailbox |
 | `Mail.Send` | 4 | Send approved emails as the CEO |
 | `Calendars.ReadWrite` | 4 | Propose, accept and create meetings (after approval) |
-| `Chat.ReadWrite` | 4 | Post approved Teams messages |
+| `Chat.ReadWrite`, `ChatMessage.Send` | 4 | Post approved Teams messages |
+| `Calendars.Read.Shared` | 4 | `findMeetingTimes` (free/busy of attendees) |
+| `Team.ReadBasic.All`, `Channel.ReadBasic.All` | 2 | List teams and channels for the opt-in screen |
 | `OnlineMeetings.Read` | 2 | Resolve online-meeting IDs for the CEO's meetings |
 | `People.Read`, `User.ReadBasic.All` | 1 | Entity resolution (who is who) |
 

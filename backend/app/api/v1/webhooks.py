@@ -12,7 +12,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse, Response
 
 from app.api.deps import RedisDep, SettingsDep
-from app.connectors.microsoft.webhooks import ClientStateVerifier, Enqueue, NotificationIntake
+from app.connectors.microsoft.webhooks import (
+    ClientStateVerifier,
+    Enqueue,
+    IntakeResult,
+    NotificationIntake,
+)
+from app.core.metrics import record_webhook
 from app.db.session import get_sessionmaker
 
 log = logging.getLogger(__name__)
@@ -61,6 +67,12 @@ async def _read_json(request: Request) -> dict[str, Any]:
     return body
 
 
+def _record(result: IntakeResult) -> None:
+    for name in ("accepted", "duplicates", "rejected"):
+        if getattr(result, name):
+            record_webhook(name, getattr(result, name))
+
+
 def _validation_echo(token: str) -> PlainTextResponse:
     # Graph's subscription handshake: echo the token as text/plain within 10 seconds.
     return PlainTextResponse(token, status_code=status.HTTP_200_OK)
@@ -73,8 +85,10 @@ async def graph_notifications(
     validationToken: str | None = None,  # noqa: N803
 ) -> Response:
     if validationToken is not None:
+        record_webhook("validation")
         return _validation_echo(validationToken)
     result = await intake.handle_changes(await _read_json(request))
+    _record(result)
     log.info("graph notifications", extra=vars(result))
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
@@ -86,7 +100,9 @@ async def graph_lifecycle(
     validationToken: str | None = None,  # noqa: N803
 ) -> Response:
     if validationToken is not None:
+        record_webhook("validation")
         return _validation_echo(validationToken)
     result = await intake.handle_lifecycle(await _read_json(request))
+    _record(result)
     log.info("graph lifecycle notifications", extra=vars(result))
     return Response(status_code=status.HTTP_202_ACCEPTED)

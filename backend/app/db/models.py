@@ -7,14 +7,16 @@ principal when the product serves more than one executive.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Computed,
+    Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -260,3 +262,197 @@ class ConversationMessage(Base):
     )
 
     __table_args__ = (Index("ix_conversation_messages_conv", "conversation_id", "id"),)
+
+
+class Meeting(UUIDPk, Timestamps, Base):
+    """A calendar event enriched with its Teams online meeting, transcript(s), prep pack and
+    post-meeting digest. One row per calendar occurrence that needs meeting intelligence."""
+
+    __tablename__ = "meetings"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    calendar_item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("source_items.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    online_meeting_id: Mapped[str | None] = mapped_column(Text)
+    # pending | available | none | error | not_online
+    transcript_status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    transcript_item_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(UUID(as_uuid=True)), default=list, nullable=False
+    )
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    prep: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    prep_generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    digest: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    digest_generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (Index("ix_meetings_principal_status", "principal_id", "transcript_status"),)
+
+
+class ItemInsight(Base):
+    """LLM extraction + score for one source item (re-computed when its text changes)."""
+
+    __tablename__ = "item_insights"
+
+    source_item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_items.id", ondelete="CASCADE"), primary_key=True
+    )
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    summary: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[str] = mapped_column(String(8), default="normal", nullable=False)
+    category: Mapped[str | None] = mapped_column(String(32))
+    needs_reply: Mapped[bool] = mapped_column(default=False, nullable=False)
+    risk_flags: Mapped[list[str]] = mapped_column(ARRAY(String(64)), default=list, nullable=False)
+    score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    handled: Mapped[bool] = mapped_column(default=False, nullable=False)
+    text_hash: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(64))
+    prompt_version: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_item_insights_principal_score", "principal_id", "score"),)
+
+
+class Commitment(UUIDPk, Timestamps, Base):
+    """A promise involving the CEO: "i_owe" (the CEO promised) or "owed_to_me"."""
+
+    __tablename__ = "commitments"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    source_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_items.id", ondelete="SET NULL")
+    )
+    meeting_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("meetings.id", ondelete="SET NULL")
+    )
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)  # i_owe | owed_to_me
+    counterparty_person_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("people.id", ondelete="SET NULL")
+    )
+    counterparty_name: Mapped[str | None] = mapped_column(String(256))
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), default="open", nullable=False)
+    origin: Mapped[str] = mapped_column(String(16), default="extracted", nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    user_edited: Mapped[bool] = mapped_column(default=False, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("ix_commitments_principal_status_due", "principal_id", "status", "due_date"),
+        Index("ix_commitments_source_item", "source_item_id"),
+    )
+
+
+class Decision(UUIDPk, Base):
+    __tablename__ = "decisions"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    source_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_items.id", ondelete="CASCADE")
+    )
+    meeting_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("meetings.id", ondelete="CASCADE")
+    )
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    decided_by: Mapped[str | None] = mapped_column(String(256))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (Index("ix_decisions_principal_decided", "principal_id", "decided_at"),)
+
+
+class Brief(UUIDPk, Base):
+    __tablename__ = "briefs"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    brief_date: Mapped[date] = mapped_column(Date, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), default="daily", nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    citations: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("principal_id", "brief_date", "kind"),)
+
+
+class Notification(UUIDPk, Base):
+    __tablename__ = "notifications"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    body: Mapped[str | None] = mapped_column(Text)
+    link: Mapped[str | None] = mapped_column(Text)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    dedupe_key: Mapped[str | None] = mapped_column(String(200))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("principal_id", "dedupe_key"),
+        Index("ix_notifications_principal_created", "principal_id", "created_at"),
+    )
+
+
+class Approval(UUIDPk, Base):
+    """An action proposed by the agent, waiting for (or decided by) the CEO."""
+
+    __tablename__ = "approvals"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    tool: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    original_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    rationale: Mapped[str | None] = mapped_column(Text)
+    warnings: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list, nullable=False)
+    source_item_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(UUID(as_uuid=True)), default=list, nullable=False
+    )
+    # pending | executing | executed | failed | rejected | expired
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)
+    reject_reason: Mapped[str | None] = mapped_column(Text)
+
+    __table_args__ = (
+        Index("ix_approvals_principal_status", "principal_id", "status", "created_at"),
+    )

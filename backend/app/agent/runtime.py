@@ -21,6 +21,7 @@ from app.agent.prompts import system_prompt
 from app.agent.tools.registry import Tool, ToolContext, ToolInputError, run_tool
 from app.audit.writer import write_audit
 from app.core.config import Settings
+from app.core.metrics import record_llm, record_tool
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +128,7 @@ class ChatAgent:
         except Exception:
             log.exception("tool failed", extra={"tool": tool.name})
             content, ok = json.dumps({"error": "tool_failed"}), False
+        record_tool(tool.name, "ok" if ok else "error")
         await write_audit(
             ctx.db,
             action=f"agent.tool.{tool.name}",
@@ -176,13 +178,20 @@ class ChatAgent:
                     return
                 continue
             except anthropic.APIStatusError as exc:
+                record_llm("chat", "error")
                 log.error("anthropic error", extra={"status": exc.status_code})
                 yield AgentEvent("error", {"message": f"AI service error ({exc.status_code})."})
                 return
             except anthropic.APIConnectionError:
                 yield AgentEvent("error", {"message": "Could not reach the AI service."})
                 return
+            except Exception:
+                log.exception("agent turn failed")
+                record_llm("chat", "error")
+                yield AgentEvent("error", {"message": "Something went wrong. Please try again."})
+                return
 
+            record_llm("chat", message.stop_reason or "unknown", getattr(message, "usage", None))
             blocks = echo_safe(dump_blocks(list(message.content)))
             history.append({"role": "assistant", "content": blocks})
             text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
@@ -221,6 +230,9 @@ class ChatAgent:
             for block in tool_uses:  # sequential: tools share one DB session
                 results.append(await self._execute(ctx, block))
                 yield AgentEvent("tool_end", {"name": block.get("name")})
+                while ctx.events:
+                    kind, data = ctx.events.pop(0)
+                    yield AgentEvent(kind, data)
             tool_turn = {"role": "user", "content": results}
             history.append(tool_turn)
             records.append(TurnRecord("user", results, visible=False))

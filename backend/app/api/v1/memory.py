@@ -26,6 +26,8 @@ from app.memory.queries import (
 
 router = APIRouter(tags=["memory"])
 
+SOURCES = ("mail", "calendar", "teams_chat", "teams_channel", "transcript", "call")
+
 
 def _zone(name: str | None, fallback: str) -> ZoneInfo:
     for candidate in (name, fallback, "UTC"):
@@ -183,7 +185,7 @@ async def sources(session: CurrentSession, db: DbDep) -> dict[str, Any]:
     )
     counts: dict[str, int] = {source: n for source, n in count_rows}
     out: dict[str, Any] = {}
-    for source in ("mail", "calendar"):
+    for source in SOURCES:
         mine = [s for s in states if s.source == source]
         out[source] = {
             "connected": bool(mine),
@@ -223,7 +225,7 @@ async def connect_microsoft(session: CurrentSession, db: DbDep) -> dict[str, str
 
 @router.post("/sources/{source}/sync", status_code=status.HTTP_202_ACCEPTED)
 async def sync_now(source: str, session: CurrentSession, db: DbDep) -> dict[str, str]:
-    if source not in ("mail", "calendar"):
+    if source not in SOURCES:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown source")
     principal = await _principal(db, session)
     await _send_task("sync.run", {"principal_id": str(principal.id), "source": source})
@@ -231,18 +233,42 @@ async def sync_now(source: str, session: CurrentSession, db: DbDep) -> dict[str,
 
 
 class Preferences(BaseModel):
-    timezone: str = Field(max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    brief_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    vip_emails: list[str] | None = Field(default=None, max_length=200)
+    brief_email: bool | None = None
+
+
+@router.get("/me/preferences")
+async def get_preferences(session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    principal = await _principal(db, session)
+    prefs = principal.preferences or {}
+    return {
+        "timezone": principal.timezone,
+        "brief_time": prefs.get("brief_time"),
+        "vip_emails": prefs.get("vip_emails", []),
+        "brief_email": prefs.get("brief_email", False),
+    }
 
 
 @router.patch("/me/preferences")
 async def update_preferences(
     body: Preferences, session: CurrentSession, db: DbDep
-) -> dict[str, str]:
+) -> dict[str, Any]:
     principal = await _principal(db, session)
-    try:
-        ZoneInfo(body.timezone)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown timezone") from exc
-    principal.timezone = body.timezone
+    if body.timezone is not None:
+        try:
+            ZoneInfo(body.timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown timezone") from exc
+        principal.timezone = body.timezone
+    prefs = dict(principal.preferences or {})
+    if body.brief_time is not None:
+        prefs["brief_time"] = body.brief_time
+    if body.vip_emails is not None:
+        prefs["vip_emails"] = sorted({e.strip().lower() for e in body.vip_emails if "@" in e})
+    if body.brief_email is not None:
+        prefs["brief_email"] = body.brief_email
+    principal.preferences = prefs
     await db.commit()
-    return {"timezone": principal.timezone}
+    return {"timezone": principal.timezone, **prefs}

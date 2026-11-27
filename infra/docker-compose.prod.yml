@@ -1,0 +1,189 @@
+# Production / pilot stack on a single host (Azure VM). Differences from docker-compose.yml:
+# - no database/Redis ports published; only Nginx (80/443) is reachable
+# - TLS at Nginx, certificates mounted read-only from ./nginx/certs
+# - resource limits, health checks, read-only root filesystems where the service allows it
+# - exactly one Celery beat; a backup sidecar running pg_dump on a schedule
+# For managed Azure Database for PostgreSQL / Azure Cache for Redis, delete the `postgres` and
+# `redis` services and point DATABASE_URL / REDIS_URL in ../.env.prod at them.
+#
+#   docker compose -f infra/docker-compose.prod.yml --env-file .env.prod up -d --build
+name: chief-of-staff-prod
+
+x-backend: &backend
+  build: ../backend
+  image: cos-backend:${COS_VERSION:-latest}
+  env_file: ../.env.prod
+  environment:
+    APP_ENV: production
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+  # internal: Postgres/Redis; egress: Microsoft Graph, Anthropic, Voyage, Key Vault.
+  networks: [internal, egress]
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-cos}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    command: ["postgres", "-c", "ssl=off", "-c", "log_min_duration_statement=1000"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cos} -d ${POSTGRES_DB:-cos}"]
+      interval: 10s
+      retries: 30
+    deploy:
+      resources: { limits: { cpus: "2", memory: 4g } }
+    shm_size: 256m
+    restart: unless-stopped
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      - --maxmemory-policy
+      - noeviction
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep PONG"]
+      interval: 10s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    deploy:
+      resources: { limits: { cpus: "1", memory: 1g } }
+    restart: unless-stopped
+    networks: [internal]
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    <<: *backend
+    environment:
+      APP_ENV: production
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources: { limits: { cpus: "2", memory: 2g } }
+
+  worker:
+    <<: *backend
+    command:
+      [
+        "celery", "-A", "app.workers.celery_app", "worker",
+        "-Q", "webhooks,ingestion,enrichment,embedding,agent,maintenance",
+        "--concurrency", "${WORKER_CONCURRENCY:-4}", "--loglevel", "INFO",
+        "--max-tasks-per-child", "200",
+      ]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d celery@$$HOSTNAME --timeout 10 | grep -q pong"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+    deploy:
+      resources: { limits: { cpus: "2", memory: 3g } }
+
+  beat:
+    <<: *backend
+    # Exactly ONE beat per deployment, or scheduled jobs (renewals, briefs) run twice.
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel", "INFO", "--schedule", "/tmp/celerybeat-schedule"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy:
+      replicas: 1
+      resources: { limits: { cpus: "0.5", memory: 512m } }
+
+  web:
+    build: ../frontend
+    image: cos-web:${COS_VERSION:-latest}
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    read_only: true
+    tmpfs: ["/tmp", "/app/.next/cache:mode=1777"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      retries: 3
+    deploy:
+      resources: { limits: { cpus: "1", memory: 1g } }
+    restart: unless-stopped
+    networks: [internal]
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    ports: ["80:80", "443:443"]
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "--no-check-certificate", "https://localhost/healthz"]
+      interval: 30s
+      retries: 3
+    deploy:
+      resources: { limits: { cpus: "1", memory: 256m } }
+    restart: unless-stopped
+    networks: [internal, edge]
+
+  backup:
+    image: pgvector/pgvector:pg16
+    entrypoint: ["/bin/sh", "/backup/backup.sh", "--loop"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-cos}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-cos}
+      BACKUP_DIR: /backups
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-3600}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./backup:/backup:ro
+      - backups:/backups
+    depends_on:
+      postgres: { condition: service_healthy }
+    deploy:
+      resources: { limits: { cpus: "0.5", memory: 512m } }
+    restart: unless-stopped
+    networks: [internal]
+
+networks:
+  internal:
+    internal: true # no route to the internet
+  egress: {}
+  edge: {}
+
+volumes:
+  pgdata:
+  redisdata:
+  backups:

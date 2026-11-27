@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_process_init
 from kombu import Queue
 
 from app.core.config import get_settings
@@ -28,7 +29,17 @@ celery_app.conf.update(
         "sync.delta_all": {"queue": "maintenance"},
         "sync.run": {"queue": "ingestion"},
         "sources.connect": {"queue": "ingestion"},
+        "sources.channel_subscribe": {"queue": "ingestion"},
+        "graph.unsubscribe": {"queue": "maintenance"},
         "ingest.embed": {"queue": "embedding"},
+        "intel.process_items": {"queue": "enrichment"},
+        "intel.digest": {"queue": "agent"},
+        "intel.prep": {"queue": "agent"},
+        "intel.prep_upcoming": {"queue": "maintenance"},
+        "intel.digest_sweep": {"queue": "maintenance"},
+        "intel.daily_briefs": {"queue": "agent"},
+        "actions.expire_approvals": {"queue": "maintenance"},
+        "maintenance.retention": {"queue": "maintenance"},
     },
     task_acks_late=True,  # redeliver if a worker dies mid-task; tasks must be idempotent
     task_reject_on_worker_lost=True,
@@ -42,5 +53,25 @@ celery_app.conf.update(
     beat_schedule={
         "renew-graph-subscriptions": {"task": "graph.renew_subscriptions", "schedule": 15 * 60},
         "delta-sync-all": {"task": "sync.delta_all", "schedule": 20 * 60},
+        "meeting-prep": {"task": "intel.prep_upcoming", "schedule": 5 * 60},
+        "meeting-digest-sweep": {"task": "intel.digest_sweep", "schedule": 15 * 60},
+        "daily-briefs": {"task": "intel.daily_briefs", "schedule": 10 * 60},
+        "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
+        "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
     },
 )
+
+
+@worker_process_init.connect
+def _start_metrics(**_: object) -> None:
+    """One Prometheus endpoint per worker process (port = base + pid offset)."""
+    import os
+
+    from app.core.metrics import start_worker_metrics_server
+
+    base = settings.worker_metrics_port
+    if base:
+        try:
+            start_worker_metrics_server(base + os.getpid() % 100)
+        except OSError:
+            pass

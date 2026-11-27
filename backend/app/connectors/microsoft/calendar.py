@@ -43,6 +43,26 @@ def normalize_event(e: dict[str, Any]) -> NormalizedItem:
     people = [p for p in [person_ref(e.get("organizer"), "organizer")] if p]
     people += people_from(e.get("attendees"), "attendee")
     online = e.get("onlineMeeting") or {}
+    sensitivity = (e.get("sensitivity") or "normal").lower()
+    if sensitivity in get_settings().llm_excluded_sensitivity:
+        # Like Outlook's delegate view: keep the time slot, drop subject and content.
+        return NormalizedItem(
+            source=SOURCE,
+            external_id=e["id"],
+            occurred_at=parse_graph_datetime(start, start_tz) or datetime.now(timezone.utc),
+            ends_at=parse_graph_datetime(end, end_tz),
+            subject="Private appointment",
+            body_text="",
+            web_link=e.get("webLink"),
+            people=[],
+            sensitivity=sensitivity,
+            extra={
+                "private": True,
+                "is_all_day": e.get("isAllDay"),
+                "is_cancelled": e.get("isCancelled"),
+                "show_as": e.get("showAs"),
+            },
+        )
     return NormalizedItem(
         source=SOURCE,
         external_id=e["id"],

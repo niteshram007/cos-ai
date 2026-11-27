@@ -16,11 +16,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.actions.tools import ACTION_TOOLS
 from app.agent import conversations
 from app.agent.runtime import ChatAgent, LLMClient, TurnRecord
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
-from app.api.deps import CurrentSession, DbDep, SettingsDep
+from app.api.deps import CurrentSession, DbDep, RedisDep, SettingsDep
+from app.connectors.microsoft.factory import delegated_graph_client
 from app.db.models import Conversation, ConversationMessage, Principal
 from app.db.session import get_sessionmaker
 from app.ingestion.embeddings import get_embedder
@@ -29,6 +31,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 _CITATION = re.compile(r"\[\[([0-9a-f-]{36})\]\]")
+CHAT_TOOLS = [*MEMORY_TOOLS, *ACTION_TOOLS]
 
 
 @lru_cache
@@ -58,9 +61,21 @@ def _sse(event: str, data: dict[str, Any]) -> bytes:
 
 @router.post("")
 async def chat(
-    body: ChatRequest, session: CurrentSession, settings: SettingsDep, llm: LLMDep
+    body: ChatRequest,
+    session: CurrentSession,
+    settings: SettingsDep,
+    llm: LLMDep,
+    redis: RedisDep,
 ) -> StreamingResponse:
     principal_id = session.principal_uuid
+    key = f"chatrate:{principal_id}"
+    count = await redis.incr(key)
+    if count == 1:
+        await redis.expire(key, 600)
+    if count > settings.chat_rate_limit_per_10min:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests; try again shortly."
+        )
 
     async def stream() -> AsyncIterator[bytes]:
         # The request-scoped DB session closes before a streamed body is sent; use our own.
@@ -76,21 +91,38 @@ async def chat(
             await db.commit()
             yield _sse("conversation", {"id": str(conv.id), "title": conv.title})
 
-            ctx = ToolContext(db=db, principal=principal, embedder=get_embedder())
-            agent = ChatAgent(llm, settings, MEMORY_TOOLS)
+            ceo_texts = [
+                b.get("text", "")
+                for m in history
+                if m["role"] == "user"
+                for b in m["content"]
+                if isinstance(b, dict) and b.get("type") == "text"
+            ] + [body.message]
             records: list[TurnRecord] = []
-            try:
-                async for event in agent.run(ctx, history, body.message, records):
-                    if event.type == "done":
-                        final = next((r for r in reversed(records) if r.role == "assistant"), None)
-                        if final is not None:
-                            final.meta["citations"] = event.data["citations"]
-                    yield _sse(event.type, event.data)
-            finally:
-                # Persist whatever was produced, even if the client disconnected mid-stream.
-                await conversations.persist(db, conv.id, records)
-                conv.updated_at = func.now()
-                await db.commit()
+            async with delegated_graph_client(db, principal_id) as graph:
+                ctx = ToolContext(
+                    db=db,
+                    principal=principal,
+                    embedder=get_embedder(),
+                    ceo_texts=ceo_texts,
+                    graph=graph,
+                    conversation_id=conv.id,
+                )
+                agent = ChatAgent(llm, settings, CHAT_TOOLS)
+                try:
+                    async for event in agent.run(ctx, history, body.message, records):
+                        if event.type == "done":
+                            final = next(
+                                (r for r in reversed(records) if r.role == "assistant"), None
+                            )
+                            if final is not None:
+                                final.meta["citations"] = event.data["citations"]
+                        yield _sse(event.type, event.data)
+                finally:
+                    # Persist whatever was produced, even if the client disconnected mid-stream.
+                    await conversations.persist(db, conv.id, records)
+                    conv.updated_at = func.now()
+                    await db.commit()
 
     return StreamingResponse(
         stream(),

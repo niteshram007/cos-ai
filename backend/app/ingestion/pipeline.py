@@ -22,7 +22,7 @@ from app.connectors.base import NormalizedItem, SyncStats
 from app.db.models import Chunk, Principal, SourceItem
 from app.ingestion.chunking import chunk_item
 from app.ingestion.embeddings import Embedder
-from app.intelligence.entities import EntityResolver, normalise_email, touch_last_interaction
+from app.intelligence.entities import EntityResolver, ref_key, touch_last_interaction
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def content_hash(item: NormalizedItem) -> str:
         "ends_at": item.ends_at.isoformat() if item.ends_at else None,
         "thread": item.thread_id,
         "link": item.web_link,
-        "people": sorted((p.email.lower(), p.role) for p in item.people),
+        "people": sorted(((p.email or "").lower(), p.aad_id or "", p.role) for p in item.people),
         "deleted": item.is_deleted,
         "sensitivity": item.sensitivity,
         "extra": item.extra,
@@ -107,9 +107,10 @@ class IngestionPipeline:
             # Flags like is_read change often; only re-chunk/re-embed when the text changed.
             rechunk = existing_text.get(key) != new_text_hash
             author = item.author
-            author_id = people.get(normalise_email(author.email) or "") if author else None
+            author_key = ref_key(author) if author else None
+            author_id = people.get(author_key) if author_key else None
             participant_ids = sorted(
-                {people[e] for p in item.people if (e := normalise_email(p.email)) in people},
+                {people[k] for p in item.people if (k := ref_key(p)) and k in people},
                 key=str,
             )
             values = {

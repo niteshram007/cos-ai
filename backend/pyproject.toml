@@ -19,6 +19,7 @@ dependencies = [
   "redis>=5.0",
   "cryptography>=42",
   "anthropic>=2.14,<3",
+  "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]

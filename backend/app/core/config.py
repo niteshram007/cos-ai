@@ -49,6 +49,13 @@ class Settings(BaseSettings):
     # Base64-encoded 32-byte key-encryption key (KEK). In production, source it from Key Vault.
     token_encryption_key: str = ""
     token_encryption_key_version: str = "v1"  # noqa: S105 (key label, not a secret)
+    # During a local-key rotation: "v1:<b64>,v0:<b64>" so rows under old keys still decrypt.
+    token_encryption_previous_keys: str = ""
+    # Azure Key Vault wrap/unwrap (preferred in production; replaces TOKEN_ENCRYPTION_KEY).
+    key_vault_url: str | None = None
+    key_vault_key_name: str | None = None
+    key_vault_key_version: str | None = None
+    key_vault_identity_client_id: str | None = None
     session_cookie_name: str = "cos_session"
     session_cookie_secure: bool = True
     session_ttl_hours: int = 12
@@ -70,6 +77,35 @@ class Settings(BaseSettings):
     # Email domains treated as internal (defaults to the principal's own domain).
     internal_domains: CsvList = Field(default_factory=list)
 
+    # --- Teams, meetings, calls (Phase 2) -------------------------------------
+    teams_chat_enabled: bool = True
+    teams_channels_enabled: bool = True
+    transcripts_enabled: bool = True
+    # Call records need application permission CallRecords.Read.All (app sync mode only).
+    call_records_enabled: bool = True
+    teams_chat_lookback_days: int = 30
+    teams_max_chats: int = 200
+    transcript_lookback_days: int = 7
+    # Stop looking for a transcript this long after a meeting ends.
+    transcript_give_up_hours: int = 48
+    call_records_lookback_days: int = 14
+
+    # --- Intelligence (Phase 3) -------------------------------------------------
+    extraction_enabled: bool = True
+    # Only items this recent are sent for LLM extraction (bounds backfill cost).
+    extraction_lookback_days: int = 14
+    extraction_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    brief_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    meeting_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    default_brief_time: str = "07:30"  # principal's local time; overridable per principal
+    prep_lead_minutes: int = 30
+    important_score_threshold: int = 70
+
+    # --- Actions (Phase 4) --------------------------------------------------------
+    approval_ttl_hours: int = 24
+    # Master switch: when false, action tools can only draft and queue approvals are refused.
+    actions_enabled: bool = True
+
     # --- LLM / embeddings ----------------------------------------------------
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-opus-5-5"
@@ -84,6 +120,16 @@ class Settings(BaseSettings):
     # --- Telemetry ---------------------------------------------------------
     otel_exporter_otlp_endpoint: str | None = None
     otel_service_name: str = "cos-api"
+    # Prometheus port for each Celery worker process (base + process index); None disables.
+    worker_metrics_port: int | None = None
+
+    # --- Hardening (Phase 5) ------------------------------------------------------
+    # Delete ingested items older than this many days (0 = keep). Audit log is never purged.
+    retention_days: int = 0
+    conversation_retention_days: int = 0
+    chat_rate_limit_per_10min: int = 40
+    # Calendar sensitivity values whose content is never sent to the LLM.
+    llm_excluded_sensitivity: CsvList = Field(default_factory=lambda: ["private", "confidential"])
 
     @field_validator(
         "graph_delegated_scopes",
@@ -91,6 +137,7 @@ class Settings(BaseSettings):
         "allowed_user_oids",
         "mail_sync_folders",
         "internal_domains",
+        "llm_excluded_sensitivity",
         mode="before",
     )
     @classmethod
@@ -103,10 +150,10 @@ class Settings(BaseSettings):
     def _check_production_safety(self) -> Settings:
         if self.app_env in ("staging", "production"):
             missing = [
-                name
-                for name in ("entra_tenant_id", "entra_client_id", "token_encryption_key")
-                if not getattr(self, name)
+                name for name in ("entra_tenant_id", "entra_client_id") if not getattr(self, name)
             ]
+            if not (self.token_encryption_key or self.key_vault_url):
+                missing.append("token_encryption_key or key_vault_url")
             if missing:
                 raise ValueError(f"Missing required settings for {self.app_env}: {missing}")
             if not (self.allowed_user_emails or self.allowed_user_oids):
