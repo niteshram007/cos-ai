@@ -1,0 +1,129 @@
+"""Application settings, loaded from environment variables (and `.env` in development)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated, Literal
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+CsvList = Annotated[list[str], NoDecode]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # --- App ---------------------------------------------------------------
+    app_env: Literal["local", "test", "staging", "production"] = "local"
+    app_name: str = "AI Chief of Staff"
+    # Public HTTPS origin that Microsoft Graph and the browser reach (Nginx). In local
+    # development this is your dev-tunnel URL, e.g. https://abc123.devtunnels.ms
+    public_base_url: str = "http://localhost:8080"
+    log_level: str = "INFO"
+
+    # --- Data stores -------------------------------------------------------
+    database_url: str = "postgresql+asyncpg://cos:cos@localhost:5432/cos"
+    redis_url: str = "redis://localhost:6379/0"
+    celery_broker_url: str = "redis://localhost:6379/1"
+    celery_result_backend: str | None = None
+
+    # --- Microsoft Entra ID -----------------------------------------------
+    entra_tenant_id: str = ""
+    entra_client_id: str = ""
+    # Use a certificate in staging/production; a client secret is accepted for local dev only.
+    entra_client_secret: str | None = None
+    entra_client_cert_path: str | None = None
+    entra_client_cert_thumbprint: str | None = None
+    # Delegated scopes requested at sign-in. MSAL adds openid/profile/offline_access itself.
+    graph_delegated_scopes: CsvList = Field(default_factory=lambda: ["User.Read"])
+    graph_base_url: str = "https://graph.microsoft.com/v1.0"
+    # Max concurrent Graph requests per mailbox from one process (Outlook allows 4 per mailbox).
+    graph_max_concurrency_per_mailbox: int = 4
+
+    # Who may sign in. At least one list must be non-empty outside local/test.
+    allowed_user_emails: CsvList = Field(default_factory=list)
+    allowed_user_oids: CsvList = Field(default_factory=list)
+
+    # --- Security ----------------------------------------------------------
+    # Base64-encoded 32-byte key-encryption key (KEK). In production, source it from Key Vault.
+    token_encryption_key: str = ""
+    token_encryption_key_version: str = "v1"  # noqa: S105 (key label, not a secret)
+    session_cookie_name: str = "cos_session"
+    session_cookie_secure: bool = True
+    session_ttl_hours: int = 12
+
+    # --- Webhooks ----------------------------------------------------------
+    # Window in which repeated notifications for the same resource are coalesced. The fetch task
+    # is delayed by the same amount, so a coalesced notification is always covered by the fetch.
+    webhook_dedupe_seconds: int = 10
+
+    # --- LLM / embeddings (used from Phase 1 onwards) ----------------------
+    anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-opus-5-5"
+    embedding_provider: Literal["voyage", "azure_openai", "local"] = "voyage"
+    embedding_dim: int = 1024
+
+    # --- Telemetry ---------------------------------------------------------
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_service_name: str = "cos-api"
+
+    @field_validator(
+        "graph_delegated_scopes", "allowed_user_emails", "allowed_user_oids", mode="before"
+    )
+    @classmethod
+    def _split_csv(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [item.strip() for item in v.split(",") if item.strip()]
+        return v
+
+    @model_validator(mode="after")
+    def _check_production_safety(self) -> Settings:
+        if self.app_env in ("staging", "production"):
+            missing = [
+                name
+                for name in ("entra_tenant_id", "entra_client_id", "token_encryption_key")
+                if not getattr(self, name)
+            ]
+            if missing:
+                raise ValueError(f"Missing required settings for {self.app_env}: {missing}")
+            if not (self.allowed_user_emails or self.allowed_user_oids):
+                raise ValueError("Set ALLOWED_USER_EMAILS or ALLOWED_USER_OIDS outside local/test")
+            if self.entra_client_secret and not self.entra_client_cert_path:
+                raise ValueError(
+                    "Use a certificate credential (ENTRA_CLIENT_CERT_PATH) outside local"
+                )
+            if not self.session_cookie_secure:
+                raise ValueError("SESSION_COOKIE_SECURE must be true outside local/test")
+        return self
+
+    # --- Derived -----------------------------------------------------------
+    @property
+    def authority(self) -> str:
+        return f"https://login.microsoftonline.com/{self.entra_tenant_id}"
+
+    @property
+    def oauth_redirect_uri(self) -> str:
+        return f"{self.public_base_url.rstrip('/')}/api/v1/auth/callback"
+
+    @property
+    def webhook_notification_url(self) -> str:
+        return f"{self.public_base_url.rstrip('/')}/api/v1/webhooks/graph"
+
+    @property
+    def webhook_lifecycle_url(self) -> str:
+        return f"{self.public_base_url.rstrip('/')}/api/v1/webhooks/graph/lifecycle"
+
+    def is_user_allowed(self, *, oid: str | None, email: str | None) -> bool:
+        if not self.allowed_user_emails and not self.allowed_user_oids:
+            # Open only in local/test; the validator blocks this configuration elsewhere.
+            return self.app_env in ("local", "test")
+        if oid and oid in self.allowed_user_oids:
+            return True
+        allowed = {e.lower() for e in self.allowed_user_emails}
+        return email is not None and email.lower() in allowed
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

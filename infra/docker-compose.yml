@@ -1,0 +1,84 @@
+# Local / single-host stack. Graph webhooks need a public HTTPS URL: point a dev tunnel at
+# Nginx (port 8080) and set PUBLIC_BASE_URL in .env to the tunnel URL.
+name: chief-of-staff
+
+x-backend: &backend
+  build: ../backend
+  env_file: ../.env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://cos:cos@postgres:5432/cos
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: cos
+      POSTGRES_PASSWORD: cos
+      POSTGRES_DB: cos
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cos -d cos"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      retries: 10
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "webhooks,ingestion,enrichment,embedding,agent,maintenance", "--concurrency", "4", "--loglevel", "INFO"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  beat:
+    <<: *backend
+    # Exactly one beat process per deployment, or scheduled jobs run twice.
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel", "INFO", "--schedule", "/tmp/celerybeat-schedule"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  web:
+    build: ../frontend
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports: ["8080:80"]
+    depends_on: [api, web]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:

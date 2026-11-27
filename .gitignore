@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+*.pem
+*.pfx
+node_modules/
+frontend/.next/
+.DS_Store
