@@ -13,3 +13,4 @@ __pycache__/
 node_modules/
 frontend/.next/
 .DS_Store
+.dev-logs/

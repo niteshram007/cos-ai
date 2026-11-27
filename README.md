@@ -5,6 +5,7 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 - **Plan:** [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
 - **Graph permissions and admin steps:** [docs/graph-permissions.md](docs/graph-permissions.md)
 - **Local setup:** [docs/runbooks/local-dev.md](docs/runbooks/local-dev.md)
+- **Test with a Microsoft 365 tenant:** [docs/runbooks/microsoft-test-setup.md](docs/runbooks/microsoft-test-setup.md)
 - **Next step — real-tenant integration:** [docs/integration-checklist.md](docs/integration-checklist.md)
 - **Decisions:** [docs/adr/](docs/adr/)
 - **Runbooks:** [deployment](docs/runbooks/deployment.md) · [backup & restore](docs/runbooks/backup-restore.md) · [key rotation](docs/runbooks/key-rotation.md) · [incident response](docs/runbooks/incident-response.md) · [pilot plan](docs/runbooks/pilot-plan.md) · [security review](docs/runbooks/security-review-checklist.md)

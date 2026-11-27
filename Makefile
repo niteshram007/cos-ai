@@ -1,4 +1,4 @@
-.PHONY: help setup keygen dev-api dev-worker dev-beat dev-web test lint migrate migration up down logs
+.PHONY: help setup keygen env dev-db dev-db-stop dev dev-api dev-worker dev-beat dev-web test lint migrate migration up down logs
 
 help:            ## Show targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -10,6 +10,18 @@ setup:           ## Create venv, install backend + frontend deps
 
 keygen:          ## Print a new TOKEN_ENCRYPTION_KEY
 	@cd backend && .venv/bin/python -c "from app.core.crypto import generate_kek_b64; print(generate_kek_b64())"
+
+env:             ## Create/update .env for a Microsoft 365 test tenant (prompts; secrets hidden)
+	python3 scripts/configure_env.py
+
+dev-db:          ## Start embedded PostgreSQL 16 + pgvector (no Docker) and write DATABASE_URL to .env
+	backend/.venv/bin/python scripts/dev_postgres.py start --write-env
+
+dev-db-stop:     ## Stop the embedded PostgreSQL
+	backend/.venv/bin/python scripts/dev_postgres.py stop
+
+dev:             ## Run API + worker/scheduler + web together (needs Redis and dev-db)
+	./scripts/dev-run.sh
 
 dev-api:         ## Run FastAPI with reload
 	cd backend && set -a && . ../.env && set +a && .venv/bin/uvicorn app.main:app --reload --port 8000
