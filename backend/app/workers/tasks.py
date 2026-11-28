@@ -541,9 +541,26 @@ def daily_briefs() -> int:
 # --- actions (Phase 4) -----------------------------------------------------------
 async def _expire_approvals() -> int:
     from app.actions.service import expire_stale
+    from app.db.models import Approval
+    from app.taskengine.service import TaskService
 
-    async with worker_session() as db:
-        return await expire_stale(db)
+    async with worker_session() as db, worker_redis() as redis:
+        due = list(
+            await db.scalars(
+                select(Approval.id).where(
+                    Approval.status == "pending",
+                    Approval.expires_at <= datetime.now(timezone.utc),
+                    Approval.task_id.is_not(None),
+                )
+            )
+        )
+        expired = await expire_stale(db)
+        svc = TaskService(db, redis, _worker_enqueue_task)
+        for approval_id in due:
+            approval = await db.get(Approval, approval_id)
+            if approval is not None:
+                await svc.on_approval_decided(approval)  # expired plan/step → task rejected
+        return expired
 
 
 @celery_app.task(name="actions.expire_approvals")
@@ -593,3 +610,38 @@ async def _retention() -> dict[str, int]:
 @celery_app.task(name="maintenance.retention")
 def retention() -> dict[str, int]:
     return run_async(_retention())
+
+
+# --- task engine (Phase 6) -------------------------------------------------------------
+async def _worker_enqueue_task(task_id: uuid.UUID, countdown: int = 0) -> None:
+    celery_app.send_task("tasks.run", kwargs={"task_id": str(task_id)}, countdown=countdown)
+
+
+async def _run_task(task_id: str) -> str:
+    from app.db.models import Task
+    from app.intelligence.llm import LLMError, worker_llm
+    from app.taskengine import state as S
+    from app.taskengine.runner import run_task
+    from app.taskengine.service import TaskService
+
+    async with worker_session() as db, worker_redis() as redis:
+        try:
+            async with worker_llm() as llm:
+                return await run_task(db, redis, llm, uuid.UUID(task_id), _worker_enqueue_task)
+        except LLMError as exc:  # e.g. ANTHROPIC_API_KEY missing
+            task = await db.get(Task, uuid.UUID(task_id))
+            if task is not None and task.state in (S.CREATED, S.PLANNING):
+                svc = TaskService(db, redis, None)
+                if task.state == S.CREATED:
+                    task = await svc.transition(task, S.PLANNING)
+                await svc.transition(task, S.FAILED, error=str(exc))
+                await svc.commit()
+            return "failed"
+
+
+@celery_app.task(name="tasks.run", bind=True, max_retries=3)
+def run_task_job(self: Any, task_id: str) -> str:
+    try:
+        return run_async(_run_task(task_id))
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=min(2**self.request.retries * 30, 600)) from exc

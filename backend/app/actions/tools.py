@@ -141,6 +141,7 @@ async def _act(
         warnings=decision.warnings,
         source_item_ids=[i for i in [reply_to, *(related or [])] if i],
         conversation_id=ctx.conversation_id,
+        task_id=ctx.task_id,
     )
     ctx.events.append(
         (

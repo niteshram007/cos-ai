@@ -1,0 +1,13 @@
+# Root build context (apps/web/Dockerfile). The backend image builds from backend/ with its own ignore file.
+.git
+**/node_modules
+**/.next
+**/*.tsbuildinfo
+.env
+.env.*
+!.env.example
+backend
+docs
+loadtest
+.dev-logs
+*.pem

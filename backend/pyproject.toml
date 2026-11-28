@@ -37,6 +37,7 @@ dev = [
   "ruff>=0.5",
   "mypy>=1.10",
   "pgserver>=0.1.4",
+  "httpx-ws>=0.7",
 ]
 
 [build-system]

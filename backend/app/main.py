@@ -15,12 +15,15 @@ from app.api.v1 import (
     approvals,
     auth,
     chat,
+    devices,
     diagnostics,
     intel,
     meetings,
     memory,
+    tasks,
     teams,
     webhooks,
+    ws,
 )
 from app.core.config import get_settings
 from app.core.logging import configure_logging, correlation_id
@@ -83,12 +86,15 @@ def create_app() -> FastAPI:
         approvals.router,
         auth.router,
         chat.router,
+        devices.router,
         diagnostics.router,
         intel.router,
         meetings.router,
         memory.router,
+        tasks.router,
         teams.router,
         webhooks.router,
+        ws.router,
     )
     for router in routers:
         app.include_router(router, prefix="/api/v1")

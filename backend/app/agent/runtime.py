@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -145,15 +145,24 @@ class ChatAgent:
         history: list[dict[str, Any]],
         user_text: str,
         records: list[TurnRecord],
+        *,
+        max_iterations: int | None = None,
+        should_stop: Callable[[], Awaitable[str | None]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Stream one user turn. Appends API messages to `history` and to `records` (for the
-        caller to persist) as they are produced."""
+        caller to persist) as they are produced.
+
+        `should_stop` (used by the task engine) is checked before every model call; a non-None
+        return value ends the turn with a `stopped` event carrying that reason."""
         user = user_turn(user_text, ctx.principal.timezone)
         history.append(user)
         records.append(TurnRecord("user", user["content"], visible=True, meta={"text": user_text}))
 
         json_retries = 0
-        for _ in range(self._settings.chat_max_tool_iterations):
+        for _ in range(max_iterations or self._settings.chat_max_tool_iterations):
+            if should_stop is not None and (reason := await should_stop()):
+                yield AgentEvent("stopped", {"reason": reason})
+                return
             try:
                 async with self._client.beta.messages.stream(
                     **self._request(ctx, history)

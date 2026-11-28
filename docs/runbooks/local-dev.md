@@ -5,6 +5,12 @@
 - A **Microsoft 365 developer/sandbox tenant**. Never develop against the production tenant.
 - A dev tunnel (Microsoft dev tunnels or ngrok) for Graph webhooks
 
+## Layout
+The web front end is an npm-workspaces monorepo at the repo root: `apps/web` (Next.js: landing
+page at `/`, downloads at `/download`, the signed-in dashboard under `/app`), plus shared
+`packages/api-client` and `packages/ui`. Run `npm install` once at the repo root (`make setup`
+does this); there is no separate `frontend/` folder any more.
+
 ## 1. Install
 ```bash
 make setup
@@ -36,7 +42,7 @@ make dev-web     # :3000, proxies /api → :8000
 For option B with a tunnel pointed at :3000, set `SESSION_COOKIE_SECURE=true` (the tunnel is HTTPS).
 
 ## 4. Phase 0 exit checks
-1. Open `${PUBLIC_BASE_URL}` → **Sign in with Microsoft** → you land on **Today**.
+1. Open `${PUBLIC_BASE_URL}` (the landing page) → **Sign in** → **Sign in with Microsoft** → you land on **Today** (`/app`).
 2. **Delegated access → Run** shows your display name (Graph `GET /me`).
 3. **Application access → Run** shows your display name (app token, `GET /users/{id}`).
 4. Webhook handshake: `curl -X POST "${PUBLIC_BASE_URL}/api/v1/webhooks/graph?validationToken=hello"` returns `hello`.

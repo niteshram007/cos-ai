@@ -1,0 +1,14 @@
+{
+  "name": "chief-of-staff",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @cos/web",
+    "build": "npm run build -w @cos/web",
+    "lint": "npm run lint -w @cos/web",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

@@ -91,7 +91,7 @@ async def test_logout_requires_csrf(client):
 
 async def test_open_redirect_blocked(client):
     r = await _login(client, next_path="//evil.example.com")
-    assert r.headers["location"] == "http://testserver/"
+    assert r.headers["location"] == "http://testserver/app"
 
 
 async def test_unknown_state_rejected(client):
@@ -129,4 +129,4 @@ async def test_flow_record_expires(client, fake_redis):
     ttl = await fake_redis.ttl("oauth:flow:state-123")
     assert 0 < ttl <= 600
     record = json.loads(await fake_redis.get("oauth:flow:state-123"))
-    assert record["next"] == "/"
+    assert record["next"] == "/app"

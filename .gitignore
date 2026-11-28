@@ -11,6 +11,6 @@ __pycache__/
 *.pem
 *.pfx
 node_modules/
-frontend/.next/
+apps/*/.next/
 .DS_Store
 .dev-logs/

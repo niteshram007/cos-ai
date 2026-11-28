@@ -271,7 +271,7 @@ async def generate_prep(
         kind="prep_ready",
         title=f"Prep ready: {event.subject or 'meeting'}",
         body=pack.summary,
-        link=f"/meetings/{event.id}",
+        link=f"/app/meetings/{event.id}",
         item_id=event.id,
         dedupe_key=f"prep:{event.id}",
     )
@@ -387,7 +387,7 @@ async def generate_digest(
         kind="digest_ready",
         title=f"Meeting digest: {event.subject or 'meeting'}",
         body=digest.summary,
-        link=f"/meetings/{event.id}",
+        link=f"/app/meetings/{event.id}",
         item_id=event.id,
         dedupe_key=f"digest:{meeting.id}:{len(meeting.transcript_item_ids)}",
     )

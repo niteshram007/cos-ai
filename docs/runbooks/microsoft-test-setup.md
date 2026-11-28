@@ -132,7 +132,7 @@ make up
 ```
 
 ## 6. First test run
-1. Open the app URL and **Sign in with Microsoft** as `ceo.test@…`. Accept the consent prompt
+1. Open the app URL (the landing page), click **Sign in**, then **Sign in with Microsoft** as `ceo.test@…`. You land on the dashboard at `/app`. Accept the consent prompt
    if one appears.
 2. **Settings → Microsoft Graph connection checks → Run both.** Both should show `ok`.
 3. **Settings → Connect Microsoft 365.** The first sync takes a minute or two. Use **Sync now** on any source to repeat it.

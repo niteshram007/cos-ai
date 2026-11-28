@@ -40,6 +40,7 @@ celery_app.conf.update(
         "intel.daily_briefs": {"queue": "agent"},
         "actions.expire_approvals": {"queue": "maintenance"},
         "maintenance.retention": {"queue": "maintenance"},
+        "tasks.run": {"queue": "agent"},
     },
     task_acks_late=True,  # redeliver if a worker dies mid-task; tasks must be idempotent
     task_reject_on_worker_lost=True,

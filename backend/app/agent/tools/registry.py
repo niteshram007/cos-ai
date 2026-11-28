@@ -31,6 +31,7 @@ class ToolContext:
     # Delegated Graph client acting as the CEO (actions); None when actions are unavailable.
     graph: GraphClient | None = None
     conversation_id: uuid.UUID | None = None
+    task_id: uuid.UUID | None = None
     # Extra events for the UI (e.g. approval cards), drained by the agent loop.
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 

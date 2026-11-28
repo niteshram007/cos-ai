@@ -121,12 +121,14 @@ services:
       resources: { limits: { cpus: "0.5", memory: 512m } }
 
   web:
-    build: ../frontend
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
     image: cos-web:${COS_VERSION:-latest}
     environment:
       API_INTERNAL_URL: http://api:8000
     read_only: true
-    tmpfs: ["/tmp", "/app/.next/cache:mode=1777"]
+    tmpfs: ["/tmp", "/app/apps/web/.next/cache:mode=1777"]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     healthcheck:

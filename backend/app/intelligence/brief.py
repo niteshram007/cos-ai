@@ -253,7 +253,7 @@ async def generate_brief(
         principal.id,
         kind="brief_ready",
         title=f"Your brief for {local_date.strftime('%A %d %B')} is ready",
-        link="/",
+        link="/app",
         dedupe_key=f"brief:{local_date.isoformat()}",
     )
     return brief

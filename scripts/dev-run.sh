@@ -23,7 +23,7 @@ pids+=($!)
   -Q webhooks,ingestion,enrichment,embedding,agent,maintenance --concurrency 2 \
   --schedule "$ROOT/.dev-logs/celerybeat-schedule" -l INFO) > .dev-logs/worker.log 2>&1 &
 pids+=($!)
-(cd frontend && API_INTERNAL_URL=http://localhost:8000 exec npm run dev) > .dev-logs/web.log 2>&1 &
+(cd apps/web && API_INTERNAL_URL=http://localhost:8000 exec npm run dev) > .dev-logs/web.log 2>&1 &
 pids+=($!)
 
 echo "API    http://localhost:8000   (log: .dev-logs/api.log)"

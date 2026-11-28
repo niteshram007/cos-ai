@@ -2,13 +2,14 @@
 
 An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outlook, Calendar, Teams chats and channels, meetings, transcripts, calls) into an executive memory, briefs the CEO, tracks commitments, and takes actions with approval.
 
-- **Plan:** [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
+- **Plan:** [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) (Phases 0–5) · [docs/PLATFORM_PLAN.md](docs/PLATFORM_PLAN.md) (desktop, mobile, watch — Phases 6–11)
 - **Graph permissions and admin steps:** [docs/graph-permissions.md](docs/graph-permissions.md)
 - **Local setup:** [docs/runbooks/local-dev.md](docs/runbooks/local-dev.md)
 - **Test with a Microsoft 365 tenant:** [docs/runbooks/microsoft-test-setup.md](docs/runbooks/microsoft-test-setup.md)
 - **Next step — real-tenant integration:** [docs/integration-checklist.md](docs/integration-checklist.md)
 - **Decisions:** [docs/adr/](docs/adr/)
 - **Runbooks:** [deployment](docs/runbooks/deployment.md) · [backup & restore](docs/runbooks/backup-restore.md) · [key rotation](docs/runbooks/key-rotation.md) · [incident response](docs/runbooks/incident-response.md) · [pilot plan](docs/runbooks/pilot-plan.md) · [security review](docs/runbooks/security-review-checklist.md)
+- **Device protocol:** [docs/device-protocol.md](docs/device-protocol.md)
 - **Evals:** [backend/evals/](backend/evals/README.md)
 
 ## Status: Phases 0–5 built; real-tenant integration next
@@ -37,11 +38,14 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 | **Phase 3:** per-item extraction (summary, priority, needs-reply, commitments, decisions, risk flags) + importance score; inbox triage; commitments tracker; meeting prep packs (T-30 min); post-meeting digests with follow-up draft; daily brief; notifications; extraction eval | ✅ |
 | **Phase 4:** action tools (draft, send/reply, respond to invite, schedule, Teams post, find times); policy engine (recipient verification, internal-only auto rules); approval queue with edit/remember/reject/expiry, re-validation and exactly-once execution; red-team suite as release gate | ✅ |
 | **Phase 5:** Prometheus metrics, Key Vault key provider + key rotation CLI, secret redaction before the LLM, private-event stripping, chat rate limit, retention purge, CSP/HSTS, production compose + TLS Nginx, backups/restore, load tests, runbooks, DPIA template | ✅ (pilot, pen test and DPIA sign-off are organisational steps) |
+| **Phase 6:** task engine (state machine, planner, budgets, approvals, retries), device pairing + Ed25519 auth, realtime WebSockets + device tool RPC, kill switch; monorepo web app with landing/download pages and Tasks/Devices | ✅ |
 
 ## Layout
 ```
 backend/   FastAPI app, Celery workers, Alembic migrations, tests, evals
-frontend/  Next.js (App Router, Tailwind)
+apps/web/             Next.js: landing page (/), downloads (/download), dashboard (/app/*)
+packages/api-client/  typed API client shared by web, desktop and mobile (@cos/api-client)
+packages/ui/          shared React UI primitives (@cos/ui)
 infra/     docker-compose.yml (dev), docker-compose.prod.yml, nginx, backup scripts
 loadtest/  Locust scenarios
 docs/      plan, permissions, ADRs, runbooks

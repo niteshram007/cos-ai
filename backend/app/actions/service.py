@@ -49,10 +49,12 @@ async def propose(
     warnings: list[str],
     source_item_ids: list[uuid.UUID],
     conversation_id: uuid.UUID | None,
+    task_id: uuid.UUID | None = None,
 ) -> Approval:
     approval = Approval(
         principal_id=principal.id,
         conversation_id=conversation_id,
+        task_id=task_id,
         tool=tool,
         payload=payload,
         original_payload=payload,
@@ -80,7 +82,7 @@ async def propose(
         principal.id,
         kind="approval_pending",
         title=f"Approval needed: {summary[:120]}",
-        link="/approvals",
+        link="/app/approvals",
         dedupe_key=f"approval:{approval.id}",
     )
     return approval
@@ -137,7 +139,11 @@ async def approve(
     await db.commit()  # the state change is durable before anything leaves the mailbox
 
     try:
-        result = await execute(db, graph, principal, approval.tool, payload)
+        if approval.tool == "task_plan":
+            # Plan sign-off: nothing to execute; the task engine resumes the task.
+            result: dict[str, Any] = {"approved": True}
+        else:
+            result = await execute(db, graph, principal, approval.tool, payload)
         approval.status = "executed"
         approval.result = result
         approval.executed_at = datetime.now(timezone.utc)

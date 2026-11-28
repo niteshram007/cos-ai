@@ -43,7 +43,7 @@ def _safe_next(next_path: str | None) -> str:
         or next_path.startswith("//")
         or "\\" in next_path
     ):
-        return "/"
+        return "/app"
     return next_path
 
 

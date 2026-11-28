@@ -11,9 +11,11 @@ from sqlalchemy import select
 
 from app.actions.service import ApprovalError, approve, reject
 from app.actions.tools import ACTION_TOOLS
-from app.api.deps import CurrentSession, DbDep
+from app.api.deps import CurrentSession, DbDep, RedisDep
+from app.api.v1.tasks import EnqueueDep
 from app.connectors.microsoft.factory import delegated_graph_client
 from app.db.models import Approval, Principal
+from app.taskengine.service import TaskService
 
 router = APIRouter(tags=["approvals"])
 _INPUT_MODELS = {t.name: t.input_model for t in ACTION_TOOLS}
@@ -36,6 +38,7 @@ def _view(a: Approval) -> dict[str, Any]:
         "error": a.error,
         "reject_reason": a.reject_reason,
         "source_item_ids": [str(i) for i in a.source_item_ids],
+        "task_id": str(a.task_id) if a.task_id else None,
     }
 
 
@@ -80,7 +83,12 @@ def _validator(tool: str) -> Any:
 
 @router.post("/approvals/{approval_id}/approve")
 async def approve_action(
-    approval_id: uuid.UUID, body: ApproveBody, session: CurrentSession, db: DbDep
+    approval_id: uuid.UUID,
+    body: ApproveBody,
+    session: CurrentSession,
+    db: DbDep,
+    redis: RedisDep,
+    enqueue: EnqueueDep,
 ) -> dict[str, Any]:
     principal = await db.get(Principal, session.principal_uuid)
     pending = await db.scalar(
@@ -90,6 +98,8 @@ async def approve_action(
     )
     if principal is None or pending is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    if pending not in _INPUT_MODELS and body.payload is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "this approval cannot be edited")
     try:
         async with delegated_graph_client(db, principal.id) as graph:
             approval = await approve(
@@ -99,10 +109,11 @@ async def approve_action(
                 approval_id,
                 edited_payload=body.payload,
                 remember=body.remember,
-                validate_payload=_validator(pending),
+                validate_payload=_validator(pending) if pending in _INPUT_MODELS else None,
             )
     except ApprovalError as exc:
         raise HTTPException(exc.status, exc.message) from exc
+    await TaskService(db, redis, enqueue).on_approval_decided(approval)
     return _view(approval)
 
 
@@ -112,7 +123,12 @@ class RejectBody(BaseModel):
 
 @router.post("/approvals/{approval_id}/reject")
 async def reject_action(
-    approval_id: uuid.UUID, body: RejectBody, session: CurrentSession, db: DbDep
+    approval_id: uuid.UUID,
+    body: RejectBody,
+    session: CurrentSession,
+    db: DbDep,
+    redis: RedisDep,
+    enqueue: EnqueueDep,
 ) -> dict[str, Any]:
     principal = await db.get(Principal, session.principal_uuid)
     if principal is None:
@@ -121,6 +137,7 @@ async def reject_action(
         approval = await reject(db, principal, approval_id, body.reason)
     except ApprovalError as exc:
         raise HTTPException(exc.status, exc.message) from exc
+    await TaskService(db, redis, enqueue).on_approval_decided(approval)
     return _view(approval)
 
 
