@@ -8,7 +8,7 @@ An autonomous Chief of Staff agent for the CEO. It ingests Microsoft 365 (Outloo
 - **Test with a Microsoft 365 tenant:** [docs/runbooks/microsoft-test-setup.md](docs/runbooks/microsoft-test-setup.md)
 - **Next step — real-tenant integration:** [docs/integration-checklist.md](docs/integration-checklist.md)
 - **Decisions:** [docs/adr/](docs/adr/)
-- **Runbooks:** [deployment](docs/runbooks/deployment.md) · [backup & restore](docs/runbooks/backup-restore.md) · [key rotation](docs/runbooks/key-rotation.md) · [incident response](docs/runbooks/incident-response.md) · [pilot plan](docs/runbooks/pilot-plan.md) · [security review](docs/runbooks/security-review-checklist.md)
+- **Runbooks:** [deployment](docs/runbooks/deployment.md) · [on-prem server over SSH](docs/runbooks/deploy-to-server.md) · [desktop releases](docs/runbooks/desktop-release.md) · [backup & restore](docs/runbooks/backup-restore.md) · [key rotation](docs/runbooks/key-rotation.md) · [incident response](docs/runbooks/incident-response.md) · [pilot plan](docs/runbooks/pilot-plan.md) · [security review](docs/runbooks/security-review-checklist.md)
 - **Device protocol:** [docs/device-protocol.md](docs/device-protocol.md)
 - **Evals:** [backend/evals/](backend/evals/README.md)
 

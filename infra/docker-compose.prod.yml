@@ -12,7 +12,7 @@ name: chief-of-staff-prod
 x-backend: &backend
   build: ../backend
   image: cos-backend:${COS_VERSION:-latest}
-  env_file: ../.env.prod
+  env_file: ${COS_ENV_FILE:-../.env.prod}
   environment:
     APP_ENV: production
   depends_on:
@@ -26,6 +26,9 @@ x-backend: &backend
   logging:
     driver: json-file
     options: { max-size: "20m", max-file: "5" }
+  # Uploaded documents (the root filesystem is read-only).
+  volumes:
+    - documents:/data/documents
   # internal: Postgres/Redis; egress: Microsoft Graph, Anthropic, Voyage, Key Vault.
   networks: [internal, egress]
 
@@ -77,6 +80,8 @@ services:
 
   api:
     <<: *backend
+    # Gunicorn writes its control socket under the working directory; the root FS is read-only.
+    tmpfs: ["/tmp", "/app/.gunicorn:mode=1777"]
     environment:
       APP_ENV: production
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-3}
@@ -144,7 +149,8 @@ services:
     image: nginx:1.27-alpine
     volumes:
       - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx/certs:/etc/nginx/certs:ro
+      - ${COS_CERTS_DIR:-./nginx/certs}:/etc/nginx/certs:ro
+      - ${COS_RELEASES_DIR:-../releases}:/srv/releases:ro
     ports: ["80:80", "443:443"]
     depends_on:
       api: { condition: service_healthy }
@@ -189,3 +195,4 @@ volumes:
   pgdata:
   redisdata:
   backups:
+  documents:

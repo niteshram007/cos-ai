@@ -5,6 +5,8 @@ rotate-token-keys     Re-encrypt every stored OAuth token cache with the current
                       Old local keys: TOKEN_ENCRYPTION_PREVIOUS_KEYS="v1:<b64>,v0:<b64>".
                       With Key Vault, older key versions are unwrapped by the vault itself.
 verify-audit-chain    Check the audit log hash chain; exit code 1 if it is broken.
+login-link --email X  Print a single-use sign-in link (10 minutes; needs LINK_LOGIN_ENABLED=true).
+set-password --email X  Set a sign-in password (typed hidden, or one line on stdin).
 """
 
 from __future__ import annotations
@@ -83,6 +85,68 @@ async def rotate_token_keys(*, force: bool = False) -> dict[str, int]:
     return stats
 
 
+async def make_login_link(email: str) -> str:
+    from app.auth.access import is_bootstrap_admin, normalise
+    from app.auth.login_links import create_login_link
+    from app.core.redis import get_redis
+    from app.db.models import AccessGrant
+
+    settings = get_settings()
+    if not settings.link_login_enabled:
+        raise SystemExit("Sign-in links are off. Set LINK_LOGIN_ENABLED=true and restart the API.")
+    address = normalise(email)
+    async with get_sessionmaker()() as db:
+        grant = await db.scalar(select(AccessGrant).where(AccessGrant.email == address))
+    allowed = is_bootstrap_admin(settings, address) or (
+        grant is not None and grant.status in ("active", "invited")
+    )
+    if not allowed:
+        raise SystemExit(f"{address} has no access. Add them on the Admin page first.")
+    token = await create_login_link(get_redis(), address)
+    return f"{settings.public_base_url.rstrip('/')}/api/v1/auth/link?token={token}"
+
+
+async def set_password(email: str, password: str) -> str:
+    from datetime import datetime, timezone
+
+    from app.audit.writer import write_audit
+    from app.auth.access import is_bootstrap_admin, normalise
+    from app.auth.passwords import hash_password
+    from app.db.models import AccessGrant
+
+    settings = get_settings()
+    address = normalise(email)
+    hashed = hash_password(password)
+    async with get_sessionmaker()() as db:
+        grant = await db.scalar(select(AccessGrant).where(AccessGrant.email == address))
+        if grant is None:
+            if not is_bootstrap_admin(settings, address):
+                raise SystemExit(
+                    f"{address} has no access entry. Add them on the Admin page first."
+                )
+            grant = AccessGrant(email=address, role="admin", status="invited", source="config")
+            db.add(grant)
+        grant.password_hash = hashed
+        grant.password_changed_at = datetime.now(timezone.utc)
+        await write_audit(
+            db, action="admin.password_set_cli", actor_type="system", actor_id="cli", target=address
+        )
+        await db.commit()
+    note = "" if settings.password_login_enabled else " (PASSWORD_LOGIN_ENABLED is off)"
+    return f"Password set for {address}{note}."
+
+
+def _read_password() -> str:
+    import getpass
+
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    first = getpass.getpass("New password: ")
+    if getpass.getpass("Repeat it: ") != first:
+        raise SystemExit("The passwords did not match.")
+    return first
+
+
 async def verify_audit_chain() -> tuple[int, int | None]:
     async with get_sessionmaker()() as db:
         rows = list(await db.scalars(select(AuditLog).order_by(AuditLog.id)))
@@ -98,6 +162,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     rotate.add_argument("--force", action="store_true", help="also re-encrypt rows already current")
     sub.add_parser("verify-audit-chain", help="verify the audit log hash chain")
+    link = sub.add_parser("login-link", help="print a single-use sign-in link")
+    link.add_argument("--email", required=True)
+    setpw = sub.add_parser("set-password", help="set a sign-in password (prompted, hidden)")
+    setpw.add_argument("--email", help="asked for when omitted")
     args = parser.parse_args(argv)
 
     if args.command == "generate-kek":
@@ -114,6 +182,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"audit chain BROKEN at row id {broken} ({count} rows checked)", file=sys.stderr)
         return 1
+    if args.command == "set-password":
+        from app.auth.passwords import WeakPassword
+
+        try:
+            email = args.email or input("Email: ").strip()
+            print(asyncio.run(set_password(email, _read_password())))
+        except WeakPassword as exc:
+            raise SystemExit(f"Password not accepted: {exc}") from exc
+        return 0
+    if args.command == "login-link":
+        print(asyncio.run(make_login_link(args.email)))
+        print("Valid for 10 minutes, works once.", file=sys.stderr)
+        return 0
     return 2  # pragma: no cover
 
 

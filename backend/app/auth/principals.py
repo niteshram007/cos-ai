@@ -28,3 +28,28 @@ async def upsert_principal(
         .returning(Principal)
     )
     return (await db.execute(stmt)).scalar_one()
+
+
+async def adopt_local_principal(
+    db: AsyncSession, *, email: str, tenant_id: str, aad_object_id: str
+) -> Principal | None:
+    """Someone who first signed in with a password or link (a local principal) now signs in with
+    Microsoft: give their existing principal the Microsoft identity, so memory, chats, tasks and
+    devices stay theirs instead of a second account being created."""
+    from sqlalchemy import func, select
+
+    if await db.scalar(select(Principal.id).where(Principal.aad_object_id == aad_object_id)):
+        return None  # already known by its Microsoft identity
+    local = await db.scalar(
+        select(Principal)
+        .where(
+            func.lower(Principal.email) == email.strip().lower(),
+            Principal.aad_object_id.like("local:%"),
+        )
+        .limit(1)
+    )
+    if local is not None:
+        local.tenant_id = tenant_id
+        local.aad_object_id = aad_object_id
+        await db.flush()
+    return local

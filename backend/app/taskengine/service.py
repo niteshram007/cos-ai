@@ -91,6 +91,7 @@ class TaskService:
         autonomy: str = "auto",
         origin: str = "api",
         budget: dict[str, int] | None = None,
+        origin_conversation_id: uuid.UUID | None = None,
     ) -> Task:
         if autonomy not in AUTONOMY:
             raise TaskError(422, "autonomy must be 'auto' or 'ask_plan'")
@@ -106,6 +107,7 @@ class TaskService:
             origin=origin,
             autonomy=autonomy,
             device_id=device_id,
+            origin_conversation_id=origin_conversation_id,
             budget={**DEFAULT_BUDGET, **(budget or {})},
             usage={"steps": 0, "tokens": 0},
         )
@@ -336,10 +338,18 @@ class TaskService:
                 output=approval.result,
                 error=approval.error,
             )
+        from app.taskengine.device_tools import preview
+
         await self.event(
             task,
             "approval_decided",
-            {"approval_id": str(approval.id), "status": approval.status, "tool": approval.tool},
+            {
+                "approval_id": str(approval.id),
+                "status": approval.status,
+                "tool": approval.tool,
+                "result": preview(approval.result) if approval.result else None,
+                "error": approval.error,
+            },
         )
         await self.transition(task, S.READY, reason=f"approval {approval.status}")
         await self.commit()

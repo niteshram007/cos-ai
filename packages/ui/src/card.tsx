@@ -8,9 +8,9 @@ export function Card({
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">{title}</h2>
+    <section className="rounded-2xl border border-line bg-white p-5 shadow-[0_1px_2px_rgb(0_0_0/0.03)]">
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <h2 className="text-[15px] font-semibold tracking-tight text-slate-900">{title}</h2>
         {action}
       </div>
       {children}

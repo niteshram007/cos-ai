@@ -1,4 +1,4 @@
-# Device protocol (v1)
+# Device protocol (v1.1)
 
 This is how a device runtime (the desktop app from Phase 7, later the phone and watch) pairs with,
 authenticates to and talks to the Chief of Staff cloud. The server side is implemented in
@@ -49,15 +49,57 @@ Send the header `Authorization: Bearer <access_token>`. Each message is one JSON
 
 **Close codes:** `4401` means the token is invalid or expired (re-authenticate); `4403` means the device was revoked.
 
-## 4. ToolSpec
+## 4. Capabilities, ToolSpec and autonomy (v1.1)
+`capabilities` (in `pair` and `hello`; send a new `hello` whenever the CEO changes settings):
 ```json
-{"name": "list_files", "description": "List files in a granted folder",
- "risk_level": "read" | "draft" | "act",
- "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}
+{"tools": [ToolSpec, ...],
+ "autonomy": {"fs_move": "auto", "clipboard_read": "off", ...},
+ "unhinged": false,
+ "computer": {"available": true, "width": 1280, "height": 800}}
 ```
-- The agent sees device tools as `device_<name>`.
-- **Phase 6 bridges `read` tools only.** `draft` and `act` tools arrive with the local permission model (autonomy levels and the always-ask floor) in Phases 7–8.
-- Tool output is treated as untrusted content and redacted before it reaches the model.
+ToolSpec:
+```json
+{"name": "fs_delete", "description": "Delete files", "risk_level": "read" | "draft" | "act",
+ "floor": true, "input_schema": {"type": "object", "properties": {...}}}
+```
+The cloud agent sees device tools as `device_<name>` and decides each call like this:
+
+| Condition | Cloud behaviour |
+|---|---|
+| `floor: true` | Approval **every time**, even when `unhinged` |
+| autonomy `off` | Tool is not offered to the agent |
+| `read` tool, or autonomy `auto`, or `unhinged` | Runs immediately |
+| autonomy `ask_once` | The first use in a task needs approval; later uses in that task reuse it |
+| autonomy `ask` | Approval every time |
+
+Defaults: `read` and `draft` are auto; `act` is ask_once; floor actions are always ask.
+
+**Approved calls** carry `"_approval_id": "<uuid>"` in `tool_call.input`. The runtime must strip it before executing and must **independently** enforce:
+- granted folders;
+- autonomy (refuse an ask or ask_once call that has no approval id, remembering ask_once grants per `(task_id, tool)`);
+- the floor (refuse any floor call without an approval id).
+
+A compromised cloud alone therefore cannot trigger a floor action.
+
+**Computer use.** The cloud declares Claude's `computer_toolset_20260801` and forwards each member call as the device tool `computer`, with input `{"member": "<name>", ...member params}`. The members are:
+- `screenshot`, `zoom{region}`
+- `left_click` / `right_click` / `middle_click` / `double_click` / `triple_click{coordinate?, text?}`
+- `left_click_drag{start_coordinate, coordinate, text?}`, `mouse_move{coordinate}`
+- `left_mouse_down`, `left_mouse_up`, `cursor_position`
+- `scroll{scroll_direction, scroll_amount, coordinate?, text?}`
+- `type{text}`, `key{text, repeat?}`, `hold_key{text, duration}`, `wait{duration}`
+
+Output for each member:
+- `screenshot` and `zoom`: `{"image": {"media_type": "image/png", "data": "<base64>"}}`
+- `cursor_position`: `{"text": "X=…, Y=…"}`
+- everything else: `{"text": "OK"}`
+
+Screenshots and coordinates:
+- Screenshots must fit within the long-edge limit (the runtime uses ≤ 1280 px).
+- Coordinates are in screenshot pixels; the runtime scales them to real screen coordinates.
+- `capabilities.computer.width`/`height` report the screenshot size.
+
+On `stop`, release all held keys and mouse buttons immediately.
 
 ## 5. Security notes
 - The runtime must check every `tool_call` against its **local** permissions too (granted folders, autonomy level, floor). The cloud is not the only gate.

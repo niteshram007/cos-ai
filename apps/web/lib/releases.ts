@@ -20,7 +20,7 @@ export type ReleaseManifest = {
 
 export const OS_LABELS: Record<OsKey, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
 export const OS_FORMATS: Record<OsKey, string> = {
-  macos: "Universal .dmg · Apple silicon and Intel",
+  macos: ".dmg · Apple silicon and Intel builds",
   windows: ".msi / .exe · Windows 10 and 11",
   linux: "AppImage · .deb · .rpm",
 };

@@ -5,7 +5,57 @@ export type Me = {
   id: string;
   email: string;
   display_name: string | null;
+  role: "admin" | "member";
+  has_password?: boolean;
+  microsoft_connected?: boolean;
+  /** "desktop" for sessions opened through the paired desktop app. */
+  client?: "desktop" | "web";
+  /** Members on the website when the server is desktop-only: show the download screen. */
+  desktop_only?: boolean;
   csrf_token: string;
+};
+
+export type LibraryDocument = {
+  id: string;
+  filename: string;
+  media_type: string;
+  kind: "pdf" | "docx" | "xlsx" | "pptx" | "text" | "image";
+  size_bytes: number;
+  pages: number | null;
+  text_chars: number;
+  readable: boolean;
+  conversation_id: string | null;
+  created_at: string | null;
+};
+
+export type AccessRole = "admin" | "member";
+export type AccessStatus = "invited" | "active" | "suspended";
+
+export type AccessUser = {
+  id: string;
+  email: string;
+  role: AccessRole;
+  status: AccessStatus;
+  source: "admin" | "config";
+  note: string | null;
+  bootstrap: boolean;
+  invited_by: string | null;
+  created_at: string;
+  last_login_at: string | null;
+  name: string | null;
+  principal_id: string | null;
+  active_devices: number;
+  has_password: boolean;
+};
+
+export type AuditEvent = {
+  id: number;
+  ts: string;
+  action: string;
+  actor_type: string;
+  user: string | null;
+  target: string | null;
+  details: Record<string, unknown> | null;
 };
 
 export type CalendarEvent = {
@@ -58,16 +108,81 @@ export type ChatMessage = {
   role: "user" | "assistant";
   text: string;
   citations: Record<string, Citation>;
+  kind?: "notice";
+  task_id?: string | null;
+  attachments?: { id: string; filename: string }[];
 };
+
+export type ConversationSummary = { id: string; title: string | null; updated_at: string };
+
+export type KnowledgeCategory = "preference" | "person" | "project" | "goal" | "fact";
+
+export type KnowledgeFact = {
+  id: string;
+  category: KnowledgeCategory;
+  content: string;
+  source: "agent" | "user";
+  pinned: boolean;
+  conversation_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type SituationDevice = {
+  id: string;
+  name: string;
+  platform: string;
+  kind: string;
+  online: boolean;
+  computer_control: boolean;
+  unhinged: boolean;
+};
+
+export type SituationTask = {
+  id: string;
+  title: string;
+  state: string;
+  device: string | null;
+  updated_at: string | null;
+  summary: string;
+};
+
+export type AttentionItem = {
+  kind: "approval" | "task" | "device";
+  tone: "warn" | "live" | "good" | "bad" | "muted";
+  title: string;
+  detail: string | null;
+  link: string;
+};
+
+export type Briefing = {
+  greeting: string;
+  situation: {
+    devices: SituationDevice[];
+    active_tasks: SituationTask[];
+    recent_tasks: SituationTask[];
+    approvals: { id: string; summary: string; tool: string }[];
+    microsoft_connected: boolean;
+  };
+  attention: AttentionItem[];
+  memory_count: number;
+};
+
+/** Which model tier answered a chat message (see the `route` chat event). */
+export type RouteTier = "local" | "light" | "standard" | "deep";
 
 export type ChatEvent =
   | { type: "conversation"; data: { id: string; title: string } }
+  | { type: "route"; data: { tier: RouteTier; model: string | null } }
   | { type: "text"; data: { text: string } }
   | { type: "tool_start"; data: { name: string } }
   | { type: "tool_end"; data: { name: string } }
   | { type: "done"; data: { citations: Record<string, Citation> } }
   | { type: "error"; data: { message: string } }
-  | { type: "approval"; data: ApprovalCard };
+  | { type: "approval"; data: ApprovalCard }
+  | { type: "memory"; data: { action: "saved" | "updated" | "forgotten"; content: string } }
+  | { type: "task"; data: Task }
+  | { type: "document"; data: LibraryDocument };
 
 export type ApprovalCard = {
   id: string;
@@ -171,6 +286,8 @@ export type Approval = {
   error: string | null;
   reject_reason: string | null;
   source_item_ids: string[];
+  task_id?: string | null;
+  conversation_id?: string | null;
 };
 
 export type Notification = {
@@ -180,6 +297,17 @@ export type Notification = {
   body: string | null;
   link: string | null;
   read: boolean;
+  created_at: string;
+};
+
+/** Pushed on the live socket the moment a notification is created. */
+export type NotificationEvent = {
+  id: string;
+  /** e.g. "task_completed", "task_failed", "approval", "report". */
+  kind: string;
+  title: string;
+  body: string | null;
+  link: string | null;
   created_at: string;
 };
 
@@ -228,6 +356,8 @@ export type Task = {
   created_at: string;
   updated_at: string;
   finished_at: string | null;
+  /** The chat that started the task, when the server reports it. */
+  conversation_id?: string | null;
 };
 
 export type TaskStep = {
@@ -272,13 +402,53 @@ export type Device = {
   created_at: string;
 };
 
+// --- Reports and usage ------------------------------------------------------------------
+export type ReportKind = "morning" | "afternoon" | "manual";
+
+export type ReportStats = {
+  completed_tasks: number;
+  pending_tasks: number;
+  approvals_pending: number;
+  conversations: number;
+  documents_created: number;
+  memories_added: number;
+};
+
+export type Report = {
+  id: string;
+  kind: ReportKind;
+  title: string;
+  period_start: string;
+  period_end: string;
+  created_at: string;
+  markdown: string;
+  stats: ReportStats;
+  model: string | null;
+};
+
+export type Usage = {
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cost_usd: number;
+  /** Replies answered by each tier. */
+  by_tier: Record<RouteTier, number>;
+};
+
 /** Messages pushed on the /api/v1/ws socket. */
 export type LiveEvent =
   | { type: "task.updated"; data: Task }
   | { type: "task.event"; data: { task_id: string; event: TaskEvent } }
   | { type: "approval.created"; data: Record<string, unknown> }
-  | { type: "notification"; data: Record<string, unknown> }
-  | { type: "device.status"; data: { device_id: string; online: boolean } };
+  | { type: "notification"; data: NotificationEvent }
+  | { type: "device.status"; data: { device_id: string; online: boolean } }
+  | { type: "microsoft.connected"; data: { email: string } }
+  | { type: "report.created"; data: { id: string; title: string } }
+  | {
+      type: "conversation.notice";
+      data: { conversation_id: string; text: string; task_id: string; state: string };
+    };
 
 /**
  * WebSocket URL for live events. In local development the page is served by Next.js on :3000,
@@ -308,7 +478,9 @@ let csrfToken: string | null = null;
 function headersFor(method: string, init: RequestInit): Headers {
   const headers = new Headers(init.headers);
   if (method !== "GET" && csrfToken) headers.set("X-CSRF-Token", csrfToken);
-  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  // FormData bodies set their own multipart boundary.
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type"))
+    headers.set("Content-Type", "application/json");
   return headers;
 }
 
@@ -381,6 +553,17 @@ export const api = {
     return me;
   },
   logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
+  signInMethods: () => request<{ microsoft: boolean; password: boolean }>("/api/v1/auth/methods"),
+  passwordLogin: (email: string, password: string) =>
+    request<{ status: string }>("/api/v1/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ status: string }>("/api/v1/auth/password/change", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
   graphDelegated: () => request<Record<string, unknown>>("/api/v1/diagnostics/graph/delegated"),
   graphApp: () => request<Record<string, unknown>>("/api/v1/diagnostics/graph/app"),
   webhookConfig: () => request<Record<string, string>>("/api/v1/diagnostics/webhook"),
@@ -392,6 +575,7 @@ export const api = {
   recentMail: (limit = 8) => request<{ messages: MailSummary[] }>(`/api/v1/mail/recent?limit=${limit}`),
   sources: () =>
     request<{ sources: Record<SourceName, SourceStatus>; timezone: string }>("/api/v1/sources"),
+  microsoftLinkUrl: () => request<{ url: string }>("/api/v1/auth/microsoft/link-url", { method: "POST" }),
   connectMicrosoft: () => request<{ status: string }>("/api/v1/sources/microsoft/connect", { method: "POST" }),
   syncNow: (source: SourceName) =>
     request<{ status: string }>(`/api/v1/sources/${source}/sync`, { method: "POST" }),
@@ -402,15 +586,30 @@ export const api = {
     }),
 
   conversations: () =>
-    request<{ conversations: { id: string; title: string | null; updated_at: string }[] }>(
-      "/api/v1/chat/conversations",
-    ),
+    request<{ conversations: ConversationSummary[] }>("/api/v1/chat/conversations"),
+  renameConversation: (id: string, title: string) =>
+    request<{ id: string; title: string }>(`/api/v1/chat/conversations/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }),
+  deleteConversation: (id: string) => request<{ status: string }>(`/api/v1/chat/conversations/${id}`, { method: "DELETE" }),
   conversation: (id: string) =>
     request<{ id: string; title: string | null; messages: ChatMessage[] }>(
       `/api/v1/chat/conversations/${id}`,
     ),
-  chat: (message: string, conversationId: string | null, onEvent: (e: ChatEvent) => void) =>
-    streamEvents("/api/v1/chat", { message, conversation_id: conversationId }, onEvent),
+  chat: (message: string, conversationId: string | null, onEvent: (e: ChatEvent) => void, documentIds: string[] = []) =>
+    streamEvents("/api/v1/chat", { message, conversation_id: conversationId, document_ids: documentIds }, onEvent),
+
+  // Document library
+  documents: (q = "") => request<{ documents: LibraryDocument[] }>(`/api/v1/documents${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  uploadDocument: (file: File, conversationId?: string | null) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (conversationId) form.append("conversation_id", conversationId);
+    return request<LibraryDocument>("/api/v1/documents", { method: "POST", body: form });
+  },
+  deleteDocument: (id: string) => request<{ status: string }>(`/api/v1/documents/${id}`, { method: "DELETE" }),
+  documentFileUrl: (id: string) => `/api/v1/documents/${id}/file`,
+  /** One document; with `full`, also its extracted text as Markdown (up to 60k chars; a deck's slide outline). */
+  document: (id: string, full = false) =>
+    request<LibraryDocument & { text?: string }>(`/api/v1/documents/${encodeURIComponent(id)}${full ? "?full=true" : ""}`),
 
   // Phase 2
   meetings: (when: "upcoming" | "past", days = 7) =>
@@ -474,6 +673,37 @@ export const api = {
   pairingCode: () => request<{ code: string; expires_at: string }>("/api/v1/devices/pairing-codes", { method: "POST" }),
   revokeDevice: (id: string) => request<{ status: string }>(`/api/v1/devices/${id}`, { method: "DELETE" }),
 
+  // Agent presence and long-term memory
+  briefing: () => request<Briefing>("/api/v1/agent/briefing"),
+  memoryFacts: () => request<{ facts: KnowledgeFact[]; categories: KnowledgeCategory[] }>("/api/v1/agent/memory"),
+  addMemory: (body: { content: string; category: KnowledgeCategory; pinned?: boolean }) =>
+    request<KnowledgeFact>("/api/v1/agent/memory", { method: "POST", body: JSON.stringify(body) }),
+  editMemory: (id: string, patch: Partial<Pick<KnowledgeFact, "content" | "category" | "pinned">>) =>
+    request<KnowledgeFact>(`/api/v1/agent/memory/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteMemory: (id: string) => request<{ status: string }>(`/api/v1/agent/memory/${id}`, { method: "DELETE" }),
+  usage: () => request<{ today: Usage; month: Usage }>("/api/v1/agent/usage"),
+
+  // Daily reports (morning and afternoon, or generated on demand; 429 within 10 minutes of the last)
+  reports: (limit = 30) => request<{ reports: Report[] }>(`/api/v1/reports?limit=${limit}`),
+  report: (id: string) => request<Report>(`/api/v1/reports/${encodeURIComponent(id)}`),
+  generateReport: () => request<Report>("/api/v1/reports/generate", { method: "POST" }),
+
+  // Admin
+  adminUsers: () => request<{ users: AccessUser[]; me: string }>("/api/v1/admin/users"),
+  inviteUser: (body: { email: string; role: AccessRole; note?: string | null; password?: string | null }) =>
+    request<AccessUser>("/api/v1/admin/users", { method: "POST", body: JSON.stringify(body) }),
+  updateUser: (
+    id: string,
+    patch: { role?: AccessRole; status?: "active" | "suspended"; note?: string; password?: string },
+  ) =>
+    request<AccessUser & { effects: Record<string, number> }>(`/api/v1/admin/users/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  withdrawInvite: (id: string) => request<{ status: string }>(`/api/v1/admin/users/${id}`, { method: "DELETE" }),
+  adminAudit: (scope: "access" | "all" = "access", limit = 100) =>
+    request<{ events: AuditEvent[] }>(`/api/v1/admin/audit?scope=${scope}&limit=${limit}`),
+
   browserTz,
 };
 
@@ -490,4 +720,15 @@ export function errorText(err: unknown, fallback = "Something went wrong."): str
   }
   if (d && typeof d === "object") return `${JSON.stringify(d)} (${err.status})`;
   return `${fallback} (${err.status})`;
+}
+
+
+/** True inside the COS AI desktop app's workspace window. */
+export function inDesktopApp(): boolean {
+  return typeof navigator !== "undefined" && /ChiefOfStaffDesktop\//.test(navigator.userAgent);
+}
+
+/** Ask the desktop shell to do something (see apps/desktop: navigation interception). */
+export function desktopAction(action: "reauth" | "controls" | "permissions" | "activity"): void {
+  window.location.href = `/__desktop/${action}`;
 }

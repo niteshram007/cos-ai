@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
@@ -18,18 +19,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.actions.service import propose
 from app.actions.tools import ACTION_TOOLS
 from app.agent import conversations
+from app.agent.capabilities import microsoft_connected, tools_for
+from app.agent.followups import report_back
+from app.agent.knowledge import KNOWLEDGE_TOOLS, PROMPT_FACTS, knowledge_block, list_facts
 from app.agent.runtime import ChatAgent, TurnRecord
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import Tool, ToolContext
 from app.connectors.microsoft.factory import delegated_graph_client
 from app.core.config import get_settings
 from app.db.models import Conversation, Device, Principal, Task, TaskEvent, TaskStep
+from app.documents.tools import DOCUMENT_TOOLS
 from app.ingestion.embeddings import get_embedder
 from app.intelligence.llm import LLMClient, LLMError, structured_call
 from app.intelligence.notify import notify
 from app.realtime.bus import publish_user
 from app.taskengine import state as S
-from app.taskengine.device_tools import device_tools
+from app.taskengine.device_tools import DeviceBridge, device_tools
 from app.taskengine.service import Enqueue, TaskService, control_key
 
 log = logging.getLogger(__name__)
@@ -114,9 +119,10 @@ async def _continue_message(db: AsyncSession, task: Task) -> str:
     )
     if last is not None and last.type == "approval_decided":
         d = last.data
+        result = f" Result: {d['result']}" if d.get("result") else ""
         return (
-            f"[Task update] The CEO's decision on the {d.get('tool')} approval: {d.get('status')}. "
-            "Continue the task from where you stopped."
+            f"[Task update] The CEO's decision on the {d.get('tool')} approval: {d.get('status')}."
+            f"{result} Continue the task from where you stopped."
         )
     return "[Task update] The task was resumed. Continue from where you stopped."
 
@@ -239,9 +245,14 @@ async def _execute(
     history = await conversations.load_history(db, task.conversation_id)
     message = _first_message(task) if not history else await _continue_message(db, task)
 
-    tools: list[Tool] = [*MEMORY_TOOLS, *ACTION_TOOLS]
-    if device is not None:
-        tools += device_tools(device, redis, task.id)
+    connected = await microsoft_connected(db, principal.id)
+    tools: list[Tool] = tools_for(
+        [*MEMORY_TOOLS, *ACTION_TOOLS, *KNOWLEDGE_TOOLS, *DOCUMENT_TOOLS], connected
+    )
+    knowledge = knowledge_block(await list_facts(db, principal.id, PROMPT_FACTS))
+    bridge = DeviceBridge(device, redis, task.id) if device is not None else None
+    if bridge is not None:
+        tools += device_tools(bridge)
 
     async def should_stop() -> str | None:
         ctl = await redis.get(control_key(task.id))
@@ -266,7 +277,17 @@ async def _execute(
             graph=graph,
             conversation_id=task.conversation_id,
             task_id=task.id,
+            microsoft_connected=connected,
+            # Tasks continue one conversation: memory goes in its first message only.
+            knowledge=knowledge if not history else None,
         )
+        if bridge is not None and bridge.computer_available:
+
+            async def computer(member: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+                assert bridge is not None
+                return await bridge.computer(ctx, member, params)
+
+            ctx.computer = computer
         agent = ChatAgent(llm, settings, tools)
         remaining = max(1, min(15, max_steps - usage["steps"] + 1))
         async for ev in agent.run(
@@ -318,11 +339,30 @@ async def _execute(
         return task.state
     if awaiting:
         task = await svc.transition(task, S.AWAITING_APPROVAL, reason="step needs approval")
+        await notify(
+            db,
+            principal.id,
+            kind="approval",
+            title=f"Needs your OK: {task.title}"[:300],
+            body="A step of this task is waiting for your approval.",
+            link=f"/app?c={task.origin_conversation_id}" if task.origin_conversation_id else "/app",
+            dedupe_key=f"taskapproval:{task.id}:{len(awaiting)}:{task.attempts}",
+        )
     elif stop_reason:
         task = await svc.transition(task, S.PAUSED, reason=stop_reason)
     elif error_message:
         task.attempts += 1
         task = await svc.transition(task, S.FAILED, error=error_message)
+        if task.attempts >= task.max_attempts:
+            await notify(
+                db,
+                principal.id,
+                kind="task_failed",
+                title=f"Task didn't finish: {task.title}"[:300],
+                body=(error_message or "")[:300] or None,
+                link=f"/app/tasks/{task.id}",
+                dedupe_key=f"taskfailed:{task.id}",
+            )
         if task.attempts < task.max_attempts:
             task = await svc.transition(task, S.RETRY, reason="automatic retry")
             await svc.commit()
@@ -340,5 +380,6 @@ async def _execute(
             link=f"/app/tasks/{task.id}",
             dedupe_key=f"taskdone:{task.id}",
         )
+    await report_back(db, redis, task)
     await svc.commit()
     return task.state

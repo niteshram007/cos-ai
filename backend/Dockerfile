@@ -8,7 +8,11 @@ COPY app ./app
 RUN pip install --prefix=/install ".[otel]"
 
 FROM base AS runtime
-RUN useradd --system --uid 10001 --home /app cos
+# DejaVu: a Unicode font for PDFs the agent generates.
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --system --uid 10001 --home /app cos \
+    && mkdir -p /data/documents && chown cos /data/documents
 COPY --from=build /install /usr/local
 COPY alembic.ini ./
 COPY app ./app

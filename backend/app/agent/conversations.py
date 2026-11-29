@@ -36,12 +36,41 @@ async def load_history(db: AsyncSession, conversation_id: uuid.UUID) -> list[dic
             .order_by(ConversationMessage.id)
         )
     )
+    # Proactive notices are for the person, not the model (see app.agent.followups).
+    rows = [r for r in rows if (r.meta or {}).get("kind") != "notice"]
     if len(rows) > MAX_HISTORY_MESSAGES:
         rows = rows[-MAX_HISTORY_MESSAGES:]
         # Start at a visible user message so tool_use/tool_result pairs are never split.
         while rows and not (rows[0].role == "user" and rows[0].visible):
             rows.pop(0)
-    return [{"role": r.role, "content": r.content} for r in rows]
+    return [{"role": r.role, "content": await _expand(db, r.content)} for r in rows]
+
+
+async def _expand(db: AsyncSession, content: Any) -> Any:
+    """Replace stored document references with the content Claude reads."""
+    if not isinstance(content, list) or not any(
+        isinstance(b, dict) and b.get("type") == "cos_document" for b in content
+    ):
+        return content
+    from app.db.models import Document
+    from app.documents.service import api_block
+
+    out = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "cos_document":
+            doc = await db.get(Document, uuid.UUID(block["document_id"]))
+            if doc is None:
+                out.append(
+                    {"type": "text", "text": f"[Document {block.get('filename')} was deleted]"}
+                )
+                continue
+            try:
+                out.append(await api_block(doc))
+            except OSError:
+                out.append({"type": "text", "text": f"[Document {doc.filename} is unavailable]"})
+        else:
+            out.append(block)
+    return out
 
 
 async def persist(db: AsyncSession, conversation_id: uuid.UUID, records: list[TurnRecord]) -> None:

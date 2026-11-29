@@ -1,0 +1,360 @@
+# Desktop app (Tauri 2 shell + Python sidecar): PR checks and signed releases.
+# Runbooks: docs/runbooks/desktop-release.md, docs/runbooks/code-signing.md
+#
+# Every signing step is conditional: with no secrets configured the workflow still produces
+# unsigned installers (useful for internal testing), and the updater manifest is simply empty.
+name: desktop
+
+on:
+  push:
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, e.g. 0.2.0 (creates draft release desktop-v<version>)"
+        required: true
+      prerelease:
+        description: "Mark as pre-release (beta ring)"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "apps/desktop/**"
+      - "scripts/make_release_manifests.py"
+      - "scripts/test_make_release_manifests.py"
+      - ".github/workflows/desktop-release.yml"
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURI_DIR: apps/desktop/src-tauri
+
+jobs:
+  # ---------------------------------------------------------------- PR: compile + test only
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev build-essential patchelf
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm, cache-dependency-path: package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck -w @cos/desktop
+      - run: npm run build:ui -w @cos/desktop
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "apps/desktop/src-tauri -> target" }
+      - name: Stub sidecar (tauri-build validates externalBin paths)
+        run: |
+          stub="$TAURI_DIR/binaries/cos-runtime-$(rustc -vV | sed -n 's/^host: //p')"
+          printf '#!/bin/sh\nexit 0\n' > "$stub" && chmod +x "$stub"
+      - run: cargo check --all-targets
+        working-directory: apps/desktop/src-tauri
+      - run: cargo test
+        working-directory: apps/desktop/src-tauri
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m unittest scripts/test_make_release_manifests.py
+
+  # ---------------------------------------------------------------- release
+  prepare:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then v="${INPUT_VERSION#v}"; else v="${GITHUB_REF_NAME#desktop-v}"; fi
+          if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$v' is not a semver version"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=desktop-v$v" >> "$GITHUB_OUTPUT"
+      # One draft release up front; matrix jobs upload into it by id (avoids duplicate drafts).
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+          PRERELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || contains(steps.v.outputs.version, '-') }}
+        run: |
+          flags=(--draft --title "Chief of Staff desktop $VERSION" --notes "Desktop app $VERSION. See docs/runbooks/desktop-release.md." --target "$GITHUB_SHA")
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "$TAG" "${flags[@]}" --repo "$GITHUB_REPOSITORY"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$TAG\" and .draft) | .id" | head -n1)
+          [ -n "$id" ] || { echo "::error::draft release not found"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    permissions: { contents: write }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin } # Intel sidecar needs an Intel runner (PyInstaller can't cross-build)
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu } # oldest glibc we support
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_APPLE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+      HAS_AZURE_SIGNING: ${{ secrets.AZURE_CLIENT_ID != '' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != '' }}
+      HAS_WINDOWS_PFX: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev build-essential patchelf file rpm
+
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm, cache-dependency-path: package-lock.json }
+      - run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "apps/desktop/src-tauri -> target", key: "${{ matrix.target }}" }
+
+      # ---- sidecar (Python runtime → single binary named cos-runtime-<target-triple>)
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Build sidecar
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "apps/desktop/runtime[build]"
+          # pynput's Linux deps pull evdev (kernel headers); the X11 backend only needs python-xlib.
+          if [ "$RUNNER_OS" = "Linux" ]; then pip install --no-deps "pynput>=1.7"; fi
+          python apps/desktop/runtime/build_sidecar.py
+          ls -l "$TAURI_DIR/binaries"
+          test -e "$TAURI_DIR/binaries/cos-runtime-${{ matrix.target }}" || test -e "$TAURI_DIR/binaries/cos-runtime-${{ matrix.target }}.exe"
+
+      # ---- Windows signing prerequisites (optional)
+      - name: Install Azure Trusted Signing CLI
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGNING == 'true'
+        run: cargo install trusted-signing-cli --locked
+      - name: Import Windows code-signing certificate (PFX)
+        id: pfx
+        if: runner.os == 'Windows' && env.HAS_AZURE_SIGNING != 'true' && env.HAS_WINDOWS_PFX == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pw = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx
+          "thumbprint=$($cert.Thumbprint)" >> $env:GITHUB_OUTPUT
+
+      # ---- CI-only Tauri config, merged over tauri.conf.json (JSON merge patch)
+      - name: Write CI Tauri config
+        shell: bash
+        env:
+          THUMBPRINT: ${{ steps.pfx.outputs.thumbprint }}
+          AZ_ENDPOINT: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZ_ACCOUNT: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZ_PROFILE: ${{ vars.AZURE_TRUSTED_SIGNING_PROFILE }}
+          UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          UPDATER_ENDPOINT: ${{ vars.TAURI_UPDATER_ENDPOINT }}
+        run: |
+          python - <<'PY'
+          import json, os
+          env = os.environ.get
+          conf = {"version": env("VERSION"), "bundle": {}, "plugins": {}}
+          if env("HAS_UPDATER_KEY") == "true":
+              conf["bundle"]["createUpdaterArtifacts"] = True
+          updater = {}
+          if env("UPDATER_PUBKEY"):
+              updater["pubkey"] = env("UPDATER_PUBKEY")
+          if env("UPDATER_ENDPOINT"):
+              updater["endpoints"] = [env("UPDATER_ENDPOINT")]
+          if updater:
+              conf["plugins"]["updater"] = updater
+          if env("RUNNER_OS") == "Windows":
+              if env("HAS_AZURE_SIGNING") == "true":
+                  conf["bundle"]["windows"] = {"signCommand": (
+                      f'trusted-signing-cli -e {env("AZ_ENDPOINT")} -a {env("AZ_ACCOUNT")} '
+                      f'-c {env("AZ_PROFILE")} -d "Chief of Staff" %1')}
+              elif env("THUMBPRINT"):
+                  conf["bundle"]["windows"] = {"certificateThumbprint": env("THUMBPRINT")}
+          if env("RUNNER_OS") == "macOS" and env("HAS_APPLE_CERT") != "true":
+              conf["bundle"]["macOS"] = {"signingIdentity": "-"}  # ad-hoc: runs locally, not distributable
+          path = os.path.join(env("RUNNER_TEMP"), "tauri.ci.json")
+          with open(path, "w") as f:
+              json.dump(conf, f, indent=2)
+          with open(env("GITHUB_ENV"), "a") as f:
+              f.write(f"TAURI_CI_CONFIG={path}\n")
+          print(json.dumps({**conf, "plugins": {"updater": {k: "…" for k in updater}}}, indent=2))
+          PY
+
+      # Only export signing variables that exist: an empty APPLE_CERTIFICATE makes the
+      # bundler try (and fail) to import a certificate.
+      - name: Export signing environment
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          put() {  # name value — multi-line safe, skipped when empty
+            [ -n "$2" ] || return 0
+            delim="EOF_$(openssl rand -hex 8)"
+            { echo "$1<<$delim"; echo "$2"; echo "$delim"; } >> "$GITHUB_ENV"
+          }
+          if [ "$HAS_UPDATER_KEY" = "true" ]; then
+            put TAURI_SIGNING_PRIVATE_KEY "$TAURI_SIGNING_PRIVATE_KEY"
+            put TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+          fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$HAS_APPLE_CERT" = "true" ]; then
+            put APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+            put APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+            put APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+            if [ "$HAS_APPLE_NOTARY" = "true" ]; then
+              put APPLE_ID "$APPLE_ID"; put APPLE_PASSWORD "$APPLE_PASSWORD"; put APPLE_TEAM_ID "$APPLE_TEAM_ID"
+            fi
+          fi
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$HAS_AZURE_SIGNING" = "true" ]; then
+            put AZURE_CLIENT_ID "$AZURE_CLIENT_ID"; put AZURE_CLIENT_SECRET "$AZURE_CLIENT_SECRET"; put AZURE_TENANT_ID "$AZURE_TENANT_ID"
+          fi
+          echo "updater=$HAS_UPDATER_KEY apple_cert=$HAS_APPLE_CERT notarize=$HAS_APPLE_NOTARY azure=$HAS_AZURE_SIGNING pfx=$HAS_WINDOWS_PFX"
+
+      - name: Build and upload
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: npm run tauri
+          args: --target ${{ matrix.target }} --config ${{ env.TAURI_CI_CONFIG }}
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          includeUpdaterJson: false # scripts/make_release_manifests.py writes both manifests
+          uploadUpdaterSignatures: true
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd "$TAURI_DIR/target/${{ matrix.target }}/release/bundle"
+          if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+          find . -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.app.tar.gz' \) \
+            -exec $sum {} \; | tee "$RUNNER_TEMP/SHA256SUMS-${{ matrix.target }}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums-${{ matrix.target }}
+          path: ${{ runner.temp }}/SHA256SUMS-${{ matrix.target }}.txt
+
+  manifests:
+    needs: [prepare, build]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      RELEASES_BASE_URL: ${{ vars.RELEASES_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "checksums-*", merge-multiple: true, path: checksums }
+      - name: Collect assets and signatures
+        run: |
+          mkdir -p work/sigs
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > work/release.json
+          jq '{assets: [.assets[] | {name, size, id}]}' work/release.json > work/assets.json
+          jq -r '.assets[] | select(.name | endswith(".sig")) | "\(.id) \(.name)"' work/release.json |
+            while read -r id name; do
+              gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "work/sigs/$name"
+            done
+          cat checksums/*.txt | sed 's#  \./.*/#  #' | sort -k2 > work/SHA256SUMS.txt || true
+          jq -r '.assets[].name' work/release.json
+      - name: Build manifests
+        run: |
+          base="${RELEASES_BASE_URL:-https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG}"
+          if [ -n "$RELEASES_BASE_URL" ]; then base="${RELEASES_BASE_URL%/}/desktop/$VERSION"; fi
+          python3 scripts/make_release_manifests.py --version "$VERSION" \
+            --assets work/assets.json --sig-dir work/sigs --base-url "$base" --out-dir work/out
+          cp work/out/desktop/latest.json work/latest.json
+          cp work/out/releases/latest.json work/landing-latest.json
+      - name: Attach manifests and checksums to the draft release
+        run: |
+          upload() {  # file name
+            old=$(jq -r --arg n "$2" '.assets[] | select(.name == $n) | .id' work/release.json)
+            [ -n "$old" ] && gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old"
+            curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \
+              --data-binary "@$1" "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$2" > /dev/null
+            echo "uploaded $2"
+          }
+          upload work/latest.json latest.json
+          upload work/landing-latest.json landing-latest.json
+          [ -s work/SHA256SUMS.txt ] && upload work/SHA256SUMS.txt SHA256SUMS.txt || true
+      # Optional mirror to Azure Blob Storage (static website / CDN origin). Off unless configured.
+      - name: Mirror to Azure Blob Storage
+        if: env.RELEASES_BASE_URL != ''
+        env:
+          AZURE_STORAGE_CONNECTION_STRING: ${{ secrets.RELEASES_AZURE_STORAGE_CONNECTION_STRING }}
+          CONTAINER: ${{ vars.RELEASES_AZURE_CONTAINER || '$web' }}
+        run: |
+          [ -n "$AZURE_STORAGE_CONNECTION_STRING" ] || { echo "::warning::RELEASES_BASE_URL set but no storage secret; skipping mirror"; exit 0; }
+          mkdir -p mirror/desktop/"$VERSION"
+          jq -r '.assets[] | select(.name | test("latest.json$") | not) | "\(.id) \(.name)"' work/release.json |
+            while read -r id name; do
+              gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "mirror/desktop/$VERSION/$name"
+            done
+          az storage blob upload-batch --overwrite -d "$CONTAINER" -s mirror
+          # The manifests are what clients poll: upload them last. Published = live for the
+          # updater, so this only runs for non-prerelease builds; beta rings use the GitHub asset.
+          if [ "${VERSION#*-}" = "$VERSION" ]; then
+            az storage blob upload --overwrite -c "$CONTAINER" -n desktop/latest.json -f work/latest.json --content-cache-control "no-cache"
+            az storage blob upload --overwrite -c "$CONTAINER" -n releases/latest.json -f work/landing-latest.json --content-cache-control "no-cache"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-manifests
+          path: |
+            work/latest.json
+            work/landing-latest.json
+            work/SHA256SUMS.txt
+      - name: Summary
+        run: |
+          {
+            echo "### Desktop $VERSION — draft release ready"
+            echo "Review the draft at https://github.com/$GITHUB_REPOSITORY/releases, then publish it."
+            echo "After publishing, copy \`landing-latest.json\` to \`apps/web/public/releases/latest.json\` (or let the CDN mirror serve it)."
+            echo '```json'; cat work/latest.json; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

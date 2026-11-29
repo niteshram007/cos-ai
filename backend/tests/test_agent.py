@@ -119,12 +119,25 @@ async def test_agent_runs_tool_and_records_turns(db, principal):
     # Request shape: model, adaptive thinking, effort, fallbacks, cached system, eager tools.
     first = llm.calls[0]
     assert first["model"] == "claude-opus-5-5"
-    assert first["thinking"] == {"type": "adaptive"}
-    assert first["output_config"] == {"effort": "medium"}
-    assert first["fallbacks"] == "default" and first["betas"] == ["server-side-fallback-2026-07-01"]
+    # Stale thinking from an edited/older conversation is dropped instead of failing the turn.
+    assert first["thinking"] == {
+        "type": "adaptive",
+        "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+    }
+    assert first["output_config"] == {"effort": "medium"}  # standard route
+    assert first["fallbacks"] == "default"
+    assert first["betas"] == [
+        "server-side-fallback-2026-07-01",
+        "thinking-binding-controls-2026-08-01",
+        "context-management-2025-06-27",
+    ]
+    assert first["context_management"] == {"edits": [{"type": "clear_tool_uses_20250919"}]}
+    assert len(first["system"]) == 1  # byte-stable: nothing per-turn in system
     assert first["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert "tool_choice" not in first
-    assert all(t["eager_input_streaming"] for t in first["tools"])
+    custom = [t for t in first["tools"] if "input_schema" in t]
+    assert custom and all(t["eager_input_streaming"] for t in custom)
+    assert {t["name"] for t in first["tools"] if "type" in t} == {"web_search", "web_fetch"}
     assert first["messages"][0]["content"][0]["text"].startswith("[Current time:")
 
     # Second call replays the assistant turn unchanged (thinking block included) + tool result.

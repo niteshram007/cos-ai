@@ -1,7 +1,9 @@
-.PHONY: help setup keygen env dev-db dev-db-stop dev dev-api dev-worker dev-beat dev-web test lint migrate migration up down logs
+.PHONY: help setup keygen env dev-db dev-db-stop dev dev-api dev-worker dev-beat dev-web test lint migrate migration up down logs \
+	desktop-dev desktop-sidecar desktop-build desktop-check desktop-ui-preview release-manifests-test \
+	deploy-check deploy deploy-release deploy-status
 
 help:            ## Show targets
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-24s %s\n", $$1, $$2}'
 
 setup:           ## Create venv, install backend + web workspace deps
 	python3 -m venv backend/.venv
@@ -56,3 +58,40 @@ down:            ## Stop the stack
 
 logs:            ## Tail stack logs
 	docker compose -f infra/docker-compose.yml logs -f --tail=100
+
+# ---- Desktop app (apps/desktop) — needs Rust >= 1.90 + Tauri OS deps, see apps/desktop/README.md
+DESKTOP_PY ?= $(if $(wildcard apps/desktop/runtime/.venv/bin/python),apps/desktop/runtime/.venv/bin/python,python3)
+
+desktop-sidecar: ## Build the Python runtime sidecar into apps/desktop/src-tauri/binaries
+	$(DESKTOP_PY) apps/desktop/runtime/build_sidecar.py
+
+desktop-dev:     ## Run the desktop app in dev mode (tauri dev; build the sidecar first)
+	npm run dev -w @cos/desktop
+
+desktop-build:   ## Build desktop installers for this OS (unsigned unless signing env is set)
+	npm run build -w @cos/desktop
+
+desktop-ui-preview: ## Desktop app's local screens in a browser (demo runtime) at http://127.0.0.1:1420
+	npm run dev:ui -w @cos/desktop
+
+desktop-check:   ## Typecheck + build the desktop UI; cargo check/test if Rust is installed
+	npm run typecheck -w @cos/desktop
+	npm run build:ui -w @cos/desktop
+	@if command -v cargo >/dev/null; then cd apps/desktop/src-tauri && cargo check --all-targets && cargo test; \
+	else echo "cargo not found: skipping Rust checks (see apps/desktop/README.md)"; fi
+
+release-manifests-test: ## Unit tests for the release manifest and publish scripts
+	python3 -m unittest scripts/test_make_release_manifests.py scripts/test_publish_desktop_release.py
+
+# ---- Server deployment over SSH (docs/runbooks/deploy-to-server.md). Needs COS_SERVER=user@host
+deploy-check:    ## Check SSH key login and server prerequisites
+	scripts/deploy.sh check
+
+deploy:          ## Upload this working tree to COS_SERVER, build and start it
+	scripts/deploy.sh push
+
+deploy-release:  ## Publish installers: make deploy-release v=0.1.0 from=apps/desktop/src-tauri/target/release/bundle
+	scripts/deploy.sh release --version "$(v)" --from "$(from)"
+
+deploy-status:   ## Show service status on COS_SERVER
+	scripts/deploy.sh status

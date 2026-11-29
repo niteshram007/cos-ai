@@ -4,7 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { LiveEventsProvider } from "@/components/LiveEvents";
-import { api, ApiError, type Me } from "@cos/api-client";
+import { api, ApiError, desktopAction, inDesktopApp, type Me } from "@cos/api-client";
+import { DesktopOnly } from "@/components/DesktopOnly";
 
 const MeContext = createContext<Me | null>(null);
 
@@ -24,7 +25,11 @@ export function Authed({ children }: { children: React.ReactNode }) {
       .me()
       .then(setMe)
       .catch((err) => {
-        if (err instanceof ApiError && err.status === 401) router.replace("/login");
+        if (err instanceof ApiError && err.status === 401) {
+          // In the desktop app the shell re-opens a device-bound session; elsewhere, sign in.
+          if (inDesktopApp()) desktopAction("reauth");
+          else router.replace("/login");
+        }
       });
   }, [router]);
 
@@ -33,7 +38,12 @@ export function Authed({ children }: { children: React.ReactNode }) {
     router.replace("/login");
   }, [router]);
 
-  if (!me) return <div className="p-8 text-sm text-slate-500">Loading…</div>;
+  if (!me) return (
+      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-slate-400" role="status">
+        Loading…
+      </div>
+    );
+  if (me.desktop_only) return <DesktopOnly me={me} onLogout={logout} />;
   return (
     <MeContext.Provider value={me}>
       <LiveEventsProvider>

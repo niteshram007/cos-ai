@@ -18,7 +18,8 @@ class FakeMsalApp:
     def __init__(self, cache=None) -> None:
         self.cache = cache
 
-    def initiate_auth_code_flow(self, scopes, redirect_uri, prompt=None):
+    def initiate_auth_code_flow(self, scopes, redirect_uri, prompt=None, **kwargs):
+        FakeMsalApp.last_kwargs = kwargs
         return {
             "state": "state-123",
             "auth_uri": "https://login.microsoftonline.com/authorize?state=state-123",

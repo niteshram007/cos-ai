@@ -26,7 +26,19 @@ from app.core.metrics import record_llm, record_tool
 log = logging.getLogger(__name__)
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-MAX_TOKENS = 16_000
+# Preserved thinking: earlier thinking blocks are bound to the exact system/tools/history they
+# were produced with. If an old conversation no longer matches (e.g. after an app update), drop
+# the stale blocks instead of failing the request.
+BINDING_BETA = "thinking-binding-controls-2026-08-01"
+# Server-side context editing: once a conversation gets long, older tool results (documents
+# read, web pages, searches) are cleared instead of being re-sent on every turn.
+CONTEXT_BETA = "context-management-2025-06-27"
+MAX_TOKENS = 32_000
+# Anthropic-hosted research tools (run server-side; results come back in the same response).
+WEB_TOOLS: list[dict[str, Any]] = [
+    {"type": "web_search_20260209", "name": "web_search", "max_uses": 5},
+    {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 5},
+]
 MAX_JSON_RETRIES = 2
 _PRE_FALLBACK_DROP = {"thinking", "redacted_thinking", "tool_use", "server_tool_use"}
 
@@ -78,42 +90,125 @@ def active_tool_uses(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [b for i, b in enumerate(blocks) if i > last and b.get("type") == "tool_use"]
 
 
-def user_turn(text: str, timezone_name: str, now: datetime | None = None) -> dict[str, Any]:
+def user_turn(
+    text: str,
+    timezone_name: str,
+    now: datetime | None = None,
+    situation: str | None = None,
+    knowledge: str | None = None,
+) -> dict[str, Any]:
     try:
         zone = ZoneInfo(timezone_name)
     except (ZoneInfoNotFoundError, ValueError):
         zone = ZoneInfo("UTC")
     now = (now or datetime.now(zone)).astimezone(zone)
     stamp = f"[Current time: {now.strftime('%A %d %B %Y, %H:%M')} {zone.key}]"
+    if situation:
+        stamp = f"{stamp}\n{situation}"
+    if knowledge:
+        # Long-term memory travels in the conversation (not the system prompt) so the cached,
+        # thinking-bound prefix stays byte-stable when memory changes.
+        stamp = f"{stamp}\n\n{knowledge}"
     return {"role": "user", "content": [{"type": "text", "text": f"{stamp}\n\n{text}"}]}
 
 
 class ChatAgent:
-    def __init__(self, client: LLMClient, settings: Settings, tools: list[Tool]) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        settings: Settings,
+        tools: list[Tool],
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+        web_tools: bool | None = None,
+        max_tokens: int | None = None,
+        system: str | None = None,
+    ) -> None:
         self._client = client
         self._settings = settings
+        # Per-route overrides (see app.agent.router): a light model, lower effort, no web tools.
+        self._model = model or settings.anthropic_model
+        self._effort = effort or settings.chat_effort
+        self._web = settings.agent_web_tools if web_tools is None else web_tools
+        self._max_tokens = max_tokens or MAX_TOKENS
+        self._system = system
         self._tools = {t.name: t for t in tools}
         self._tool_schemas = [t.api_schema() for t in tools]  # stable order → cacheable prefix
 
     def _request(self, ctx: ToolContext, messages: list[dict[str, Any]]) -> dict[str, Any]:
-        return {
-            "model": self._settings.anthropic_model,
-            "max_tokens": MAX_TOKENS,
-            "betas": [FALLBACK_BETA],
-            "fallbacks": "default",
-            "thinking": {"type": "adaptive"},
-            "output_config": {"effort": self._settings.chat_effort},
+        tools = self._tool_schemas + (WEB_TOOLS if self._web else [])
+        light = "haiku" in self._model  # small models: no server-side refusal fallbacks
+        request: dict[str, Any] = {
+            "model": self._model,
+            "max_tokens": self._max_tokens,
+            "betas": [BINDING_BETA] if light else [FALLBACK_BETA, BINDING_BETA],
+            "thinking": {
+                "type": "adaptive",
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+            },
+            "output_config": {"effort": self._effort},
+            # Byte-stable for a conversation: everything that changes per turn (time,
+            # situation, long-term memory) goes into the user turn instead.
             "system": [
                 {
                     "type": "text",
-                    "text": system_prompt(ctx.principal),
+                    "text": self._system or system_prompt(ctx.principal, ctx.microsoft_connected),
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
-            "tools": self._tool_schemas,
             "messages": messages,
             "cache_control": {"type": "ephemeral"},
         }
+        if tools:
+            request["tools"] = tools
+            request["betas"] = [*request["betas"], CONTEXT_BETA]
+            request["context_management"] = {"edits": [{"type": "clear_tool_uses_20250919"}]}
+        if not light:
+            request["fallbacks"] = "default"
+        return request
+
+    async def _execute_computer(
+        self, ctx: ToolContext, block: dict[str, Any], skip: bool
+    ) -> tuple[dict[str, Any], bool]:
+        """One computer-toolset member. Returns (tool_result, failed). Every result echoes
+        toolset_name; after a failure the rest of the turn's computer calls are not run."""
+        from app.taskengine.device_tools import NOT_EXECUTED, ComputerError, ComputerPending
+
+        base = {"type": "tool_result", "tool_use_id": block["id"], "toolset_name": "computer"}
+        member = str(block.get("name", ""))
+        if skip:
+            return {
+                **base,
+                "is_error": True,
+                "content": [{"type": "text", "text": NOT_EXECUTED}],
+            }, True
+        if ctx.computer is None:
+            text = "Computer control is not available for this task."
+            return {**base, "is_error": True, "content": [{"type": "text", "text": text}]}, True
+        raw = block.get("input")
+        params: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        try:
+            content = await ctx.computer(member, params)
+            ok, failed = True, False
+        except ComputerPending as exc:
+            content, ok, failed = [{"type": "text", "text": str(exc)}], False, True
+        except ComputerError as exc:
+            content, ok, failed = [{"type": "text", "text": str(exc)}], False, True
+        record_tool(f"computer.{member}", "ok" if ok else "error")
+        await write_audit(
+            ctx.db,
+            action=f"agent.computer.{member}",
+            actor_type="agent",
+            actor_id="task" if ctx.task_id else "chat",
+            principal_id=ctx.principal.id,
+            details={
+                "input": params,
+                "ok": ok,
+                "task_id": str(ctx.task_id) if ctx.task_id else None,
+            },
+        )
+        return {**base, "content": content, **({} if ok else {"is_error": True})}, failed
 
     async def _execute(self, ctx: ToolContext, block: dict[str, Any]) -> dict[str, Any]:
         tool = self._tools.get(block.get("name", ""))
@@ -148,15 +243,33 @@ class ChatAgent:
         *,
         max_iterations: int | None = None,
         should_stop: Callable[[], Awaitable[str | None]] | None = None,
+        attachments: list[tuple[dict[str, Any], dict[str, Any]]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Stream one user turn. Appends API messages to `history` and to `records` (for the
         caller to persist) as they are produced.
 
         `should_stop` (used by the task engine) is checked before every model call; a non-None
         return value ends the turn with a `stopped` event carrying that reason."""
-        user = user_turn(user_text, ctx.principal.timezone)
+        user = user_turn(
+            user_text, ctx.principal.timezone, situation=ctx.situation, knowledge=ctx.knowledge
+        )
+        stored = user["content"]
+        if attachments:
+            # Claude reads the real blocks; the conversation stores small references instead
+            # (expanded again on replay, see app.agent.conversations.load_history).
+            user = {**user, "content": [a for a, _ in attachments] + user["content"]}
+            stored = [r for _, r in attachments] + stored
         history.append(user)
-        records.append(TurnRecord("user", user["content"], visible=True, meta={"text": user_text}))
+        meta: dict[str, Any] = {"text": user_text}
+        if ctx.knowledge_hash:
+            meta["knowledge_hash"] = ctx.knowledge_hash
+        if ctx.situation_hash:
+            meta["situation_hash"] = ctx.situation_hash
+        if attachments:
+            meta["attachments"] = [
+                {"id": r["document_id"], "filename": r["filename"]} for _, r in attachments
+            ]
+        records.append(TurnRecord("user", stored, visible=True, meta=meta))
 
         json_retries = 0
         for _ in range(max_iterations or self._settings.chat_max_tool_iterations):
@@ -170,10 +283,9 @@ class ChatAgent:
                     async for event in stream:
                         if event.type == "text":
                             yield AgentEvent("text", {"text": event.text})
-                        elif (
-                            event.type == "content_block_start"
-                            and getattr(event.content_block, "type", None) == "tool_use"
-                        ):
+                        elif event.type == "content_block_start" and getattr(
+                            event.content_block, "type", None
+                        ) in ("tool_use", "server_tool_use"):
                             yield AgentEvent("tool_start", {"name": event.content_block.name})
                     message = await stream.get_final_message()
                 json_retries = 0
@@ -221,6 +333,9 @@ class ChatAgent:
                 )
             )
 
+            if message.stop_reason == "pause_turn":
+                # A long server-tool turn (web search/fetch) paused; send it back to continue.
+                continue
             if message.stop_reason == "refusal":
                 yield AgentEvent("error", {"message": "I can't help with that request."})
                 return
@@ -236,8 +351,14 @@ class ChatAgent:
                 break
 
             results = []
+            computer_failed = False
             for block in tool_uses:  # sequential: tools share one DB session
-                results.append(await self._execute(ctx, block))
+                if block.get("toolset_name") == "computer":
+                    result, failed = await self._execute_computer(ctx, block, computer_failed)
+                    computer_failed = computer_failed or failed
+                    results.append(result)
+                else:
+                    results.append(await self._execute(ctx, block))
                 yield AgentEvent("tool_end", {"name": block.get("name")})
                 while ctx.events:
                     kind, data = ctx.events.pop(0)

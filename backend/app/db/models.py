@@ -13,6 +13,7 @@ from typing import Any
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Computed,
     Date,
     DateTime,
@@ -47,6 +48,34 @@ class Principal(UUIDPk, Timestamps, Base):
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
     preferences: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Mirrors the access grant's role at each sign-in and on admin changes: admin | member
+    role: Mapped[str] = mapped_column(
+        String(16), default="member", server_default="member", nullable=False
+    )
+
+
+class AccessGrant(UUIDPk, Timestamps, Base):
+    """Who may use the application. One row per email; managed on the Admin page."""
+
+    __tablename__ = "access_grants"
+
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
+    role: Mapped[str] = mapped_column(String(16), default="member", nullable=False)
+    # invited (never signed in) | active | suspended
+    status: Mapped[str] = mapped_column(String(16), default="invited", nullable=False)
+    # admin (invited on the Admin page) | config (ADMIN_EMAILS / ALLOWED_USER_EMAILS)
+    source: Mapped[str] = mapped_column(String(16), default="admin", nullable=False)
+    note: Mapped[str | None] = mapped_column(String(300))
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="SET NULL")
+    )
+    principal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="SET NULL")
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # scrypt hash (app.auth.passwords) when password sign-in is used; never returned by the API.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OAuthTokenCache(Timestamps, Base):
@@ -504,6 +533,10 @@ class Task(UUIDPk, Timestamps, Base):
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")
     )
+    # The chat conversation the task was started from; the agent reports back into it.
+    origin_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")
+    )
     plan: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     budget: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
     usage: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
@@ -560,3 +593,79 @@ class TaskEvent(Base):
     )
 
     __table_args__ = (Index("ix_task_events_task_id", "task_id", "id"),)
+
+
+class KnowledgeFact(UUIDPk, Timestamps, Base):
+    """Long-term memory: something durable the agent learned about the principal (a preference,
+    a person, a project, a goal). Shown to the agent on every turn; editable on the Memory page."""
+
+    __tablename__ = "knowledge_facts"
+    __table_args__ = (Index("ix_knowledge_facts_principal", "principal_id", "updated_at"),)
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    # preference | person | project | goal | fact
+    category: Mapped[str] = mapped_column(String(16), default="fact", nullable=False)
+    content: Mapped[str] = mapped_column(String(500), nullable=False)
+    # agent (learned in conversation) | user (added on the Memory page)
+    source: Mapped[str] = mapped_column(String(8), default="agent", nullable=False)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class Document(UUIDPk, Timestamps, Base):
+    """An uploaded file in the principal's library. The file lives on disk (DOCUMENTS_DIR);
+    extracted text powers search and lets the agent read it in any conversation or task."""
+
+    __tablename__ = "documents"
+    __table_args__ = (Index("ix_documents_principal", "principal_id", "created_at"),)
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(127), nullable=False)
+    # pdf | docx | xlsx | text | image
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    text: Mapped[str | None] = mapped_column(Text)
+    text_chars: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pages: Mapped[int | None] = mapped_column(Integer)
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+
+
+class Report(UUIDPk, Base):
+    """A daily analysis report (9 AM "morning", 4 PM "afternoon", or generated on request):
+    what got done since the last report and what is still pending."""
+
+    __tablename__ = "reports"
+    __table_args__ = (
+        Index("ix_reports_principal", "principal_id", "created_at"),
+        UniqueConstraint("principal_id", "kind", "slot_date", name="uq_reports_slot"),
+    )
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    # morning | afternoon | manual
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)
+    # Local calendar date of a scheduled slot (one morning + one afternoon report per day);
+    # NULL for manual reports.
+    slot_date: Mapped[date | None] = mapped_column(Date)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(64))
+    usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

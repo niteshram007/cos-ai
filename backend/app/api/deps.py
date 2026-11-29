@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.access import client_allowed
 from app.auth.sessions import SessionData, SessionStore
 from app.auth.token_store import TokenCacheStore, get_cipher
 from app.core.config import Settings, get_settings
@@ -44,6 +45,8 @@ async def require_session(
     session = await store.get(session_id) if session_id else None
     if session is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not_authenticated")
+    if not client_allowed(settings, session.device_id, session.admin, request.url.path):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "desktop_app_required")
     if request.method in _UNSAFE_METHODS:
         sent = request.headers.get("x-csrf-token", "")
         if not hmac.compare_digest(sent, session.csrf_token):

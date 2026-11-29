@@ -53,7 +53,7 @@ function PairingCode({ onClose }: { onClose: () => void }) {
               : "This code has expired."}
           </p>
           <p className="mx-auto mt-4 max-w-md text-sm text-slate-600 dark:text-slate-300">
-            Enter this code in the Chief of Staff app on your desktop, phone or watch. The code works once and only
+            Enter this code in the COS AI app on your desktop, phone or watch. The code works once and only
             for your account.
           </p>
           {remaining === 0 && (

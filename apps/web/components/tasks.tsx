@@ -86,3 +86,35 @@ export function DeviceIcon({ kind }: { kind: Device["kind"] }) {
     </svg>
   );
 }
+
+export const ACTION_LABELS = { pause: "Pause", resume: "Resume", cancel: "Cancel", retry: "Retry" } as const;
+
+const SPIN_STATES = ["created", "planning", "ready", "running"];
+const WAIT_STATES = ["awaiting_approval", "paused", "retry"];
+const BAD_STATES = ["failed", "rejected"];
+
+/** Compact status glyph: spinner while working, amber while waiting, ✓ done, ✕ failed. */
+export function TaskStatusIcon({ state, className = "h-3.5 w-3.5" }: { state: TaskState | string; className?: string }) {
+  const label = STATE_META[state as TaskState]?.label ?? state;
+  if (SPIN_STATES.includes(state))
+    return <span role="img" aria-label={label} className={`${className} block shrink-0 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600`} />;
+  if (WAIT_STATES.includes(state))
+    return (
+      <span role="img" aria-label={label} className={`${className} flex shrink-0 items-center justify-center`}>
+        <span className="h-2 w-2 rounded-full bg-amber-400 ring-3 ring-amber-100" />
+      </span>
+    );
+  if (state === "completed")
+    return (
+      <svg role="img" aria-label={label} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className={`${className} shrink-0 text-emerald-600`}>
+        <path d="m5 12.5 4.5 4.5L19 7.5" />
+      </svg>
+    );
+  if (BAD_STATES.includes(state))
+    return (
+      <svg role="img" aria-label={label} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" className={`${className} shrink-0 text-rose-600`}>
+        <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+      </svg>
+    );
+  return <span role="img" aria-label={label} className={`${className} flex shrink-0 items-center justify-center`}><span className="h-2 w-2 rounded-full bg-slate-300" /></span>;
+}

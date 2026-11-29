@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-runtime-thumbnail"
+description = "Enables the runtime_thumbnail command without any pre-configured scope."
+commands.allow = ["runtime_thumbnail"]
+
+[[permission]]
+identifier = "deny-runtime-thumbnail"
+description = "Denies the runtime_thumbnail command without any pre-configured scope."
+commands.deny = ["runtime_thumbnail"]

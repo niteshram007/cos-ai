@@ -1,0 +1,10 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: linear-gradient(90deg, #5536dc, #be123c 30%, #e11d48 70%, #5536dc); }
+.bar {
+  height: 100%; display: flex; align-items: center; justify-content: center; gap: 4px;
+  color: #fff; font: 600 13px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  user-select: none; cursor: default;
+}
+kbd { background: rgba(255,255,255,.2); border-radius: 4px; padding: 3px 6px; font: inherit; }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: #fff; margin-right: 6px; animation: p 1.2s infinite; }
+@keyframes p { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }

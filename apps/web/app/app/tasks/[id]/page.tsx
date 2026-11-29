@@ -6,9 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, errorText, type TaskDetail } from "@cos/api-client";
 import { Card, ErrorBox, btn, fmtTime } from "@cos/ui";
 import { useLiveEvents } from "@/components/LiveEvents";
-import { STEP_TONE, StateBadge, availableActions } from "@/components/tasks";
-
-const ACTION_LABELS = { pause: "Pause", resume: "Resume", cancel: "Cancel", retry: "Retry" } as const;
+import { ACTION_LABELS, STEP_TONE, StateBadge, availableActions } from "@/components/tasks";
+import { ApprovalNotice, type Decision } from "@/components/chat";
+import { useWorkspace } from "@/components/Workspace";
 
 function duration(start: string | null, end: string | null): string {
   if (!start) return "";
@@ -21,6 +21,18 @@ export default function TaskDetailPage() {
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const ws = useWorkspace();
+  const [decisions, setDecisions] = useState<Record<string, Decision>>({});
+  const decide = async (approvalId: string, approve: boolean) => {
+    try {
+      if (approve) await api.approve(approvalId);
+      else await api.reject(approvalId);
+      setDecisions((d) => ({ ...d, [approvalId]: approve ? "approved" : "rejected" }));
+    } catch {
+      setDecisions((d) => ({ ...d, [approvalId]: "error" }));
+    }
+    ws.reloadApprovals();
+  };
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(() => {
@@ -82,8 +94,8 @@ export default function TaskDetailPage() {
   if (!task) {
     return (
       <div className="space-y-3">
-        <Link href="/app/tasks" className="text-xs text-brand-700 hover:underline dark:text-brand-100">
-          ← Tasks
+        <Link href="/app" className="text-xs text-brand-700 hover:underline">
+          ← Back to chat
         </Link>
         {error ? <ErrorBox>{error}</ErrorBox> : <p className="text-sm text-slate-500">Loading…</p>}
       </div>
@@ -94,8 +106,8 @@ export default function TaskDetailPage() {
   return (
     <div className="space-y-6">
       <div>
-        <Link href="/app/tasks" className="text-xs text-brand-700 hover:underline dark:text-brand-100">
-          ← Tasks
+        <Link href="/app" className="text-xs text-brand-700 hover:underline">
+          ← Back to chat
         </Link>
         <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -105,6 +117,11 @@ export default function TaskDetailPage() {
           <StateBadge state={task.state} />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
+          {task.conversation_id && (
+            <button onClick={() => ws.selectConversation(task.conversation_id ?? null)} className={btn}>
+              Open chat
+            </button>
+          )}
           {availableActions(task.state).map((a) => (
             <button
               key={a}
@@ -124,14 +141,14 @@ export default function TaskDetailPage() {
       )}
       {task.error && <ErrorBox>{task.error}</ErrorBox>}
       {waiting.length > 0 && (
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-          Waiting for your approval.{" "}
-          {waiting.map((s) =>
-            s.approval_id ? (
-              <Link key={s.id} href="/app/approvals" className="font-medium underline">
-                Review in Approvals
-              </Link>
-            ) : null,
+        <div className="space-y-2">
+          {ws.approvals
+            .filter((a) => a.task_id === task.id || waiting.some((st) => st.approval_id === a.id))
+            .map((a) => (
+              <ApprovalNotice key={a.id} a={a} decided={decisions[a.id]} onDecide={decide} />
+            ))}
+          {!ws.approvals.some((a) => a.task_id === task.id || waiting.some((st) => st.approval_id === a.id)) && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Waiting for your approval.</p>
           )}
         </div>
       )}

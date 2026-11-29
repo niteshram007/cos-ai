@@ -81,9 +81,60 @@ async def revalidate(db: AsyncSession, principal: Principal, tool: str, p: dict[
             raise ActionInvalid("unknown Teams chat")
 
 
-async def execute(
-    db: AsyncSession, graph: GraphClient, principal: Principal, tool: str, p: dict[str, Any]
+async def _execute_device_tool(
+    db: AsyncSession,
+    principal: Principal,
+    p: dict[str, Any],
+    *,
+    redis: Any,
+    approval_id: str | None,
+    task_id: str | None,
 ) -> dict[str, Any]:
+    from app.db.models import Device
+    from app.realtime.bus import DeviceOffline, DeviceTimeout, call_device_tool, is_online
+    from app.taskengine.device_tools import preview
+
+    if redis is None:
+        raise ActionInvalid("realtime channel unavailable")
+    device = await db.get(Device, uuid.UUID(str(p.get("device_id"))))
+    if device is None or device.principal_id != principal.id or device.status != "active":
+        raise ActionInvalid("the device was revoked or no longer exists")
+    if not await is_online(redis, device.id):
+        raise ActionInvalid(f"{device.name} is offline")
+    tool_input = dict(p.get("input") or {})
+    tool_input["_approval_id"] = approval_id
+    try:
+        result = await call_device_tool(
+            redis, device.id, str(p["tool"]), tool_input, task_id=task_id, timeout=120
+        )
+    except (DeviceOffline, DeviceTimeout) as exc:
+        raise ActionInvalid(
+            f"{device.name} did not complete the action ({type(exc).__name__})"
+        ) from exc
+    if not result.get("ok"):
+        raise ActionInvalid(f"{device.name} refused or failed: {str(result.get('error'))[:300]}")
+    return {
+        "device": device.name,
+        "tool": p["tool"],
+        "output": preview(result.get("output"), 4_000),
+    }
+
+
+async def execute(
+    db: AsyncSession,
+    graph: GraphClient,
+    principal: Principal,
+    tool: str,
+    p: dict[str, Any],
+    *,
+    redis: Any = None,
+    approval_id: str | None = None,
+    task_id: str | None = None,
+) -> dict[str, Any]:
+    if tool == "device_tool":
+        return await _execute_device_tool(
+            db, principal, p, redis=redis, approval_id=approval_id, task_id=task_id
+        )
     await revalidate(db, principal, tool, p)
     base = user_path(principal)
 

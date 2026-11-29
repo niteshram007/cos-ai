@@ -27,6 +27,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.writer import write_audit
+from app.auth.sessions import revoke_device_sessions
 from app.db.models import Device
 from app.realtime.bus import mark_offline, publish_device, publish_user
 
@@ -96,8 +97,38 @@ async def pair_device(
     principal = await redis.getdel(f"pair:{normalise_code(code)}")
     if principal is None:
         raise DeviceError(400, "invalid or expired pairing code")
-    device = Device(
+    return await register_device(
+        db,
+        redis,
         principal_id=uuid.UUID(str(principal)),
+        name=name,
+        platform=platform,
+        kind=kind,
+        public_key=public_key,
+        app_version=app_version,
+        capabilities=capabilities,
+        method="code",
+    )
+
+
+async def register_device(
+    db: AsyncSession,
+    redis: Redis,
+    *,
+    principal_id: uuid.UUID,
+    name: str,
+    platform: str,
+    kind: str,
+    public_key: str,
+    app_version: str | None,
+    capabilities: dict[str, Any],
+    method: str,
+) -> Device:
+    if platform not in PLATFORMS or kind not in KINDS:
+        raise DeviceError(422, "unsupported platform or kind")
+    _public_key(public_key)
+    device = Device(
+        principal_id=principal_id,
         name=name[:128],
         platform=platform,
         kind=kind,
@@ -115,7 +146,7 @@ async def pair_device(
         actor_id=str(device.principal_id),
         principal_id=device.principal_id,
         target=str(device.id),
-        details={"name": device.name, "platform": platform, "kind": kind},
+        details={"name": device.name, "platform": platform, "kind": kind, "method": method},
     )
     await db.commit()
     await publish_user(
@@ -169,6 +200,7 @@ async def revoke_device(db: AsyncSession, redis: Redis, device: Device, actor_id
     if hashes:
         await redis.delete(*[f"devtok:{h!s}" for h in hashes])
     await redis.delete(f"devtoks:{device.id}")
+    await revoke_device_sessions(redis, device.id)
     await write_audit(
         db,
         action="device.revoked",
@@ -186,3 +218,33 @@ async def revoke_device(db: AsyncSession, redis: Redis, device: Device, actor_id
         "device.status",
         {"device_id": str(device.id), "online": False, "revoked": True},
     )
+
+
+HANDOFF_TTL_SECONDS = 60
+
+
+async def device_from_bearer(db: AsyncSession, redis: Redis, header: str | None) -> Device:
+    """Resolve `Authorization: Bearer <device access token>` to an active device."""
+    if not header or not header.lower().startswith("bearer "):
+        raise DeviceError(401, "missing device token")
+    record = await verify_token(redis, header[7:].strip())
+    if record is None:
+        raise DeviceError(401, "invalid or expired device token")
+    device = await db.get(Device, uuid.UUID(record["device_id"]))
+    if device is None or device.status != "active":
+        raise DeviceError(403, "device revoked")
+    return device
+
+
+async def create_handoff(redis: Redis, device: Device) -> str:
+    code = secrets.token_urlsafe(24)
+    record = json.dumps({"device_id": str(device.id), "principal_id": str(device.principal_id)})
+    await redis.set(f"handoff:{_hash(code)}", record, ex=HANDOFF_TTL_SECONDS)
+    return code
+
+
+async def redeem_handoff(redis: Redis, code: str) -> dict[str, str] | None:
+    if not code or len(code) > 128:
+        return None
+    raw = await redis.getdel(f"handoff:{_hash(code)}")
+    return json.loads(raw) if raw else None

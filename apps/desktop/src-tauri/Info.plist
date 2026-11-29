@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the bundle's Info.plist by the Tauri bundler. -->
+<plist version="1.0">
+<dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Chief of Staff automates apps on your behalf (for example opening documents) only within the permissions you grant.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Chief of Staff reads and writes files only in folders you grant it.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Chief of Staff reads and writes files only in folders you grant it.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Chief of Staff reads and writes files only in folders you grant it.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Chief of Staff listens only while you hold the voice command button.</string>
+</dict>
+</plist>

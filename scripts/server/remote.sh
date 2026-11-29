@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Run the Chief of Staff stack on this server. Shipped with the code; deploy.sh calls it over SSH.
+#
+#   bash ~/cos/app/scripts/server/remote.sh <command> [service]
+#
+# Commands:
+#   activate        switch to the code just uploaded (app.new), then build and start (deploy.sh push)
+#   up              build and start (or update) every service
+#   status          container states and health
+#   logs [service]  follow logs (api, worker, beat, web, nginx, postgres, redis)
+#   restart [svc]   restart one service, or all
+#   rollback        go back to the previously deployed code and restart
+#   backup          take a database backup now
+#   down            stop everything (data volumes are kept)
+#   doctor          check prerequisites without changing anything
+#   login-link EMAIL  print a single-use sign-in link (needs LINK_LOGIN_ENABLED=true)
+#   set-password [EMAIL]  set someone's sign-in password (typed hidden; needs PASSWORD_LOGIN_ENABLED)
+#
+# Layout under $COS_HOME (default ~/cos):
+#   app/            current code      app.prev/   previous code (for rollback)
+#   shared/.env.prod  settings (scripts/server/init_env.py)
+#   shared/certs/     fullchain.pem + privkey.pem (scripts/server/make_certs.sh)
+#   shared/ca/        private CA, if make_certs.sh created one (never mounted anywhere)
+#   shared/releases/  desktop installers + latest.json, served at /releases/
+set -euo pipefail
+
+COS_HOME="${COS_HOME:-$HOME/cos}"
+APP="$COS_HOME/app"
+SHARED="$COS_HOME/shared"
+PROJECT="chief-of-staff-prod"
+export COS_ENV_FILE="$SHARED/.env.prod"
+export COS_CERTS_DIR="$SHARED/certs"
+export COS_RELEASES_DIR="$SHARED/releases"
+export COS_VERSION="${COS_VERSION:-$(cat "$APP/DEPLOYED_VERSION" 2>/dev/null || echo latest)}"
+
+say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
+die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+docker_cmd() {
+  if docker info >/dev/null 2>&1; then
+    docker "$@"
+  elif command -v sudo >/dev/null; then
+    sudo --preserve-env=COS_ENV_FILE,COS_CERTS_DIR,COS_RELEASES_DIR,COS_VERSION docker "$@"
+  else
+    die "cannot reach Docker. Add this user to the docker group: sudo usermod -aG docker \$USER (then log in again)"
+  fi
+}
+
+compose() {
+  docker_cmd compose -p "$PROJECT" -f "$APP/infra/docker-compose.prod.yml" --env-file "$COS_ENV_FILE" "$@"
+}
+
+doctor() {
+  local ok=1
+  command -v docker >/dev/null || { echo "  ✗ Docker is not installed. See docs/runbooks/deploy-to-server.md §2"; ok=0; }
+  if command -v docker >/dev/null && ! docker_cmd compose version >/dev/null 2>&1; then
+    echo "  ✗ Docker Compose v2 plugin missing (sudo apt install docker-compose-plugin)"; ok=0
+  fi
+  [[ -f "$COS_ENV_FILE" ]] || { echo "  ✗ No settings yet: python3 $APP/scripts/server/init_env.py"; ok=0; }
+  if [[ ! -f "$COS_CERTS_DIR/fullchain.pem" || ! -f "$COS_CERTS_DIR/privkey.pem" ]]; then
+    echo "  ✗ No HTTPS certificate: bash $APP/scripts/server/make_certs.sh <server IP or DNS name>"; ok=0
+  fi
+  if [[ -f "$COS_ENV_FILE" ]] && [[ "$(stat -c %a "$COS_ENV_FILE")" != "600" ]]; then
+    echo "  ! $COS_ENV_FILE should be mode 600: chmod 600 $COS_ENV_FILE"
+  fi
+  local free_gb
+  free_gb=$(df -Pk "$COS_HOME" | awk 'NR==2 {print int($4/1048576)}')
+  (( free_gb >= 10 )) || echo "  ! Only ${free_gb} GB free; images and data need about 10 GB"
+  (( ok == 1 )) && echo "  ✓ Ready" || return 1
+}
+
+ensure_shared() {
+  mkdir -p "$SHARED/certs" "$SHARED/releases"
+  chmod 755 "$SHARED/releases"
+  if [[ ! -f "$SHARED/releases/latest.json" ]]; then
+    cp "$APP/apps/web/public/releases/latest.json" "$SHARED/releases/latest.json"
+  fi
+}
+
+wait_healthy() {
+  say "Waiting for the API to become healthy"
+  for _ in $(seq 1 60); do
+    if curl -fsSk --max-time 3 https://localhost/healthz >/dev/null 2>&1; then
+      say "Up: $(grep -E "^PUBLIC_BASE_URL=" "$COS_ENV_FILE" | cut -d= -f2- | tr -d "'")"
+      return 0
+    fi
+    sleep 5
+  done
+  compose ps
+  die "the site did not answer on https://localhost/healthz within 5 minutes; check: remote.sh logs api"
+}
+
+up() {
+  ensure_shared
+  doctor || die "fix the items above, then run: bash $APP/scripts/server/remote.sh up"
+  say "Building images (first build takes several minutes)"
+  compose build
+  say "Starting services (migrations run first)"
+  compose up -d --remove-orphans
+  # Nginx's image never changes, so compose keeps the old container, whose bind-mounted config
+  # still points into the previous code folder (moved to app.prev). Recreate it every time.
+  compose up -d --no-deps --force-recreate nginx
+  wait_healthy
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  activate)
+    [[ -d "$COS_HOME/app.new" ]] || die "nothing uploaded to $COS_HOME/app.new"
+    rm -rf "$COS_HOME/app.prev"
+    [[ -d "$APP" ]] && mv "$APP" "$COS_HOME/app.prev"
+    mv "$COS_HOME/app.new" "$APP"
+    say "Code switched to $(cat "$APP/DEPLOYED_VERSION" 2>/dev/null || echo 'new upload')"
+    export COS_VERSION="$(cat "$APP/DEPLOYED_VERSION" 2>/dev/null || echo latest)"
+    up
+    ;;
+  up) up ;;
+  status) compose ps ;;
+  logs) compose logs -f --tail 200 ${2:+"$2"} ;;
+  restart) compose restart ${2:+"$2"} ;;
+  rollback)
+    [[ -d "$COS_HOME/app.prev" ]] || die "no previous deployment to roll back to"
+    mv "$APP" "$COS_HOME/app.failed.$(date +%s)"
+    mv "$COS_HOME/app.prev" "$APP"
+    export COS_VERSION="$(cat "$APP/DEPLOYED_VERSION" 2>/dev/null || echo latest)"
+    say "Rolled code back to $COS_VERSION (database migrations are not undone; see docs/runbooks/backup-restore.md)"
+    up
+    ;;
+  backup) compose exec backup /bin/sh /backup/backup.sh ;;
+  down) compose down ;;
+  doctor) ensure_shared; doctor ;;
+  set-password)
+    if [[ -n "${2:-}" ]]; then
+      compose exec api python -m app.cli set-password --email "$2"
+    else
+      compose exec api python -m app.cli set-password
+    fi
+    ;;
+  login-link)
+    [[ -n "${2:-}" ]] || die "usage: remote.sh login-link <email>"
+    compose exec -T api python -m app.cli login-link --email "$2"
+    ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
+esac

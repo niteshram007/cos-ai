@@ -32,6 +32,19 @@ class ToolContext:
     graph: GraphClient | None = None
     conversation_id: uuid.UUID | None = None
     task_id: uuid.UUID | None = None
+    # Executes one computer-toolset member on a device: (member, input) -> tool_result content.
+    computer: Callable[[str, dict[str, Any]], Awaitable[list[dict[str, Any]]]] | None = None
+    # False when the principal has not connected Microsoft 365 (password or link sign-in only).
+    microsoft_connected: bool = True
+    # Long-term memory text to include in this user turn (only when it changed), and its hash.
+    knowledge: str | None = None
+    knowledge_hash: str | None = None
+    # Live situation text prepended to the newest user turn (only when it changed), and its hash.
+    situation: str | None = None
+    situation_hash: str | None = None
+    # For tools that start or control background tasks (app.agent.task_tools).
+    redis: Any = None
+    enqueue_task: Callable[[uuid.UUID, int], Awaitable[None]] | None = None
     # Extra events for the UI (e.g. approval cards), drained by the agent loop.
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 

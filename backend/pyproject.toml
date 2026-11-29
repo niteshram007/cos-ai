@@ -20,6 +20,13 @@ dependencies = [
   "cryptography>=42",
   "anthropic>=2.14,<3",
   "prometheus-client>=0.20",
+  # Document uploads: multipart form parsing and text extraction for the library.
+  "python-multipart>=0.0.9",
+  "pypdf>=4.2",
+  "python-docx>=1.1",
+  "openpyxl>=3.1",
+  "fpdf2>=2.7",
+  "python-pptx>=1.0",
 ]
 
 [project.optional-dependencies]
@@ -51,6 +58,7 @@ include = ["app*"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = ["no_microsoft: run with the principal's Microsoft 365 connection treated as absent"]
 
 [tool.ruff]
 line-length = 100

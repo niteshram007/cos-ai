@@ -1,6 +1,6 @@
 {
   "version": "0.0.0",
-  "notes": "Desktop builds arrive in Phase 7",
+  "notes": "No desktop release has been published yet. The release workflow attaches landing-latest.json to each release; copy it here (or serve it from the releases CDN).",
   "platforms": {
     "macos": null,
     "windows": null,

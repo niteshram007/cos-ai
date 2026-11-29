@@ -1,28 +1,32 @@
 "use client";
 
 export const btn =
-  "rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-900";
+  "rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-[0_1px_0_rgb(0_0_0/0.03)] transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-40";
 export const btnPrimary =
-  "rounded-md bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50";
+  "rounded-lg bg-slate-900 px-3.5 py-1.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-40";
 export const input =
-  "w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-brand-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950";
+  "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 transition focus:border-brand-400 focus:outline-none focus:ring-3 focus:ring-brand-500/15";
 
 type Tone = "neutral" | "good" | "warn" | "bad" | "info";
 const TONES: Record<Tone, string> = {
-  neutral: "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-  good: "bg-emerald-100 text-emerald-800",
-  warn: "bg-amber-100 text-amber-800",
-  bad: "bg-rose-100 text-rose-800",
-  info: "bg-brand-50 text-brand-700",
+  neutral: "border-slate-200 bg-slate-50 text-slate-600",
+  good: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  warn: "border-amber-200 bg-amber-50 text-amber-800",
+  bad: "border-rose-200 bg-rose-50 text-rose-700",
+  info: "border-brand-200 bg-brand-50 text-brand-700",
 };
 
 export function Badge({ tone = "neutral", children }: { tone?: Tone; children: React.ReactNode }) {
-  return <span className={`rounded px-2 py-0.5 text-xs whitespace-nowrap ${TONES[tone]}`}>{children}</span>;
+  return (
+    <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${TONES[tone]}`}>
+      {children}
+    </span>
+  );
 }
 
 export function ErrorBox({ children }: { children: React.ReactNode }) {
   return (
-    <div role="alert" className="rounded-md bg-rose-50 p-3 text-sm break-words text-rose-800">
+    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm break-words text-rose-800">
       {children}
     </div>
   );

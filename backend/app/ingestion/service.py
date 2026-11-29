@@ -37,6 +37,8 @@ async def ensure_subscriptions(
     """Create change-notification subscriptions that are missing. Failure is not fatal: the
     delta reconciler still keeps data fresh, only real-time updates are lost."""
     result: dict[str, Any] = {}
+    if not get_settings().graph_webhooks_enabled:
+        return {"webhooks": "disabled"}
     for connector in registered_connectors():
         for spec in connector.subscription_specs(principal):
             existing = await db.scalar(

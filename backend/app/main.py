@@ -12,14 +12,18 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
+    admin,
+    agent,
     approvals,
     auth,
     chat,
     devices,
     diagnostics,
+    documents,
     intel,
     meetings,
     memory,
+    reports,
     tasks,
     teams,
     webhooks,
@@ -83,14 +87,18 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": "internal_error"}, status_code=500)
 
     routers = (
+        admin.router,
+        agent.router,
         approvals.router,
         auth.router,
         chat.router,
         devices.router,
         diagnostics.router,
+        documents.router,
         intel.router,
         meetings.router,
         memory.router,
+        reports.router,
         tasks.router,
         teams.router,
         webhooks.router,

@@ -25,6 +25,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 
 from app.api.deps import RedisDep, SettingsDep
+from app.auth.access import client_allowed
 from app.auth.sessions import SessionStore
 from app.core.config import Settings
 from app.db.models import Device
@@ -127,6 +128,10 @@ async def user_ws(websocket: WebSocket, redis: RedisDep, settings: SettingsDep) 
     store = SessionStore(redis, settings.session_ttl_hours * 3600)
     session_id = websocket.cookies.get(settings.session_cookie_name)
     session = await store.get(session_id) if session_id else None
+    if session is not None and not client_allowed(
+        settings, session.device_id, session.admin, "/api/v1/ws"
+    ):
+        session = None
     if session is None or session_id is None:
         await websocket.close(code=4401)
         return

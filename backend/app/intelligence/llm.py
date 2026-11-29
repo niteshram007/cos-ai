@@ -42,7 +42,11 @@ async def worker_llm() -> AsyncIterator[anthropic.AsyncAnthropic]:
     settings = get_settings()
     if not settings.anthropic_api_key:
         raise LLMError("ANTHROPIC_API_KEY is not configured")
-    client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=3)
+    client = anthropic.AsyncAnthropic(
+        api_key=settings.anthropic_api_key,
+        max_retries=3,
+        default_headers=settings.anthropic_headers,
+    )
     try:
         yield client
     finally:

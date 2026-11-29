@@ -645,3 +645,51 @@ def run_task_job(self: Any, task_id: str) -> str:
         return run_async(_run_task(task_id))
     except Exception as exc:
         raise self.retry(exc=exc, countdown=min(2**self.request.retries * 30, 600)) from exc
+
+
+# --- daily reports (9 AM / 4 PM local) ---------------------------------------------------
+async def _reports_due() -> int:
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.reports import due_principals, due_slot, generate
+
+    now = datetime.now(timezone.utc)
+    made = 0
+    async with worker_session() as db, worker_redis() as redis:
+        for principal in await due_principals(db):
+            slot = due_slot(principal, now)
+            if slot is None:
+                continue
+            kind, day = slot
+            from app.db.models import Report
+
+            exists = await db.scalar(
+                select(Report.id).where(
+                    Report.principal_id == principal.id,
+                    Report.kind == kind,
+                    Report.slot_date == day,
+                )
+            )
+            if exists or not await redis.set(
+                f"reportlock:{principal.id}:{kind}:{day}", "1", nx=True, ex=30 * 60
+            ):
+                continue
+            try:
+                if get_settings().anthropic_api_key:
+                    async with worker_llm() as llm:
+                        await generate(
+                            db, redis, principal, kind=kind, client=llm, now=now, slot_date=day
+                        )
+                else:
+                    await generate(
+                        db, redis, principal, kind=kind, client=None, now=now, slot_date=day
+                    )
+                made += 1
+            except Exception:
+                await db.rollback()
+                log.exception("daily report failed", extra={"principal_id": str(principal.id)})
+    return made
+
+
+@celery_app.task(name="reports.due")
+def reports_due() -> int:
+    return run_async(_reports_due())

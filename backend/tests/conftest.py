@@ -136,3 +136,16 @@ async def login(client, fake_redis, principal):
     session_id, data = await SessionStore(fake_redis, 3600).create(principal.id)
     client.cookies.set("cos_session", session_id)
     return data.csrf_token
+
+
+@pytest.fixture(autouse=True)
+def _microsoft_connected(request, monkeypatch):
+    """Most tests exercise Microsoft tools; treat test principals as connected unless marked."""
+    if request.node.get_closest_marker("no_microsoft"):
+        return
+
+    async def connected(db, principal_id):
+        return True
+
+    monkeypatch.setattr("app.api.v1.chat.microsoft_connected", connected)
+    monkeypatch.setattr("app.taskengine.runner.microsoft_connected", connected)

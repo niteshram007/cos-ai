@@ -53,10 +53,14 @@ celery_app.conf.update(
     timezone="UTC",
     beat_schedule={
         "renew-graph-subscriptions": {"task": "graph.renew_subscriptions", "schedule": 15 * 60},
-        "delta-sync-all": {"task": "sync.delta_all", "schedule": 20 * 60},
+        "delta-sync-all": {
+            "task": "sync.delta_all",
+            "schedule": settings.delta_sync_interval_seconds,
+        },
         "meeting-prep": {"task": "intel.prep_upcoming", "schedule": 5 * 60},
         "meeting-digest-sweep": {"task": "intel.digest_sweep", "schedule": 15 * 60},
         "daily-briefs": {"task": "intel.daily_briefs", "schedule": 10 * 60},
+        "daily-reports": {"task": "reports.due", "schedule": 10 * 60},
         "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
         "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
     },

@@ -2,30 +2,41 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Me, type Notification } from "@cos/api-client";
-import { useLiveRefresh } from "@/components/LiveEvents";
+import { useEffect, useRef, useState } from "react";
+import type { Me, Notification } from "@cos/api-client";
+import { ContextPanel } from "@/components/ContextPanel";
+import { Menu } from "@/components/Menu";
+import { ADMIN, MICROSOFT, NAV, Sidebar } from "@/components/Sidebar";
+import { TaskBar } from "@/components/TaskBar";
+import { Toasts } from "@/components/Toasts";
+import { useWorkspace, WorkspaceProvider } from "@/components/Workspace";
+import { IconBell, IconChevronDown, IconEdit, IconMenu, IconPanelRight, IconSidebar, IconTrash } from "@/components/icons";
 
-const NAV: { href: string; label: string }[] = [
-  { href: "/app", label: "Today" },
-  { href: "/app/ask", label: "Ask" },
-  { href: "/app/tasks", label: "Tasks" },
-  { href: "/app/meetings", label: "Meetings" },
-  { href: "/app/commitments", label: "Commitments" },
-  { href: "/app/approvals", label: "Approvals" },
-  { href: "/app/devices", label: "Devices" },
-  { href: "/app/settings", label: "Settings" },
-];
+const SIDEBAR_KEY = "cos.sidebar";
+const PANEL_KEY = "cos.panel";
 
-const POLL_MS = 60_000;
+function readPref(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writePref(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
-function Bell({ notifications, onOpen, onMarkAll }: {
-  notifications: Notification[];
-  onOpen: () => void;
-  onMarkAll: () => void;
-}) {
+const iconBtn =
+  "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-black/[0.05] hover:text-slate-800";
+
+function Bell({ notifications, onOpen, onMarkAll }: { notifications: Notification[]; onOpen: () => void; onMarkAll: () => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const unread = notifications.filter((n) => !n.read).length;
 
   useEffect(() => {
@@ -33,58 +44,65 @@ function Bell({ notifications, onOpen, onMarkAll }: {
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        button.current?.focus();
+      }
+    };
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", esc);
+    };
   }, [open]);
 
   return (
     <div ref={ref} className="relative">
       <button
+        ref={button}
         onClick={() => {
           setOpen((o) => !o);
           if (!open) onOpen();
         }}
         aria-label={`Notifications${unread ? ` (${unread} unread)` : ""}`}
-        className="relative rounded-md p-1.5 hover:bg-slate-100 dark:hover:bg-slate-900"
+        aria-expanded={open}
+        className={`${iconBtn} relative`}
       >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-          <path d="M13.7 21a2 2 0 0 1-3.4 0" />
-        </svg>
+        <IconBell className="h-[18px] w-[18px]" />
         {unread > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-medium text-white">
+          <span className="absolute top-1 right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-600 px-0.5 text-[9px] font-semibold text-white ring-2 ring-canvas">
             {unread > 9 ? "9+" : unread}
           </span>
         )}
       </button>
       {open && (
-        <div className="absolute right-0 z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white shadow-lg dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-            <span className="text-sm font-semibold">Notifications</span>
+        <div className="absolute right-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-1.5rem)] animate-fade-in overflow-hidden rounded-xl border border-line bg-white shadow-[0_12px_32px_-8px_rgb(0_0_0/0.18)]">
+          <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+            <span className="text-sm font-medium text-slate-900">Notifications</span>
             {unread > 0 && (
-              <button onClick={onMarkAll} className="text-xs text-brand-700 hover:underline dark:text-brand-100">
+              <button onClick={onMarkAll} className="text-xs text-brand-700 hover:text-brand-900">
                 Mark all read
               </button>
             )}
           </div>
-          <ul className="max-h-96 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800">
-            {notifications.length === 0 && <li className="px-3 py-4 text-sm text-slate-500">Nothing yet.</li>}
+          <ul className="max-h-96 divide-y divide-line overflow-y-auto">
+            {notifications.length === 0 && <li className="px-4 py-5 text-sm text-slate-500">Nothing yet.</li>}
             {notifications.map((n) => {
               const inner = (
-                <>
-                  <div className="flex items-start gap-2">
-                    {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-600" aria-label="Unread" />}
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium">{n.title}</div>
-                      {n.body && <div className="line-clamp-2 text-xs text-slate-500">{n.body}</div>}
-                      <div className="mt-0.5 text-[10px] text-slate-400">{new Date(n.created_at).toLocaleString()}</div>
-                    </div>
+                <div className="flex items-start gap-2.5">
+                  {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-500" aria-label="Unread" />}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-slate-800">{n.title}</div>
+                    {n.body && <div className="line-clamp-2 text-xs text-slate-500">{n.body}</div>}
+                    <div className="mt-0.5 text-[11px] text-slate-400">{new Date(n.created_at).toLocaleString()}</div>
                   </div>
-                </>
+                </div>
               );
               const internal = n.link?.startsWith("/");
               return (
-                <li key={n.id} className="px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800">
+                <li key={n.id} className="px-4 py-2.5 transition hover:bg-slate-50">
                   {n.link ? (
                     internal ? (
                       <Link href={n.link} onClick={() => setOpen(false)} className="block">
@@ -108,87 +126,230 @@ function Bell({ notifications, onOpen, onMarkAll }: {
   );
 }
 
-export function AppShell({
-  me,
-  onLogout,
-  children,
-}: {
-  me: Me;
-  onLogout: () => void;
-  children: React.ReactNode;
-}) {
-  const pathname = usePathname();
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [pending, setPending] = useState(0);
+function pageLabel(pathname: string): string {
+  if (pathname === "/app") return "Chat";
+  if (pathname.startsWith("/app/tasks/")) return "Task";
+  const all = [...NAV, ADMIN, ...MICROSOFT];
+  return all.find((n) => pathname === n.href || pathname.startsWith(`${n.href}/`))?.label ?? "COS AI";
+}
 
-  const poll = useCallback(() => {
-    api.notifications(false).then((r) => setNotifications(r.notifications)).catch(() => undefined);
-    api.approvals("pending").then((r) => setPending(r.approvals.length)).catch(() => undefined);
-  }, []);
+/** The conversation title with its ⌄ menu (rename inline, delete). */
+function ChatTitle() {
+  const ws = useWorkspace();
+  const conv = ws.conversations?.find((c) => c.id === ws.selection.id) ?? null;
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const done = useRef(false);
+
+  if (!ws.selection.id) return <h1 className="truncate text-[14px] font-medium text-slate-800">New chat</h1>;
+  if (editing)
+    return (
+      <form
+        className="min-w-0 flex-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          done.current = true;
+          setEditing(false);
+          if (conv) ws.renameConversation(conv.id, title);
+        }}
+      >
+        <input
+          autoFocus
+          value={title}
+          maxLength={200}
+          onChange={(e) => setTitle(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={() => {
+            if (!done.current && conv && title.trim() && title.trim() !== conv.title) ws.renameConversation(conv.id, title);
+            setEditing(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              done.current = true;
+              setEditing(false);
+            }
+          }}
+          aria-label="Conversation name"
+          className="w-full max-w-md rounded-lg border border-brand-300 bg-white px-2 py-1 text-[14px] text-slate-900 shadow-[0_0_0_3px_rgb(124_92_255/0.12)] focus:outline-none"
+        />
+      </form>
+    );
+  return (
+    <Menu
+      label="Conversation options"
+      className="relative min-w-0"
+      triggerClassName="flex max-w-full min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-[14px] font-medium text-slate-800 transition hover:bg-black/[0.045]"
+      trigger={
+        <>
+          <span className="truncate">{conv?.title ?? "New chat"}</span>
+          <IconChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+        </>
+      }
+      items={[
+        {
+          label: "Rename",
+          icon: <IconEdit className="h-4 w-4" />,
+          disabled: !conv,
+          onSelect: () => {
+            done.current = false;
+            setTitle(conv?.title ?? "");
+            setEditing(true);
+          },
+        },
+        { label: "Delete", icon: <IconTrash className="h-4 w-4" />, danger: true, disabled: !conv, onSelect: () => conv && ws.deleteConversation(conv.id) },
+      ]}
+    />
+  );
+}
+
+function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; children: React.ReactNode }) {
+  const pathname = usePathname();
+  const ws = useWorkspace();
+  const chat = pathname === "/app";
+  const [collapsed, setCollapsed] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const [panel, setPanel] = useState(false);
+  const [wide, setWide] = useState(true);
 
   useEffect(() => {
-    poll();
-    const t = setInterval(poll, POLL_MS);
-    return () => clearInterval(t);
-  }, [poll, pathname]);
+    // Layout preferences are per viewer and live in the browser; read after hydration.
+    const xl = window.matchMedia("(min-width: 1280px)");
+    const p = readPref(PANEL_KEY);
+    /* eslint-disable react-hooks/set-state-in-effect */
+    setCollapsed(readPref(SIDEBAR_KEY) === "collapsed");
+    setPanel(p === null ? xl.matches : p === "open" && xl.matches);
+    setWide(xl.matches);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    const onChange = () => {
+      setWide(xl.matches);
+      if (!xl.matches) setPanel(false);
+    };
+    xl.addEventListener("change", onChange);
+    return () => xl.removeEventListener("change", onChange);
+  }, []);
 
-  // Pushed notifications and approvals update the bell and badge immediately.
-  const { connected } = useLiveRefresh(
-    poll,
-    (e) => e.type === "notification" || e.type === "approval.created",
-  );
+  // Name the tab after the page. Next.js re-applies the default metadata title after client
+  // navigations, so keep ours in place when the head changes.
+  useEffect(() => {
+    const want = `${pageLabel(pathname)} · COS AI`;
+    const apply = () => {
+      if (document.title !== want) document.title = want;
+    };
+    apply();
+    const obs = new MutationObserver(apply);
+    obs.observe(document.head, { subtree: true, childList: true, characterData: true });
+    return () => obs.disconnect();
+  }, [pathname]);
 
-  const markAll = async () => {
-    await api.markNotificationsRead().catch(() => undefined);
-    poll();
+  // Esc closes the overlays on narrow screens.
+  useEffect(() => {
+    if (!drawer && !(panel && !wide)) return;
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setDrawer(false);
+      if (!wide) setPanel(false);
+    };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [drawer, panel, wide]);
+
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    writePref(SIDEBAR_KEY, next ? "collapsed" : "open");
+    // Keep keyboard focus on the matching toggle once the layout has changed.
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLButtonElement>(next ? "#expand-sidebar" : '[aria-label="Collapse sidebar"]')?.focus(),
+    );
+  };
+  const togglePanel = () => {
+    setPanel((p) => {
+      if (wide) writePref(PANEL_KEY, p ? "closed" : "open");
+      return !p;
+    });
   };
 
-  const isActive = (href: string) => (href === "/app" ? pathname === "/app" : pathname.startsWith(href));
-
   return (
-    <div className="mx-auto flex min-h-screen max-w-6xl flex-col md:flex-row">
-      <aside className="border-b border-slate-200 px-4 py-4 md:w-56 md:border-r md:border-b-0 dark:border-slate-800">
-        <div className="mb-4 flex items-center justify-between gap-2">
-          <Link href="/app" className="flex items-center gap-2 text-lg font-semibold text-brand-700 dark:text-brand-100">
-            Chief of Staff
-            <span
-              className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-500" : "bg-slate-300 dark:bg-slate-700"}`}
-              title={connected ? "Live updates connected" : "Live updates reconnecting (polling)"}
-              aria-label={connected ? "Live" : "Offline"}
-            />
-          </Link>
-          <div className="flex items-center gap-1">
-            <Bell notifications={notifications} onOpen={poll} onMarkAll={markAll} />
-            <button
-              onClick={onLogout}
-              className="rounded-md px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 md:hidden dark:hover:bg-slate-900"
-            >
-              Sign out
-            </button>
-          </div>
-        </div>
-        <nav className="flex gap-1 overflow-x-auto md:flex-col">
-          {NAV.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`flex items-center justify-between gap-2 rounded-md px-3 py-2 text-sm whitespace-nowrap ${isActive(item.href) ? "bg-brand-50 font-medium text-brand-700 dark:bg-slate-800 dark:text-brand-100" : "hover:bg-slate-100 dark:hover:bg-slate-900"}`}
-            >
-              {item.label}
-              {item.href === "/app/approvals" && pending > 0 && (
-                <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-medium text-white">{pending}</span>
-              )}
-            </Link>
-          ))}
-        </nav>
-        <div className="mt-6 hidden text-xs text-slate-500 md:block">
-          <div className="truncate">{me.display_name ?? me.email}</div>
-          <button onClick={onLogout} className="mt-1 underline hover:text-slate-700">
-            Sign out
-          </button>
+    <div className="flex h-dvh overflow-hidden bg-canvas">
+      {/* Sidebar: inline on desktop (collapsible), a drawer on narrow screens. */}
+      <aside
+        aria-label="Sidebar"
+        className={`hidden shrink-0 overflow-hidden border-line bg-[#f4f3f0] transition-[width] duration-200 ease-out md:block ${
+          collapsed ? "w-0 border-r-0" : "w-[272px] border-r"
+        }`}
+      >
+        <div className="h-full w-[272px]" inert={collapsed}>
+          <Sidebar me={me} onLogout={onLogout} onClose={toggleCollapsed} mobile={false} />
         </div>
       </aside>
-      <main className="min-w-0 flex-1 px-4 py-6 md:px-8">{children}</main>
+      {drawer && (
+        <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Menu">
+          <div className="absolute inset-0 animate-fade-in bg-black/25" onClick={() => setDrawer(false)} />
+          <div className="absolute inset-y-0 left-0 w-[86%] max-w-[300px] animate-slide-in-left border-r border-line bg-[#f4f3f0] shadow-xl">
+            <Sidebar me={me} onLogout={onLogout} onClose={() => setDrawer(false)} mobile />
+          </div>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center gap-1.5 px-2 sm:px-3">
+          <button onClick={() => setDrawer(true)} aria-label="Open menu" className={`${iconBtn} md:hidden`}>
+            <IconMenu className="h-[18px] w-[18px]" />
+          </button>
+          {collapsed && (
+            <button id="expand-sidebar" onClick={toggleCollapsed} aria-label="Expand sidebar" title="Expand sidebar" className={`${iconBtn} hidden md:flex`}>
+              <IconSidebar className="h-[18px] w-[18px]" />
+            </button>
+          )}
+          <div className="flex min-w-0 flex-1 items-center">
+            {chat ? <ChatTitle /> : <span className="truncate px-2 text-[14px] text-slate-500">{pageLabel(pathname)}</span>}
+          </div>
+          <Bell notifications={ws.notifications} onOpen={ws.reloadNotifications} onMarkAll={ws.markAllNotificationsRead} />
+          <button
+            onClick={togglePanel}
+            aria-label={panel ? "Hide context panel" : "Show context panel"}
+            aria-pressed={panel}
+            title={panel ? "Hide context" : "Show context"}
+            className={`${iconBtn} ${panel ? "bg-black/[0.06] text-slate-800" : ""}`}
+          >
+            <IconPanelRight className="h-[18px] w-[18px]" />
+          </button>
+        </header>
+
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            <TaskBar />
+            <main id="main" className={`min-h-0 min-w-0 flex-1 ${chat ? "flex flex-col" : "overflow-y-auto"}`}>
+              {chat ? children : <div className="mx-auto w-full max-w-6xl px-4 pt-4 pb-10 sm:px-6 md:px-8">{children}</div>}
+            </main>
+          </div>
+          {panel && wide && (
+            <aside aria-label="Context" className="w-[300px] shrink-0 animate-fade-in border-l border-line bg-[#fcfbfa]">
+              <ContextPanel onClose={togglePanel} />
+            </aside>
+          )}
+        </div>
+      </div>
+
+      <Toasts />
+      {panel && !wide && (
+        <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Context">
+          <div className="absolute inset-0 animate-fade-in bg-black/25" onClick={() => setPanel(false)} />
+          <div className="absolute inset-y-0 right-0 w-[88%] max-w-[320px] animate-slide-in-right border-l border-line bg-[#fcfbfa] shadow-xl">
+            <ContextPanel onClose={() => setPanel(false)} />
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+export function AppShell({ me, onLogout, children }: { me: Me; onLogout: () => void; children: React.ReactNode }) {
+  return (
+    <WorkspaceProvider>
+      <Shell me={me} onLogout={onLogout}>
+        {children}
+      </Shell>
+    </WorkspaceProvider>
   );
 }

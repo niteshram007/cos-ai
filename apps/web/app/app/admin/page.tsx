@@ -1,0 +1,420 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api, errorText, type AccessRole, type AccessUser, type AuditEvent } from "@cos/api-client";
+import { Badge, Card, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
+import { useMe } from "@/components/Authed";
+
+const STATUS_TONE = { active: "good", invited: "info", suspended: "bad" } as const;
+
+const ACTION_LABELS: Record<string, string> = {
+  "admin.access_invited": "Invited",
+  "admin.access_updated": "Changed access",
+  "admin.access_suspended": "Suspended",
+  "admin.invite_withdrawn": "Withdrew invite",
+  "auth.sign_in": "Signed in",
+  "device.paired": "Paired a device",
+  "device.revoked": "Revoked a device",
+  "task.stop_all": "Stopped all tasks",
+};
+
+function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<AccessRole>("member");
+  const [note, setNote] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const u = await api.inviteUser({ email, role, note: note.trim() || null, password: password || null });
+      setEmail("");
+      setNote("");
+      setPassword("");
+      setRole("member");
+      onDone(u);
+    } catch (err) {
+      setError(errorText(err, "Could not add this person."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Give someone access">
+      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-[1fr_9rem]">
+        <label className="text-sm">
+          <span className="mb-1 block text-slate-600 dark:text-slate-300">Work email</span>
+          <input
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="name@company.com"
+            className={input}
+            autoComplete="off"
+          />
+        </label>
+        <label className="text-sm">
+          <span className="mb-1 block text-slate-600 dark:text-slate-300">Role</span>
+          <select value={role} onChange={(e) => setRole(e.target.value as AccessRole)} className={input}>
+            <option value="member">Member</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <label className="text-sm sm:col-span-2">
+          <span className="mb-1 block text-slate-600 dark:text-slate-300">
+            Password (for email sign-in; at least 8 characters)
+          </span>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={128}
+            placeholder="Share it with them privately; they can change it in Settings"
+            className={input}
+          />
+        </label>
+        <label className="text-sm sm:col-span-2">
+          <span className="mb-1 block text-slate-600 dark:text-slate-300">Note (optional)</span>
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={300}
+            placeholder="e.g. Executive assistant"
+            className={input}
+          />
+        </label>
+        <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+          <button type="submit" disabled={busy || !email.trim()} className={btnPrimary}>
+            {busy ? "Adding…" : "Add"}
+          </button>
+          <p className="text-xs text-slate-500">
+            They can sign in straight away with this email and password (or their Microsoft account, once it is
+            connected). Nobody else can.
+          </p>
+        </div>
+        {error && (
+          <div className="sm:col-span-2">
+            <ErrorBox>{error}</ErrorBox>
+          </div>
+        )}
+      </form>
+    </Card>
+  );
+}
+
+function UserRow({
+  user,
+  isMe,
+  busy,
+  onChange,
+  onWithdraw,
+  onPassword,
+  now,
+}: {
+  user: AccessUser;
+  isMe: boolean;
+  busy: boolean;
+  onChange: (patch: { role?: AccessRole; status?: "active" | "suspended" }) => void;
+  onWithdraw: () => void;
+  onPassword: (password: string) => Promise<boolean>;
+  now: number;
+}) {
+  const [settingPw, setSettingPw] = useState(false);
+  const [pw, setPw] = useState("");
+  const locked = user.bootstrap || isMe;
+  const lockReason = user.bootstrap
+    ? "Set in ADMIN_EMAILS on the server; change it there."
+    : isMe
+      ? "You can't change your own access."
+      : undefined;
+  return (
+    <li className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="truncate font-medium">{user.name ?? user.email}</span>
+          <Badge tone={STATUS_TONE[user.status]}>{user.status}</Badge>
+          {user.role === "admin" && <Badge tone="warn">admin</Badge>}
+          {user.bootstrap && <Badge>server config</Badge>}
+          {isMe && <Badge>you</Badge>}
+        </div>
+        <div className="mt-0.5 truncate text-xs text-slate-500">
+          {user.name ? `${user.email} · ` : ""}
+          {user.last_login_at ? `last sign-in ${fmtAgo(user.last_login_at, now)}` : "never signed in"}
+          {user.active_devices > 0 && ` · ${user.active_devices} device${user.active_devices > 1 ? "s" : ""}`}
+          {user.invited_by && ` · added by ${user.invited_by}`}
+        </div>
+        {user.note && <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{user.note}</div>}
+        {settingPw && (
+          <form
+            className="mt-2 flex flex-wrap items-center gap-2"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (await onPassword(pw)) {
+                setPw("");
+                setSettingPw(false);
+              }
+            }}
+          >
+            <input
+              type="password"
+              aria-label={`New password for ${user.email}`}
+              autoComplete="new-password"
+              minLength={8}
+              maxLength={128}
+              required
+              autoFocus
+              value={pw}
+              onChange={(e) => setPw(e.target.value)}
+              placeholder="New password"
+              className={`${input} w-56`}
+            />
+            <button type="submit" disabled={busy || pw.length < 8} className={btnPrimary}>
+              Save
+            </button>
+            <button type="button" onClick={() => setSettingPw(false)} className={btn}>
+              Cancel
+            </button>
+          </form>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2" title={lockReason}>
+        <select
+          aria-label={`Role for ${user.email}`}
+          value={user.role}
+          disabled={locked || busy || user.status === "suspended"}
+          onChange={(e) => onChange({ role: e.target.value as AccessRole })}
+          className={`${input} w-auto`}
+        >
+          <option value="member">Member</option>
+          <option value="admin">Admin</option>
+        </select>
+        {!isMe && !settingPw && user.status !== "suspended" && (
+          <button disabled={busy} onClick={() => setSettingPw(true)} className={btn}>
+            {user.has_password ? "Reset password" : "Set password"}
+          </button>
+        )}
+        {user.status === "suspended" ? (
+          <button disabled={busy} onClick={() => onChange({ status: "active" })} className={btn}>
+            Restore
+          </button>
+        ) : user.status === "invited" && !user.last_login_at ? (
+          <button disabled={busy || locked} onClick={onWithdraw} className={btn}>
+            Remove
+          </button>
+        ) : (
+          <button
+            disabled={busy || locked}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Suspend ${user.email}?\n\nThey are signed out everywhere, their paired devices are revoked and their running tasks are paused.`,
+                )
+              )
+                onChange({ status: "suspended" });
+            }}
+            className={`${btn} text-rose-700 dark:text-rose-300`}
+          >
+            Suspend
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function AuditLog() {
+  const [scope, setScope] = useState<"access" | "all">("access");
+  const [events, setEvents] = useState<AuditEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .adminAudit(scope, 100)
+      .then((r) => setEvents(r.events))
+      .catch((err) => setError(errorText(err, "Could not load the audit log.")));
+  }, [scope]);
+
+  return (
+    <Card
+      title="Activity"
+      action={
+        <select
+          aria-label="Activity scope"
+          value={scope}
+          onChange={(e) => {
+            setEvents(null);
+            setScope(e.target.value as "access" | "all");
+          }}
+          className={`${input} w-auto`}
+        >
+          <option value="access">Access and devices</option>
+          <option value="all">Everything</option>
+        </select>
+      }
+    >
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {!events && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {events && events.length === 0 && <p className="text-sm text-slate-500">No activity yet.</p>}
+      {events && events.length > 0 && (
+        <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+          {events.map((e) => (
+            <li key={e.id} className="flex flex-col gap-0.5 py-2 sm:flex-row sm:gap-3">
+              <span className="w-40 shrink-0 text-xs text-slate-500">{new Date(e.ts).toLocaleString()}</span>
+              <span className="min-w-0 break-words">
+                <span className="font-medium">{e.user ?? e.actor_type}</span>{" "}
+                {ACTION_LABELS[e.action] ?? e.action}
+                {e.target && <span className="text-slate-600 dark:text-slate-300"> · {e.target}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+export default function AdminPage() {
+  const me = useMe();
+  const [users, setUsers] = useState<AccessUser[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [now] = useState(() => Date.now());
+
+  const load = useCallback(() => {
+    api
+      .adminUsers()
+      .then((r) => {
+        setUsers(r.users);
+        setError(null);
+      })
+      .catch((err) => setError(errorText(err, "Could not load users.")));
+  }, []);
+
+  useEffect(load, [load]);
+
+  const change = async (u: AccessUser, patch: { role?: AccessRole; status?: "active" | "suspended" }) => {
+    setBusy(u.id);
+    setNotice(null);
+    try {
+      const r = await api.updateUser(u.id, patch);
+      const fx = r.effects ?? {};
+      if (patch.status === "suspended")
+        setNotice(
+          `${u.email} is suspended: ${fx.sessions ?? 0} session(s) signed out, ${fx.devices ?? 0} device(s) revoked, ${fx.tasks_paused ?? 0} task(s) paused.`,
+        );
+      load();
+    } catch (err) {
+      setError(errorText(err, "Could not update access."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setPassword = async (u: AccessUser, password: string): Promise<boolean> => {
+    setBusy(u.id);
+    setNotice(null);
+    try {
+      const r = await api.updateUser(u.id, { password });
+      const signedOut = r.effects?.sessions ?? 0;
+      setNotice(
+        `Password ${u.has_password ? "reset" : "set"} for ${u.email}.${signedOut ? ` ${signedOut} session(s) signed out.` : ""} Share it with them privately.`,
+      );
+      load();
+      return true;
+    } catch (err) {
+      setError(errorText(err, "Could not set the password."));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const withdraw = async (u: AccessUser) => {
+    if (!window.confirm(`Remove access for ${u.email}?`)) return;
+    setBusy(u.id);
+    try {
+      await api.withdrawInvite(u.id);
+      load();
+    } catch (err) {
+      setError(errorText(err, "Could not remove this person."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (users ?? []).filter(
+      (u) => !q || u.email.includes(q) || (u.name ?? "").toLowerCase().includes(q) || (u.note ?? "").toLowerCase().includes(q),
+    );
+  }, [users, query]);
+
+  if (me.role !== "admin")
+    return <ErrorBox>Only administrators can open this page.</ErrorBox>;
+
+  const counts = (users ?? []).reduce<Record<string, number>>((acc, u) => ({ ...acc, [u.status]: (acc[u.status] ?? 0) + 1 }), {});
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Admin</h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+          Only the people listed here can sign in to COS AI, on the web or in the desktop app.
+        </p>
+      </div>
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {notice && (
+        <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+      <InviteForm
+        onDone={(u) => {
+          setNotice(`${u.email} can now sign in.`);
+          load();
+        }}
+      />
+      <Card
+        title={`People${users ? ` (${counts.active ?? 0} active, ${counts.invited ?? 0} invited, ${counts.suspended ?? 0} suspended)` : ""}`}
+        action={
+          <input
+            type="search"
+            aria-label="Filter people"
+            placeholder="Filter"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className={`${input} w-40`}
+          />
+        }
+      >
+        {!users && !error && <p className="text-sm text-slate-500">Loading…</p>}
+        {users && shown.length === 0 && <p className="text-sm text-slate-500">Nobody matches.</p>}
+        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+          {shown.map((u) => (
+            <UserRow
+              key={u.id}
+              user={u}
+              isMe={u.principal_id === me.id}
+              busy={busy === u.id}
+              now={now}
+              onChange={(patch) => change(u, patch)}
+              onWithdraw={() => withdraw(u)}
+              onPassword={(pw) => setPassword(u, pw)}
+            />
+          ))}
+        </ul>
+      </Card>
+      <AuditLog />
+    </div>
+  );
+}

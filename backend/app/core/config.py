@@ -35,6 +35,20 @@ class Settings(BaseSettings):
     entra_client_secret: str | None = None
     entra_client_cert_path: str | None = None
     entra_client_cert_thumbprint: str | None = None
+    # Pilot servers on a test tenant only: accept a client secret outside local/test.
+    entra_allow_client_secret: bool = False
+    # Single-use sign-in links from `python -m app.cli login-link` (testing before Microsoft
+    # sign-in is configured). Off by default; also lets the app start without Entra settings.
+    link_login_enabled: bool = False
+    # Email + password sign-in, with passwords set by administrators (works without Entra).
+    password_login_enabled: bool = False
+    # Members may use the product only through their paired desktop app (device-bound sessions);
+    # in a browser they can only sign in and see "use the desktop app". Admins are unaffected.
+    desktop_only_members: bool = False
+
+    # --- Documents -------------------------------------------------------------
+    documents_dir: str = "/data/documents"
+    document_max_mb: int = Field(default=25, ge=1, le=100)
     # Delegated scopes requested at sign-in. MSAL adds openid/profile/offline_access itself.
     graph_delegated_scopes: CsvList = Field(default_factory=lambda: ["User.Read"])
     graph_base_url: str = "https://graph.microsoft.com/v1.0"
@@ -43,6 +57,8 @@ class Settings(BaseSettings):
 
     # Who may sign in. At least one list must be non-empty outside local/test.
     allowed_user_emails: CsvList = Field(default_factory=list)
+    # Bootstrap administrators: always allowed, always admin, cannot be suspended in the UI.
+    admin_emails: CsvList = Field(default_factory=list)
     allowed_user_oids: CsvList = Field(default_factory=list)
 
     # --- Security ----------------------------------------------------------
@@ -64,6 +80,11 @@ class Settings(BaseSettings):
     # Window in which repeated notifications for the same resource are coalesced. The fetch task
     # is delayed by the same amount, so a coalesced notification is always covered by the fetch.
     webhook_dedupe_seconds: int = 10
+    # Graph must reach PUBLIC_BASE_URL over public HTTPS to deliver change notifications. On a
+    # private network turn this off: the delta poller still keeps mail/calendar/Teams fresh.
+    graph_webhooks_enabled: bool = True
+    # Periodic delta sync (the safety net behind webhooks, or the only refresh without them).
+    delta_sync_interval_seconds: int = Field(default=20 * 60, ge=60)
 
     # --- Ingestion (Phase 1) ---------------------------------------------
     # "app": application permissions scoped by Exchange RBAC (recommended). "delegated": use the
@@ -108,9 +129,19 @@ class Settings(BaseSettings):
 
     # --- LLM / embeddings ----------------------------------------------------
     anthropic_api_key: str | None = None
+    # Only for API keys that are not scoped to a workspace: the workspace requests run in.
+    anthropic_workspace_id: str | None = None
     anthropic_model: str = "claude-opus-5-5"
+    # Effort for ordinary requests ("standard" route) and for heavy ones ("deep" route).
     chat_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
-    chat_max_tool_iterations: int = 8
+    deep_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    # Cheap model for short general questions and for daily reports.
+    light_model: str = "claude-haiku-5-5"
+    router_enabled: bool = True
+    chat_max_tool_iterations: int = 20
+    # Anthropic-hosted web search and web fetch for the agent (needs web search enabled for the
+    # organization in the Claude Console).
+    agent_web_tools: bool = True
     # "voyage" (default), "local_hash" (dev/test only: NOT semantic), or "none" (full-text only).
     embedding_provider: Literal["voyage", "local_hash", "none"] = "voyage"
     embedding_model: str = "voyage-3.5"
@@ -135,6 +166,7 @@ class Settings(BaseSettings):
         "graph_delegated_scopes",
         "allowed_user_emails",
         "allowed_user_oids",
+        "admin_emails",
         "mail_sync_folders",
         "internal_domains",
         "llm_excluded_sensitivity",
@@ -149,16 +181,23 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _check_production_safety(self) -> Settings:
         if self.app_env in ("staging", "production"):
-            missing = [
-                name for name in ("entra_tenant_id", "entra_client_id") if not getattr(self, name)
-            ]
+            missing = (
+                []
+                if (self.link_login_enabled or self.password_login_enabled)
+                and not self.entra_configured
+                else [n for n in ("entra_tenant_id", "entra_client_id") if not getattr(self, n)]
+            )
             if not (self.token_encryption_key or self.key_vault_url):
                 missing.append("token_encryption_key or key_vault_url")
             if missing:
                 raise ValueError(f"Missing required settings for {self.app_env}: {missing}")
-            if not (self.allowed_user_emails or self.allowed_user_oids):
-                raise ValueError("Set ALLOWED_USER_EMAILS or ALLOWED_USER_OIDS outside local/test")
-            if self.entra_client_secret and not self.entra_client_cert_path:
+            if not (self.admin_emails or self.allowed_user_emails or self.allowed_user_oids):
+                raise ValueError("Set ADMIN_EMAILS (or ALLOWED_USER_EMAILS) outside local/test")
+            if (
+                self.entra_client_secret
+                and not self.entra_client_cert_path
+                and not self.entra_allow_client_secret
+            ):
                 raise ValueError(
                     "Use a certificate credential (ENTRA_CLIENT_CERT_PATH) outside local"
                 )
@@ -167,6 +206,15 @@ class Settings(BaseSettings):
         return self
 
     # --- Derived -----------------------------------------------------------
+    @property
+    def anthropic_headers(self) -> dict[str, str]:
+        ws = self.anthropic_workspace_id
+        return {"anthropic-workspace-id": ws} if ws else {}
+
+    @property
+    def entra_configured(self) -> bool:
+        return bool(self.entra_tenant_id and self.entra_client_id)
+
     @property
     def authority(self) -> str:
         return f"https://login.microsoftonline.com/{self.entra_tenant_id}"

@@ -16,6 +16,8 @@ def task_view(t: Task) -> dict[str, Any]:
         "goal": t.goal,
         "state": t.state,
         "device_id": str(t.device_id) if t.device_id else None,
+        # The chat that started the task (its updates and approvals appear there).
+        "conversation_id": str(t.origin_conversation_id) if t.origin_conversation_id else None,
         "autonomy": t.autonomy,
         "origin": t.origin,
         "plan": t.plan,

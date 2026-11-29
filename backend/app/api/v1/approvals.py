@@ -14,7 +14,7 @@ from app.actions.tools import ACTION_TOOLS
 from app.api.deps import CurrentSession, DbDep, RedisDep
 from app.api.v1.tasks import EnqueueDep
 from app.connectors.microsoft.factory import delegated_graph_client
-from app.db.models import Approval, Principal
+from app.db.models import Approval, Principal, Task
 from app.taskengine.service import TaskService
 
 router = APIRouter(tags=["approvals"])
@@ -39,6 +39,7 @@ def _view(a: Approval) -> dict[str, Any]:
         "reject_reason": a.reject_reason,
         "source_item_ids": [str(i) for i in a.source_item_ids],
         "task_id": str(a.task_id) if a.task_id else None,
+        "conversation_id": str(a.conversation_id) if a.conversation_id else None,
     }
 
 
@@ -55,8 +56,22 @@ async def list_approvals(
         if view == "pending"
         else stmt.where(Approval.status != "pending")
     )
-    rows = await db.scalars(stmt.order_by(Approval.created_at.desc()).limit(limit))
-    return {"approvals": [_view(a) for a in rows]}
+    rows = list(await db.scalars(stmt.order_by(Approval.created_at.desc()).limit(limit)))
+    # A task's approval belongs to the chat that started the task, so it can be answered there.
+    task_ids = {a.task_id for a in rows if a.task_id}
+    origin: dict[Any, Any] = {}
+    if task_ids:
+        for tid, conv in await db.execute(
+            select(Task.id, Task.origin_conversation_id).where(Task.id.in_(task_ids))
+        ):
+            origin[tid] = conv
+    out = []
+    for a in rows:
+        view_ = _view(a)
+        if view_["conversation_id"] is None and origin.get(a.task_id):
+            view_["conversation_id"] = str(origin[a.task_id])
+        out.append(view_)
+    return {"approvals": out}
 
 
 class ApproveBody(BaseModel):
@@ -110,6 +125,7 @@ async def approve_action(
                 edited_payload=body.payload,
                 remember=body.remember,
                 validate_payload=_validator(pending) if pending in _INPUT_MODELS else None,
+                redis=redis,
             )
     except ApprovalError as exc:
         raise HTTPException(exc.status, exc.message) from exc

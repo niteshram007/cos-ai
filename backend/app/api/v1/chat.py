@@ -7,36 +7,56 @@ import logging
 import re
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anthropic
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
 
 from app.actions.tools import ACTION_TOOLS
 from app.agent import conversations
+from app.agent.capabilities import microsoft_connected, tools_for
+from app.agent.knowledge import (
+    KNOWLEDGE_TOOLS,
+    PROMPT_FACTS,
+    knowledge_block,
+    knowledge_hash,
+    list_facts,
+)
+from app.agent.prompts import light_system_prompt
+from app.agent.router import Route, history_uses_tools, route
 from app.agent.runtime import ChatAgent, LLMClient, TurnRecord
+from app.agent.situation import build_situation, situation_text
+from app.agent.task_tools import TASK_TOOLS
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
 from app.api.deps import CurrentSession, DbDep, RedisDep, SettingsDep
 from app.connectors.microsoft.factory import delegated_graph_client
-from app.db.models import Conversation, ConversationMessage, Principal
+from app.db.models import Conversation, ConversationMessage, Document, Principal, Task
 from app.db.session import get_sessionmaker
+from app.documents.service import api_block, reference_block
+from app.documents.tools import DOCUMENT_TOOLS
 from app.ingestion.embeddings import get_embedder
+from app.taskengine.enqueue import get_task_enqueue
+from app.taskengine.service import Enqueue
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 _CITATION = re.compile(r"\[\[([0-9a-f-]{36})\]\]")
-CHAT_TOOLS = [*MEMORY_TOOLS, *ACTION_TOOLS]
+CHAT_TOOLS = [*MEMORY_TOOLS, *ACTION_TOOLS, *KNOWLEDGE_TOOLS, *TASK_TOOLS, *DOCUMENT_TOOLS]
 
 
 @lru_cache
-def _anthropic_client(api_key: str | None) -> anthropic.AsyncAnthropic:
-    return anthropic.AsyncAnthropic(api_key=api_key, max_retries=3)
+def _anthropic_client(api_key: str | None, workspace_id: str | None) -> anthropic.AsyncAnthropic:
+    headers = {"anthropic-workspace-id": workspace_id} if workspace_id else {}
+    return anthropic.AsyncAnthropic(api_key=api_key, max_retries=3, default_headers=headers)
 
 
 def get_llm_client(settings: SettingsDep) -> LLMClient:
@@ -44,7 +64,7 @@ def get_llm_client(settings: SettingsDep) -> LLMClient:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "ANTHROPIC_API_KEY is not configured"
         )
-    return _anthropic_client(settings.anthropic_api_key)
+    return _anthropic_client(settings.anthropic_api_key, settings.anthropic_workspace_id)
 
 
 LLMDep = Annotated[LLMClient, Depends(get_llm_client)]
@@ -53,6 +73,8 @@ LLMDep = Annotated[LLMClient, Depends(get_llm_client)]
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4_000)
     conversation_id: uuid.UUID | None = None
+    # Library documents to attach to this message (uploaded first via POST /documents).
+    document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
 
 
 def _sse(event: str, data: dict[str, Any]) -> bytes:
@@ -66,6 +88,7 @@ async def chat(
     settings: SettingsDep,
     llm: LLMDep,
     redis: RedisDep,
+    enqueue_task: Annotated[Enqueue, Depends(get_task_enqueue)],
 ) -> StreamingResponse:
     principal_id = session.principal_uuid
     key = f"chatrate:{principal_id}"
@@ -99,6 +122,82 @@ async def chat(
                 if isinstance(b, dict) and b.get("type") == "text"
             ] + [body.message]
             records: list[TurnRecord] = []
+            attachments = []
+            for doc_id in body.document_ids:
+                doc = await db.get(Document, doc_id)
+                if doc is None or doc.principal_id != principal_id:
+                    yield _sse("error", {"message": "An attached document was not found."})
+                    return
+                if doc.conversation_id is None:
+                    doc.conversation_id = conv.id
+                attachments.append((await api_block(doc), reference_block(doc)))
+            first_name = (principal.display_name or principal.email.split("@")[0]).split()[0]
+            decision = (
+                route(
+                    body.message,
+                    first_name=first_name.capitalize(),
+                    has_attachments=bool(attachments),
+                    history_has_tools=history_uses_tools(history),
+                    new_conversation=not history,
+                    now_local=local_now(principal.timezone),
+                )
+                if settings.router_enabled
+                else Route("standard", "router disabled")
+            )
+            if decision.tier == "local" and decision.reply is not None:
+                # Answered on the server: no AI call, no tokens.
+                yield _sse("route", {"tier": "local", "model": None})
+                yield _sse("text", {"text": decision.reply})
+                yield _sse("done", {"citations": {}})
+                await conversations.persist(
+                    db,
+                    conv.id,
+                    [
+                        TurnRecord(
+                            "user",
+                            [{"type": "text", "text": body.message}],
+                            visible=True,
+                            meta={"text": body.message},
+                        ),
+                        TurnRecord(
+                            "assistant",
+                            [{"type": "text", "text": decision.reply}],
+                            visible=True,
+                            meta={"text": decision.reply, "tier": "local", "model": None},
+                        ),
+                    ],
+                )
+                conv.updated_at = func.now()
+                await db.commit()
+                return
+            connected = await microsoft_connected(db, principal_id)
+            facts = await list_facts(db, principal_id, PROMPT_FACTS)
+            memory_text = knowledge_block(facts)
+            memory_hash = knowledge_hash(memory_text)
+            last_user = await db.scalar(
+                select(ConversationMessage)
+                .where(
+                    ConversationMessage.conversation_id == conv.id,
+                    ConversationMessage.role == "user",
+                    ConversationMessage.visible.is_(True),
+                )
+                .order_by(ConversationMessage.id.desc())
+                .limit(1)
+            )
+            # Send memory only when it changed since this conversation last saw it.
+            memory_seen = (
+                last_user is not None
+                and (last_user.meta or {}).get("knowledge_hash") == memory_hash
+            )
+            situation = await build_situation(db, redis, principal_id, microsoft=connected)
+            situation_body = situation_text(situation)
+            situation_hash = knowledge_hash(situation_body)
+            # Like memory: send the situation only when it changed since this conversation's
+            # last message (it costs tokens on every turn otherwise).
+            situation_seen = (
+                last_user is not None
+                and (last_user.meta or {}).get("situation_hash") == situation_hash
+            )
             async with delegated_graph_client(db, principal_id) as graph:
                 ctx = ToolContext(
                     db=db,
@@ -107,10 +206,49 @@ async def chat(
                     ceo_texts=ceo_texts,
                     graph=graph,
                     conversation_id=conv.id,
+                    microsoft_connected=connected,
+                    knowledge=None if memory_seen else memory_text,
+                    knowledge_hash=memory_hash,
+                    situation=None if situation_seen else situation_body,
+                    situation_hash=situation_hash,
+                    redis=redis,
+                    enqueue_task=enqueue_task,
                 )
-                agent = ChatAgent(llm, settings, CHAT_TOOLS)
+                if decision.tier == "light":
+                    # Small, fast model; no tools, no situation block.
+                    ctx.situation = None
+                    agent = ChatAgent(
+                        llm,
+                        settings,
+                        [],
+                        model=settings.light_model,
+                        effort="low",
+                        web_tools=False,
+                        max_tokens=4_000,
+                        system=light_system_prompt(principal),
+                    )
+                else:
+                    agent = ChatAgent(
+                        llm,
+                        settings,
+                        trim_tools(tools_for(CHAT_TOOLS, connected), situation, bool(attachments)),
+                        effort=settings.deep_effort
+                        if decision.tier == "deep"
+                        else settings.chat_effort,
+                    )
+                yield _sse(
+                    "route",
+                    {
+                        "tier": decision.tier,
+                        "model": settings.light_model
+                        if decision.tier == "light"
+                        else settings.anthropic_model,
+                    },
+                )
                 try:
-                    async for event in agent.run(ctx, history, body.message, records):
+                    async for event in agent.run(
+                        ctx, history, body.message, records, attachments=attachments
+                    ):
                         if event.type == "done":
                             final = next(
                                 (r for r in reversed(records) if r.role == "assistant"), None
@@ -119,6 +257,9 @@ async def chat(
                                 final.meta["citations"] = event.data["citations"]
                         yield _sse(event.type, event.data)
                 finally:
+                    for r in records:
+                        if r.role == "assistant":
+                            r.meta["tier"] = decision.tier
                     # Persist whatever was produced, even if the client disconnected mid-stream.
                     await conversations.persist(db, conv.id, records)
                     conv.updated_at = func.now()
@@ -135,9 +276,15 @@ async def chat(
 async def list_conversations(session: CurrentSession, db: DbDep) -> dict[str, Any]:
     rows = await db.scalars(
         select(Conversation)
-        .where(Conversation.principal_id == session.principal_uuid)
+        .where(
+            Conversation.principal_id == session.principal_uuid,
+            # Background tasks keep their own working conversation; those live under Tasks.
+            Conversation.id.not_in(
+                select(Task.conversation_id).where(Task.conversation_id.is_not(None))
+            ),
+        )
         .order_by(Conversation.updated_at.desc())
-        .limit(50)
+        .limit(100)
     )
     return {
         "conversations": [
@@ -169,14 +316,100 @@ async def get_conversation(
     messages: list[dict[str, Any]] = []
     for r in rows:
         text = r.meta.get("text", "")
-        if r.role == "assistant" and messages and messages[-1]["role"] == "assistant":
-            messages[-1]["text"] += text
-            messages[-1]["citations"].update(r.meta.get("citations") or {})
-        else:
+        notice = r.meta.get("kind") == "notice"
+        previous = messages[-1] if messages else None
+        if notice:
+            # Proactive task updates stay separate bubbles (see app.agent.followups).
             messages.append(
-                {"role": r.role, "text": text, "citations": dict(r.meta.get("citations") or {})}
+                {
+                    "role": "assistant",
+                    "text": text,
+                    "citations": {},
+                    "kind": "notice",
+                    "task_id": r.meta.get("task_id"),
+                }
             )
+        elif (
+            r.role == "assistant"
+            and previous is not None
+            and previous["role"] == "assistant"
+            and previous.get("kind") != "notice"
+        ):
+            previous["text"] += text
+            previous["citations"].update(r.meta.get("citations") or {})
+        else:
+            item: dict[str, Any] = {
+                "role": r.role,
+                "text": text,
+                "citations": dict(r.meta.get("citations") or {}),
+            }
+            if r.meta.get("attachments"):
+                item["attachments"] = r.meta["attachments"]
+            messages.append(item)
     for m in messages:
         used = set(_CITATION.findall(m["text"]))
         m["citations"] = {k: v for k, v in m["citations"].items() if k in used}
     return {"id": str(conv.id), "title": conv.title, "messages": messages}
+
+
+class ConversationPatch(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+async def _owned_conversation(
+    db: Any, principal_id: uuid.UUID, conversation_id: uuid.UUID
+) -> Conversation:
+    conv = await db.get(Conversation, conversation_id)
+    if conv is None or conv.principal_id != principal_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    return conv
+
+
+@router.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: uuid.UUID, body: ConversationPatch, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    conv = await _owned_conversation(db, session.principal_uuid, conversation_id)
+    conv.title = body.title.strip()
+    await db.commit()
+    return {"id": str(conv.id), "title": conv.title}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: uuid.UUID, session: CurrentSession, db: DbDep
+) -> dict[str, str]:
+    """Delete a conversation and its messages. Tasks and documents it produced are kept."""
+    conv = await _owned_conversation(db, session.principal_uuid, conversation_id)
+    if await db.scalar(select(Task.id).where(Task.conversation_id == conv.id).limit(1)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "this is a task's working log; see Tasks")
+    await db.execute(
+        sa_delete(ConversationMessage).where(ConversationMessage.conversation_id == conv.id)
+    )
+    await db.delete(conv)
+    await db.commit()
+    return {"status": "deleted"}
+
+
+def local_now(tz: str | None) -> datetime:
+    try:
+        return datetime.now(ZoneInfo(tz or "UTC"))
+    except (ZoneInfoNotFoundError, ValueError):
+        return datetime.now(ZoneInfo("UTC"))
+
+
+_DEVICE_TOOLS = {"start_task", "control_task"}
+_LIBRARY_TOOLS = {"search_documents", "read_document"}
+
+
+def trim_tools(tools: list[Any], situation: dict[str, Any], attachments: bool) -> list[Any]:
+    """Offer only tools that can do something right now: every tool schema costs tokens on
+    each request. Task tools need a paired device; library tools need documents."""
+    has_device = bool(situation.get("devices"))
+    has_docs = bool((situation.get("documents") or {}).get("count")) or attachments
+    return [
+        t
+        for t in tools
+        if (t.name not in _DEVICE_TOOLS or has_device)
+        and (t.name not in _LIBRARY_TOOLS or has_docs)
+    ]

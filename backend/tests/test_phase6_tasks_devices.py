@@ -512,7 +512,8 @@ async def test_device_tool_rpc_and_runner_bridge(db, fake_redis, principal):
         assert await run_task(db, fake_redis, llm, task.id, enq) == S.COMPLETED
         tool_names = [t["name"] for t in llm.streams[0]["tools"]]
         assert (
-            "device_list_files" in tool_names and "device_delete_file" not in tool_names
+            "device_list_files" in tool_names
+            and "device_delete_file" in tool_names  # act: approval-gated (Phase 7)
         )  # act tools not bridged yet
         result = json.loads(llm.streams[1]["messages"][2]["content"][0]["content"])
         assert result["output"]["files"] == ["board.pdf", "q3.xlsx"] and "482913" not in json.dumps(

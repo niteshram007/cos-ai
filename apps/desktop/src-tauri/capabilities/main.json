@@ -1,0 +1,31 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The bundled local UI in the main window. The banner and workspace windows (and workspace pop-ups) get no capability (no IPC).",
+  "windows": ["main"],
+  "platforms": ["macOS", "windows", "linux"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://*" },
+        { "url": "http://localhost:*" },
+        { "url": "http://127.0.0.1:*" },
+        { "url": "x-apple.systempreferences:*" }
+      ]
+    },
+    "updater:default",
+    "process:allow-restart",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled",
+    "allow-runtime-info",
+    "allow-runtime-call",
+    "allow-runtime-thumbnail",
+    "allow-take-pending-pair",
+    "allow-open-workspace",
+    "allow-app-platform"
+  ]
+}

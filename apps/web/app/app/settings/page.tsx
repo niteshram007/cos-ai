@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Card } from "@/components/Authed";
-import { api, ApiError, errorText, type Preferences, type SourceName, type SourceStatus, type TeamsListing } from "@cos/api-client";
+import { Card, useMe } from "@/components/Authed";
+import { api, ApiError, desktopAction, errorText, type Preferences, type SourceName, type SourceStatus, type TeamsListing } from "@cos/api-client";
 import { ErrorBox, btn, input } from "@cos/ui";
 
 type Check = { status: "idle" | "running" | "ok" | "error"; detail?: string };
@@ -28,6 +28,7 @@ function Badge({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 }
 
 function Sources() {
+  const me = useMe();
   const [sources, setSources] = useState<Record<SourceName, SourceStatus> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -58,11 +59,28 @@ function Sources() {
       title="Data sources"
       action={
         <button
-          onClick={() => act("connect", api.connectMicrosoft, "Connecting — the first sync runs in the background.")}
+          onClick={() => {
+            if (!me.microsoft_connected) {
+              // Go straight to Microsoft's sign-in page. In the desktop app that opens in your
+              // browser; when you finish, the mailbox is attached to this account and this page
+              // refreshes by itself.
+              setBusy("connect");
+              api
+                .microsoftLinkUrl()
+                .then(({ url }) => {
+                  setMessage("Finish signing in to Microsoft in your browser, then come back here.");
+                  window.location.href = url;
+                })
+                .catch((err) => setMessage(err instanceof ApiError ? String(err.detail ?? `Failed (${err.status})`) : "Failed"))
+                .finally(() => setBusy(null));
+              return;
+            }
+            act("connect", api.connectMicrosoft, "Syncing — this runs in the background.");
+          }}
           disabled={busy !== null}
           className="rounded-md bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
         >
-          {sources?.mail.connected ? "Reconnect Microsoft 365" : "Connect Microsoft 365"}
+          {me.microsoft_connected ? "Sync Microsoft 365 now" : "Connect Microsoft 365"}
         </button>
       }
     >
@@ -380,16 +398,168 @@ function TeamsChannelsCard() {
   );
 }
 
+function ThisComputerCard() {
+  const items: { action: "controls" | "permissions" | "activity"; title: string; detail: string; tone: string }[] = [
+    { action: "controls", title: "Agent controls", detail: "Stop or resume the agent on this computer, open the workspace, unpair", tone: "text-rose-700" },
+    { action: "permissions", title: "Permissions", detail: "Folders it may use, what it may do on its own, and what always needs your OK", tone: "text-brand-700" },
+    { action: "activity", title: "Activity", detail: "Everything the agent did on this computer in the last 7 days", tone: "text-sky-700" },
+  ];
+  return (
+    <Card title="This computer">
+      <p className="mb-3 text-sm text-slate-500">
+        These settings are kept on this computer and enforced here, even if the server asks for more.
+      </p>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {items.map((i) => (
+          <button
+            key={i.action}
+            onClick={() => desktopAction(i.action)}
+            className="rounded-xl border border-line bg-slate-50/60 p-3 text-left transition hover:border-line-strong hover:bg-white hover:shadow-[0_2px_8px_-2px_rgb(0_0_0/0.06)]"
+          >
+            <div className={`text-sm font-medium ${i.tone}`}>{i.title}</div>
+            <div className="mt-1 text-xs text-slate-500">{i.detail}</div>
+          </button>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+const RULE_TOOLS: Record<string, string> = {
+  send_email: "Send email",
+  draft_email: "Draft email",
+  schedule_meeting: "Schedule meeting",
+  respond_to_invite: "Respond to invitation",
+  post_teams_message: "Teams message",
+  task_plan: "Task plan",
+  device_tool: "Device action",
+};
+
+/** Actions you chose to let through without asking (moved here from the old Approvals page). */
+function AutoApprovalRules() {
+  const [rules, setRules] = useState<{ tool: string; scope: string }[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api.policy().then((r) => setRules(r.auto_allow)).catch(() => setRules([]));
+  }, []);
+  return (
+    <Card title="Auto-approval rules">
+      <p className="mb-3 text-sm text-slate-500">External recipients and flagged threads always need your approval, whatever the rules say.</p>
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {rules === null ? (
+        <p className="text-sm text-slate-500">Loading…</p>
+      ) : rules.length === 0 ? (
+        <p className="text-sm text-slate-500">No rules. Every action waits for you.</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {rules.map((r, i) => (
+            <li key={`${r.tool}-${i}`} className="flex items-center justify-between gap-2 py-2 text-sm">
+              <span>
+                {RULE_TOOLS[r.tool] ?? r.tool} — {r.scope === "internal_only" ? "internal recipients only" : r.scope}
+              </span>
+              <button
+                className={btn}
+                onClick={async () => {
+                  setError(null);
+                  try {
+                    setRules((await api.deletePolicyRule(i)).auto_allow);
+                  } catch (err) {
+                    setError(errorText(err, "Could not remove the rule."));
+                  }
+                }}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function PasswordCard() {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (next !== repeat) {
+      setMessage({ ok: false, text: "The new passwords don't match." });
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.changePassword(current, next);
+      setCurrent("");
+      setNext("");
+      setRepeat("");
+      setMessage({ ok: true, text: "Password changed. Your other browsers and apps were signed out." });
+    } catch (err) {
+      setMessage({ ok: false, text: errorText(err, "Could not change the password.") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Password">
+      <form onSubmit={submit} className="grid max-w-md gap-3">
+        {(
+          [
+            ["Current password", current, setCurrent, "current-password"],
+            ["New password (at least 8 characters)", next, setNext, "new-password"],
+            ["Repeat new password", repeat, setRepeat, "new-password"],
+          ] as const
+        ).map(([label, value, set, auto]) => (
+          <label key={label} className="text-sm">
+            <span className="mb-1 block text-slate-600 dark:text-slate-300">{label}</span>
+            <input
+              type="password"
+              required
+              autoComplete={auto}
+              value={value}
+              onChange={(e) => set(e.target.value)}
+              className={input}
+            />
+          </label>
+        ))}
+        {message &&
+          (message.ok ? (
+            <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
+              {message.text}
+            </div>
+          ) : (
+            <ErrorBox>{message.text}</ErrorBox>
+          ))}
+        <div>
+          <button type="submit" disabled={busy || !current || next.length < 8} className={btn}>
+            {busy ? "Changing…" : "Change password"}
+          </button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
 export default function SettingsPage() {
+  const me = useMe();
   return (
     <>
-      <h1 className="mb-6 text-2xl font-semibold">Settings</h1>
+      <h1 className="mb-6 text-2xl font-semibold tracking-tight text-slate-900">Settings</h1>
       <div className="grid grid-cols-1 gap-6">
+        {me.client === "desktop" && <ThisComputerCard />}
+        {me.has_password && <PasswordCard />}
+        <AutoApprovalRules />
         <Sources />
-        <PreferencesCard />
-        <TeamsChannelsCard />
+        {me.microsoft_connected && <PreferencesCard />}
+        {me.microsoft_connected && <TeamsChannelsCard />}
         <TimezoneCard />
-        <ConnectionChecks />
+        {me.role === "admin" && <ConnectionChecks />}
       </div>
     </>
   );

@@ -97,6 +97,7 @@ async def approve(
     edited_payload: dict[str, Any] | None = None,
     remember: bool = False,
     validate_payload: Any = None,
+    redis: Any = None,
 ) -> Approval:
     approval = await db.scalar(
         select(Approval)
@@ -143,7 +144,16 @@ async def approve(
             # Plan sign-off: nothing to execute; the task engine resumes the task.
             result: dict[str, Any] = {"approved": True}
         else:
-            result = await execute(db, graph, principal, approval.tool, payload)
+            result = await execute(
+                db,
+                graph,
+                principal,
+                approval.tool,
+                payload,
+                redis=redis,
+                approval_id=str(approval.id),
+                task_id=str(approval.task_id) if approval.task_id else None,
+            )
         approval.status = "executed"
         approval.result = result
         approval.executed_at = datetime.now(timezone.utc)

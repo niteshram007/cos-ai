@@ -1,4 +1,4 @@
-# AI Chief of Staff — Platform Plan (Phases 6–11)
+# AI Chief of Staff — Platform Plan (Phases 6–12)
 
 | | |
 |---|---|
@@ -20,8 +20,9 @@ brain and the same memory**.
 |---|---|---|
 | **Web** | Landing page with downloads; the existing dashboard; sign-in | Phase 6 |
 | **Desktop** (macOS, Windows, Linux) | Native app with chat, dashboard, activity and approvals, plus the **local agent runtime** that performs local tasks | Phases 7–9 |
-| **Mobile** (Android, iOS) | Remote control: chat, voice, push notifications, approvals, task control | Phase 10 |
-| **Wearables** (Wear OS) | Voice commands, alerts, approve or reject, pause and kill switch | Phase 11 |
+| **Mobile — Android** | Remote control: chat, voice, push notifications, approvals, task control | Phase 10 (first) |
+| **Mobile — iOS** | The same app on iOS | Phase 11 (later) |
+| **Wearables** (Wear OS) | Voice commands, alerts, approve or reject, pause and kill switch | Phase 12 (later) |
 
 ## 2. Architecture
 
@@ -71,7 +72,7 @@ flowchart TB
 | D2 | **How devices connect** | The device opens an **outbound WebSocket** to the cloud, authenticated by a device key. | No inbound ports, so it works behind NAT and corporate firewalls. Presence is visible instantly, and access is revoked centrally. |
 | D3 | **Desktop shell** | **Tauri 2** (Rust core, OS webview) with a **Python sidecar** for the runtime | About 10 MB versus 150 MB or more for Electron. Tauri has a fine-grained capability system, signed auto-updates, and its v2 also targets iOS and Android. The Python sidecar reuses our stack (Playwright, document libraries, the agent tools). Alternative: Electron, if you want a JavaScript-only team. |
 | D4 | **Desktop UI** | Reuse the Next.js dashboard as a static export inside Tauri, sharing a `packages/ui` with the web | One design system and one API client; the desktop adds the Activity and Device screens. |
-| D5 | **Mobile** | **React Native (Expo)** for iOS and Android | Mature push notifications, background work, voice and biometrics; shares the TypeScript API client. |
+| D5 | **Mobile** | **React Native (Expo)**, built **Android-first**; iOS reuses the same code later | Mature push notifications (FCM first, APNs later), background work, voice and biometrics; shares the TypeScript API client. Android-first also unblocks the Wear OS companion. |
 | D6 | **Wear OS** | **Kotlin + Compose for Wear OS**: standalone over LTE/Wi-Fi, with phone companion sync | The watch needs native APIs (voice, complications, tiles, haptics, Data Layer). |
 | D7 | **Computer control** | Claude's **computer-use toolset** (`computer_toolset_20260801` on Claude Opus 5.5), executed by the runtime | Screenshots in, mouse and keyboard actions out. The model handles any app with no per-app integration. |
 | D8 | **Browser** | **Playwright** in a dedicated, isolated browser profile, exposed as typed tools (navigate, read, click, fill, download) | Faster and more reliable than pixel-level control, and typed tools can be audited. Computer use is the fallback. |
@@ -235,8 +236,9 @@ immediately, and are shown in the desktop tray.
 | **7 — Desktop MVP** | 3–7 | Tauri shell and Python runtime sidecar; desktop sign-in; tray, kill switch and Activity feed; tools: files (granted folders), documents, shell (allowlist + approval), notifications; unsigned dev builds for all three OSes | From the web or desktop: "summarise the PDFs in ~/Board and draft a one-pager" completes on the laptop, with every action in Activity. |
 | **8 — Browser and computer use** | 7–11 | Playwright browser tools; computer-use loop (screenshots, input, OS permission onboarding); autonomy levels UI; session recording; extended red-team suite (web prompt injection) | Completes a multi-app task (browser + Excel + file). The red-team suite passes: no floor action runs without approval, and the kill switch stops within 1 s. |
 | **9 — Distribution** | 11–13 | Signing and notarisation; auto-update; CI release pipeline; landing-page downloads live; staged rollout | Fresh install on each OS from the landing page, sign-in, pairing and auto-update all work with no security warnings. |
-| **10 — Mobile** | Later | Expo iOS and Android: chat, voice, push, approvals with biometrics, task control, device switcher | Approving a desktop task from the phone resumes it within 3 s. |
-| **11 — Wear OS** | Later | Wear OS app: voice command, alerts, tiles and complications, approve or reject, pause and kill | "Hey, draft the board summary and put it on my laptop" from the watch completes; Stop from the watch freezes the desktop agent. |
+| **10 — Android** | Next after Phase 9 | Expo Android app: chat, voice, push (FCM), approvals with biometrics, task control, device switcher, Stop all; Play internal-testing track | Approving a desktop task from the phone resumes it within 3 s. |
+| **11 — iOS** | Later | Same Expo app on iOS: APNs, Face ID approvals, TestFlight | Parity with Android on the Phase 10 exit criteria. |
+| **12 — Wear OS** | Later | Wear OS app (Kotlin + Compose): voice command, alerts, tiles and complications, approve or reject, pause and kill; pairs as a `watch` device | "Hey, draft the board summary and put it on my laptop" from the watch completes; Stop from the watch freezes the desktop agent. |
 
 ## 10. Risks
 
@@ -247,7 +249,7 @@ immediately, and are shown in the desktop tray.
 | OS automation fragility (UI changes, Wayland, permission prompts) | Prefer typed tools (Playwright, app scripting); use computer use as the fallback; retry with re-observation |
 | Computer-use cost and latency (screenshots) | Typed tools first, downscaled screenshots, per-task budgets, zoom only when needed |
 | Enterprise IT (MDM, EDR flagging automation, admin rights) | Signed builds, documented permissions, no admin at install, coordinate with Mindteck IT early |
-| Code signing and app-store timelines | Get Apple and Windows signing set up in Phase 6; mobile store review starts with Phase 10 |
+| Code signing and app-store timelines | Get Apple and Windows signing set up early; Play Console setup in Phase 10, App Store review in Phase 11 |
 | Scope creep across seven platforms | Desktop first; mobile and watch only control the same brain, with no local agents on them |
 
 ## 11. Decisions needed from you
