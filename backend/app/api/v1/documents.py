@@ -7,13 +7,19 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import or_, select
 
 from app.api.deps import CurrentSession, DbDep, SettingsDep
 from app.audit.writer import write_audit
 from app.db.models import Conversation, Document
-from app.documents.service import DocumentError, delete_file, doc_view, file_path, save_upload
+from app.documents.service import (
+    DocumentError,
+    delete_file,
+    doc_view,
+    file_response,
+    save_upload,
+)
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -88,9 +94,9 @@ async def get_document(
 
 
 @router.get("/{document_id}/file")
-async def download(document_id: uuid.UUID, session: CurrentSession, db: DbDep) -> FileResponse:
+async def download(document_id: uuid.UUID, session: CurrentSession, db: DbDep) -> Response:
     doc = await _owned(db, session, document_id)
-    return FileResponse(file_path(doc), media_type=doc.media_type, filename=doc.filename)
+    return await file_response(doc)
 
 
 @router.delete("/{document_id}")

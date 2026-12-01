@@ -2,6 +2,11 @@
 
 The profile lives in the runtime's data dir, so the agent never sees the CEO's own browser
 sessions, cookies or saved passwords. Typing into password or file inputs is always refused.
+
+Exfiltration guards (prompt injection is the main threat): opening a page or downloading from a
+web origin the CEO has not approved in this task needs approval (the URL itself can carry data
+out). Typing is only allowed on approved origins, and clicks never submit forms — that is
+browser_submit, which always needs approval.
 """
 
 from __future__ import annotations
@@ -15,7 +20,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from cos_runtime.tools.base import Refused, Tool, ToolContext, ToolError, obj, req_str
+from cos_runtime.securefs import private_dir
+from cos_runtime.tools.base import (
+    Refused,
+    Tool,
+    ToolContext,
+    ToolError,
+    is_executable_name,
+    obj,
+    req_str,
+    url_origin,
+)
 
 TEXT_LIMIT = 20_000
 DOWNLOAD_LIMIT = 50 * 1024 * 1024
@@ -29,6 +44,10 @@ def _check_url(url: str) -> str:
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise Refused("only http(s) URLs can be opened")
     return url
+
+
+def _url_scope(a: dict[str, Any]) -> str | None:
+    return url_origin(a.get("url"))
 
 
 def downscale_png(png: bytes, max_width: int = SCREENSHOT_MAX_WIDTH) -> bytes:
@@ -100,7 +119,7 @@ _manager: BrowserManager | None = None
 
 def configure(profile_dir: Path) -> BrowserManager:
     global _manager
-    profile_dir.mkdir(parents=True, exist_ok=True)
+    private_dir(profile_dir)
     _manager = BrowserManager(profile_dir)
     return _manager
 
@@ -153,9 +172,37 @@ async def browser_screenshot(ctx: ToolContext, a: dict[str, Any]) -> dict[str, A
     }
 
 
+# Anything that would send a form: submit buttons anywhere, and any button, input or link
+# inside a <form> (implicit submission). Checkboxes, radios and selects only change the form.
+_SUBMITS_JS = """el => {
+  const tag = el.tagName.toLowerCase();
+  const type = (el.getAttribute('type') || '').toLowerCase();
+  if ((tag === 'input' && ['submit', 'image'].includes(type)) ||
+      (tag === 'button' && (type === 'submit' || type === '') && (el.form || el.closest('form'))))
+    return true;
+  const form = el.form || el.closest('form');
+  if (!form) return false;
+  if (tag === 'input' && ['checkbox', 'radio'].includes(type)) return false;
+  if (tag === 'select' || tag === 'option' || tag === 'label') return false;
+  return true;
+}"""
+
+
+def _require_origin(ctx: ToolContext, url: str) -> None:
+    origin = url_origin(url)
+    if origin is None or not ctx.permissions.origin_allowed(ctx.task_id, origin):
+        raise Refused(
+            f"{origin or 'this page'} was not opened with the CEO's approval in this task; "
+            "open it with browser_open first"
+        )
+
+
 async def browser_click(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     page = await manager().page()
-    await (await _locator(page, a)).click(timeout=10_000)
+    locator = await _locator(page, a)
+    if await locator.evaluate(_SUBMITS_JS, timeout=10_000):
+        raise Refused("that click would submit a form; use browser_submit (needs approval)")
+    await locator.click(timeout=10_000)
     await page.wait_for_load_state("domcontentloaded", timeout=15_000)
     return {"url": page.url, "title": await page.title()}
 
@@ -165,6 +212,7 @@ async def browser_fill(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(value, str) or len(value) > 10_000:
         raise ToolError("'value' must be text")
     page = await manager().page()
+    _require_origin(ctx, page.url)
     locator = await _locator(page, a)
     info = await locator.evaluate(
         "el => ({tag: el.tagName, type: (el.type || '').toLowerCase(),"
@@ -192,6 +240,8 @@ async def browser_submit(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 
 async def browser_download(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     url = _check_url(req_str(a, "url", max_len=4_000))
+    if is_executable_name(unquote(urlsplit(url).path)):
+        raise Refused("programs and scripts are never downloaded by the agent")
     page = await manager().page()
     resp = await page.context.request.get(url, timeout=60_000)
     if not resp.ok:
@@ -203,6 +253,8 @@ async def browser_download(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any
     m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disposition)
     name = unquote(m.group(1)) if m else (Path(urlsplit(url).path).name or "download")
     name = _SAFE_NAME.sub("_", name).strip(" .") or "download"
+    if is_executable_name(name):
+        raise Refused("programs and scripts are never downloaded by the agent")
     target = ctx.path(str(ctx.workspace / "Downloads" / name))
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(body)
@@ -218,10 +270,13 @@ TARGET = {
 BROWSER_TOOLS = [
     Tool(
         "browser_open",
-        "Open a web page in the agent's own browser profile.",
-        "read",
+        "Open a web page in the agent's own browser profile. Each new site (origin) needs the "
+        "CEO's approval once per task.",
+        "act",
         browser_open,
         obj({"url": URL}, ["url"]),
+        scope=_url_scope,
+        navigates=True,
     ),
     Tool(
         "browser_read",
@@ -239,14 +294,15 @@ BROWSER_TOOLS = [
     ),
     Tool(
         "browser_click",
-        "Click an element by CSS selector or visible text.",
+        "Click an element by CSS selector or visible text (never submits forms).",
         "draft",
         browser_click,
         obj(TARGET),
     ),
     Tool(
         "browser_fill",
-        "Type into a text field (never password, card, code or file fields).",
+        "Type into a text field on a site opened with approval (never password, card, code or "
+        "file fields).",
         "draft",
         browser_fill,
         obj({**TARGET, "value": {"type": "string"}}, ["value"]),
@@ -261,9 +317,11 @@ BROWSER_TOOLS = [
     ),
     Tool(
         "browser_download",
-        "Download a file into the workspace Downloads folder.",
-        "draft",
+        "Download a file into the workspace Downloads folder (approval once per site; never "
+        "programs or scripts).",
+        "act",
         browser_download,
         obj({"url": URL}, ["url"]),
+        scope=_url_scope,
     ),
 ]

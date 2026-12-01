@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
-from app.api.deps import CurrentSession, DbDep, RedisDep, SettingsDep
+from app.api.deps import CurrentSession, DbDep, RecentAuth, RedisDep, SettingsDep
 from app.audit.writer import write_audit
 from app.auth.access import (
     active_admin_count,
@@ -25,6 +25,7 @@ from app.auth.access import (
     normalise,
     suspend_access,
 )
+from app.auth.mfa import disable_mfa, mfa_enabled
 from app.auth.passwords import WeakPassword, clear_failures, hash_password
 from app.auth.sessions import revoke_all_sessions
 from app.db.models import AccessGrant, AuditLog, Device, Principal
@@ -53,6 +54,14 @@ async def require_admin(session: CurrentSession, db: DbDep) -> Principal:
 AdminDep = Annotated[Principal, Depends(require_admin)]
 
 
+async def require_admin_step_up(admin: AdminDep, _recent: RecentAuth) -> Principal:
+    """Admin changes also need a sign-in or re-check within STEP_UP_MINUTES."""
+    return admin
+
+
+AdminStepUp = Annotated[Principal, Depends(require_admin_step_up)]
+
+
 def _view(
     g: AccessGrant, p: Principal | None, inviter: str | None, devices: int, bootstrap: bool
 ) -> dict[str, Any]:
@@ -71,6 +80,7 @@ def _view(
         "principal_id": str(p.id) if p else None,
         "active_devices": devices,
         "has_password": g.password_hash is not None,
+        "mfa_enabled": mfa_enabled(g),
     }
 
 
@@ -128,16 +138,16 @@ class InviteIn(BaseModel):
     password: str | None = Field(default=None, max_length=128)
 
 
-def _hash_or_422(password: str) -> str:
+def _hash_or_422(password: str, email: str | None = None) -> str:
     try:
-        return hash_password(password)
+        return hash_password(password, email=email)
     except WeakPassword as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"password: {exc}") from exc
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
 async def invite(
-    body: InviteIn, admin: AdminDep, db: DbDep, settings: SettingsDep
+    body: InviteIn, admin: AdminStepUp, db: DbDep, settings: SettingsDep
 ) -> dict[str, Any]:
     email = normalise(body.email)
     if not EMAIL.match(email):
@@ -146,7 +156,7 @@ async def invite(
         raise HTTPException(status.HTTP_409_CONFLICT, "this person already has an access entry")
     grant = new_grant(email, body.role, body.note, admin)
     if body.password:
-        grant.password_hash = _hash_or_422(body.password)
+        grant.password_hash = _hash_or_422(body.password, grant.email)
         grant.password_changed_at = func.now()
     db.add(grant)
     await db.flush()
@@ -170,13 +180,15 @@ class UserPatch(BaseModel):
     note: str | None = Field(default=None, max_length=300)
     # Set or reset this person's password; their other sessions are signed out.
     password: str | None = Field(default=None, max_length=128)
+    # Remove this person's two-step verification (lost phone); they set it up again.
+    reset_mfa: bool = False
 
 
 @router.patch("/users/{grant_id}")
 async def update_user(
     grant_id: uuid.UUID,
     body: UserPatch,
-    admin: AdminDep,
+    admin: AdminStepUp,
     db: DbDep,
     redis: RedisDep,
     settings: SettingsDep,
@@ -213,15 +225,20 @@ async def update_user(
                 principal.role = body.role
             # Sessions carry the role they were opened with; make them sign in again.
             effects["sessions"] = await revoke_all_sessions(redis, grant.principal_id)
+    if body.password or body.reset_mfa:
+        await _guard_credential_reset(db, redis, settings, grant, is_self, body)
     if body.password:
-        if is_self:
-            raise HTTPException(status.HTTP_409_CONFLICT, "change your own password under Settings")
-        grant.password_hash = _hash_or_422(body.password)
+        grant.password_hash = _hash_or_422(body.password, grant.email)
         grant.password_changed_at = func.now()
         changes["password"] = "reset"  # noqa: S105 (audit label, not a secret)
         if grant.principal_id:
             effects["sessions"] = await revoke_all_sessions(redis, grant.principal_id)
         await clear_failures(redis, grant.email)
+    if body.reset_mfa and mfa_enabled(grant):
+        disable_mfa(grant)
+        changes["mfa"] = "reset"
+        if grant.principal_id:
+            effects["sessions"] = await revoke_all_sessions(redis, grant.principal_id)
     if body.status == "suspended" and grant.status != "suspended":
         changes["status"] = [grant.status, "suspended"]
         effects = await suspend_access(db, redis, grant, actor=admin)
@@ -243,8 +260,61 @@ async def update_user(
     return {**(await _one(db, settings, grant)), "effects": effects}
 
 
+_RESET_COOLDOWN = 24 * 3600
+
+
+async def _guard_credential_reset(
+    db: DbDep,
+    redis: RedisDep,
+    settings: SettingsDep,
+    grant: AccessGrant,
+    is_self: bool,
+    body: UserPatch,
+) -> None:
+    """Limits on resetting someone else's sign-in, so an admin cannot quietly become them:
+    - never your own (use Settings), never a bootstrap admin, never a Microsoft-linked account
+      (its sign-in belongs to Microsoft and carries the mailbox);
+    - the password and the two-step verification of one account cannot both be reset by admins
+      within 24 hours (one of them must still be the person's own).
+    Every reset is audited and the person is signed out everywhere."""
+    if is_self:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "change your own password and two-step settings in Settings"
+        )
+    if is_bootstrap_admin(settings, grant.email):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "bootstrap admins reset their own sign-in on the server (python -m app.cli)",
+        )
+    if grant.principal_id:
+        principal = await db.get(Principal, grant.principal_id)
+        linked = principal is not None and not (principal.aad_object_id or "").startswith("local:")
+        if linked and body.password:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "this person signs in with Microsoft; a password can't be set for them",
+            )
+    if body.password and body.reset_mfa:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "reset the password or two-step verification, not both at once",
+        )
+    key = f"adminreset:{grant.id}"
+    previous = await redis.get(key)
+    kind = "password" if body.password else "mfa"
+    if previous is not None:
+        prev = previous.decode() if isinstance(previous, bytes) else str(previous)
+        if prev != kind:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "this person's other sign-in factor was reset by an admin in the last 24 hours; "
+                "they need to sign in themselves first",
+            )
+    await redis.set(key, kind, ex=_RESET_COOLDOWN)
+
+
 @router.delete("/users/{grant_id}")
-async def delete_invite(grant_id: uuid.UUID, admin: AdminDep, db: DbDep) -> dict[str, str]:
+async def delete_invite(grant_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, str]:
     grant = await db.get(AccessGrant, grant_id)
     if grant is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
@@ -263,6 +333,15 @@ async def delete_invite(grant_id: uuid.UUID, admin: AdminDep, db: DbDep) -> dict
     await db.delete(grant)
     await db.commit()
     return {"status": "deleted"}
+
+
+_ACCESS_ACTIONS = ("auth.", "admin.", "device.", "task.stop_all")
+
+
+def _details_visible(e: AuditLog, admin: Principal) -> bool:
+    """Admins see access events in full, but not the content of other people's work (tool
+    inputs, drafts, approvals)."""
+    return e.principal_id in (None, admin.id) or e.action.startswith(_ACCESS_ACTIONS)
 
 
 @router.get("/audit")
@@ -292,7 +371,9 @@ async def audit(
                 "actor_type": e.actor_type,
                 "user": email,
                 "target": e.target,
-                "details": e.details,
+                "details": e.details
+                if _details_visible(e, admin)
+                else {"redacted": True, "fields": sorted((e.details or {}).keys())},
             }
             for e, email in rows
         ]

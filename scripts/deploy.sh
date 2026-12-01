@@ -9,6 +9,7 @@
 #   scripts/deploy.sh status | logs [svc] | restart [svc] | rollback | backup
 #   scripts/deploy.sh login-link <email>          single-use sign-in link (LINK_LOGIN_ENABLED)
 #   scripts/deploy.sh set-password [email]        set a sign-in password (asks; typed hidden)
+#   scripts/deploy.sh reset-mfa                   remove someone's two-step verification (asks)
 #
 # SSH runs with BatchMode, so it never asks for a password: set up key login first
 # (docs/runbooks/deploy-to-server.md §1). Server-side commands that need Docker may ask for
@@ -115,13 +116,13 @@ case "$cmd" in
     say "Published. The download page at $public_url now offers v${version#v}."
     ;;
 
-  status|logs|restart|rollback|backup|down|doctor|up|login-link|set-password)
+  status|logs|restart|rollback|backup|down|doctor|up|login-link|set-password|reset-mfa|encrypt-documents)
     check_ssh
     remote_sh "$cmd" "$@"
     ;;
 
   *)
-    sed -n '2,15p' "$0"
+    sed -n '2,16p' "$0"
     exit 2
     ;;
 esac

@@ -1,7 +1,11 @@
 """Tools that let the agent act from conversation: start work on the user's paired computer,
 check on it, and pause/resume/cancel it. Each task runs in the background through the task
 engine (with its own budget, approvals and device-side permission checks) and reports back
-into the conversation that started it."""
+into the conversation that started it.
+
+A task that targets a device always waits for the CEO's sign-off on its plan (the task
+engine's "task_plan" approval) before it touches the computer: the goal is written by the
+model, which may have read injected text (emails, web pages)."""
 
 from __future__ import annotations
 
@@ -74,6 +78,8 @@ async def _start(ctx: ToolContext, body: StartTaskIn) -> dict[str, Any]:
             goal=body.goal,
             title=body.title,
             device_id=device_id,
+            # Device work never starts on the model's word alone: the CEO approves the plan.
+            autonomy="ask_plan" if device_id is not None else "auto",
             origin="chat",
             origin_conversation_id=ctx.conversation_id,
         )
@@ -86,7 +92,13 @@ async def _start(ctx: ToolContext, body: StartTaskIn) -> dict[str, Any]:
         "task_id": view["id"],
         "title": view["title"],
         "device_online": online,
+        "needs_approval": device_id is not None,
         "note": "Runs in the background; you'll be told in this conversation when it finishes."
+        + (
+            " Before it touches the computer, the user must approve its plan in Approvals."
+            if device_id is not None
+            else ""
+        )
         + (
             ""
             if online in (None, True)
@@ -141,7 +153,8 @@ TASK_TOOLS: list[Tool] = [
             "Start autonomous background work, usually on the user's paired computer (files, "
             "documents, browser, apps, screen control). Use it when the user asks you to DO "
             "something that takes several steps or needs their computer. Write a thorough goal. "
-            "Device actions that need permission will ask the user in Approvals."
+            "Work on a computer starts only after the user approves the plan in Approvals; "
+            "device actions that need permission will also ask there."
         ),
         input_model=StartTaskIn,
         handler=_start,

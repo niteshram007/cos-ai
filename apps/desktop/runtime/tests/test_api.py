@@ -2,7 +2,7 @@ import httpx
 import pytest
 
 from cos_runtime.api import create_app
-from tests.conftest import APPROVED
+from tests.conftest import approve
 
 SECRET = "s3cret-for-tests-0123456789"
 
@@ -59,7 +59,7 @@ async def test_status_tools_settings(api, env, tmp_path):
 
 
 async def test_stop_resume_activity_thumbnail(api, rt):
-    await rt.execute("computer", {"member": "screenshot", **APPROVED}, "t1")
+    await rt.execute("computer", approve(rt, "computer", {"member": "screenshot"}), "t1")
     rows = (await api.get("/activity?limit=5")).json()
     assert rows[0]["tool"] == "computer" and rows[0]["thumbnail"]
     thumb = await api.get(rows[0]["thumbnail"])

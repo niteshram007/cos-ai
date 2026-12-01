@@ -16,6 +16,8 @@ from app.db.models import AccessGrant, Device
 
 PW = "Desk-top-pass-1"
 
+DESKTOP_UA = {"user-agent": "Mozilla/5.0 ChiefOfStaffDesktop/0.5.0"}
+
 
 @pytest.fixture(autouse=True)
 async def clean_grants(db):
@@ -132,7 +134,7 @@ async def test_handoff_opens_device_bound_session_and_enforcement(
     url = r.json()["url"]
     code = url.split("code=")[1]
     assert url.startswith(f"{desktop_mode.public_base_url}/api/v1/auth/desktop?code=")
-    r = await client.get("/api/v1/auth/desktop", params={"code": code})
+    r = await client.get("/api/v1/auth/desktop", params={"code": code}, headers=DESKTOP_UA)
     assert r.status_code == 302 and r.headers["location"].endswith("/app")
     me = (await client.get("/api/v1/auth/me")).json()
     assert me["client"] == "desktop" and me["desktop_only"] is False
@@ -140,7 +142,7 @@ async def test_handoff_opens_device_bound_session_and_enforcement(
 
     # Single use.
     client.cookies.clear()
-    r = await client.get("/api/v1/auth/desktop", params={"code": code})
+    r = await client.get("/api/v1/auth/desktop", params={"code": code}, headers=DESKTOP_UA)
     assert "error=desktop_link_invalid" in r.headers["location"]
 
 
@@ -173,7 +175,7 @@ async def test_handoff_rejects_other_or_revoked_devices(
         .json()["url"]
         .split("code=")[1]
     )
-    await client.get("/api/v1/auth/desktop", params={"code": code})
+    await client.get("/api/v1/auth/desktop", params={"code": code}, headers=DESKTOP_UA)
     csrf = (await client.get("/api/v1/auth/me")).json()["csrf_token"]
     r = await client.delete(f"/api/v1/devices/{device_id}", headers={"x-csrf-token": csrf})
     assert r.status_code == 200

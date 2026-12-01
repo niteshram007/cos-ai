@@ -4,9 +4,28 @@
     {
       "name": "desktop-ui-preview",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev:ui", "-w", "@cos/desktop"],
+      "runtimeArgs": [
+        "run",
+        "dev:ui",
+        "-w",
+        "@cos/desktop"
+      ],
       "port": 1420,
       "url": "http://127.0.0.1:1420"
+    },
+    {
+      "name": "web-prod-csp",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "start",
+        "-w",
+        "@cos/web",
+        "--",
+        "-p",
+        "3311"
+      ],
+      "port": 3311
     }
   ]
 }

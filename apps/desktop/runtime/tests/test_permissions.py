@@ -4,7 +4,6 @@ import pytest
 
 from cos_runtime.permissions import Refused
 from cos_runtime.tools.base import ToolError
-from tests.conftest import APPROVED
 
 
 async def test_paths_confined_to_granted_folders(rt, env):
@@ -106,4 +105,3 @@ async def test_unknown_tool_and_halt(rt):
         await rt.execute("fs_list", {}, "t1")
     rt.resume()
     assert (await rt.execute("fs_list", {}, "t1"))["entries"] == []
-    assert APPROVED  # imported for other modules

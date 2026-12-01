@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from cos_runtime.tools.base import Tool, ToolContext, ToolError, obj, req_str
+from cos_runtime.tools.files import guard_git
 
 FORMATS = ("docx", "xlsx", "pdf", "md")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9 ._()-]")
@@ -20,7 +21,13 @@ def _target(ctx: ToolContext, filename: str, fmt: str) -> Path:
     name = _SAFE_NAME.sub("_", Path(filename).name).strip(" .") or "document"
     if not name.lower().endswith(f".{fmt}"):
         name = f"{name}.{fmt}"
-    return ctx.path(str(ctx.workspace / name))
+    path = ctx.path(str(ctx.workspace / name))
+    guard_git(name, path)
+    return path
+
+
+# Spreadsheet apps evaluate cells starting with these as formulas (also after CSV export).
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _blocks(markdown: str) -> list[tuple[str, str]]:
@@ -69,6 +76,11 @@ def _xlsx(path: Path, title: str, rows: list[list[Any]]) -> None:
     ws.title = (title or "Sheet1")[:31]
     for row in rows:
         ws.append([c if isinstance(c, (int, float)) or c is None else str(c) for c in row])
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value, str) and cell.value.startswith(_FORMULA_START):
+                # Text, never a formula: written as a string cell and shown with a quote prefix.
+                cell.data_type = "s"
+                cell.quotePrefix = True
     wb.save(str(path))
 
 
@@ -171,6 +183,7 @@ async def document_fetch(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
     if folder_raw is not None and not isinstance(folder_raw, str):
         raise ToolError("'folder' must be a path or null")
     folder = ctx.path(folder_raw or str(ctx.workspace))
+    guard_git(folder_raw or "", folder)
     if folder.exists() and not folder.is_dir():
         raise ToolError("'folder' is not a folder")
     if _fetcher is None:

@@ -4,6 +4,7 @@
 // normal browser without building or installing the app. Production builds drop this code.
 //
 // URL options: ?state=signin | home | live | stopped   ?server=https://your-server
+// Sign-in: password "wrong" fails; password "mfa" asks for a code ("000000" is a wrong code).
 
 type Json = Record<string, unknown>;
 
@@ -66,6 +67,11 @@ function install(): void {
       await delay(500);
       if (path === "/pair-password" && body?.password === "wrong")
         return fail(400, "wrong email or password", "wrong_password");
+      // Password "mfa": two-step verification is on. Code "000000" is wrong; any other works.
+      if (path === "/pair-password" && body?.password === "mfa") {
+        if (!body.code) return fail(401, "two-step verification code required", "mfa_required");
+        if (body.code === "000000") return fail(401, "wrong code", "wrong_code");
+      }
       Object.assign(status, { paired: true, server_url: body?.server_url ?? server, device_name: body?.device_name ?? "Demo computer" });
       return ok({ device_id: "demo-device" });
     }

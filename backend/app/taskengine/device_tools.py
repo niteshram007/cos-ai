@@ -10,9 +10,18 @@ the tool's risk level, its always-ask *floor* flag, and the CEO's per-device aut
     autonomy "ask_once"         -> first use in a task needs approval; later uses reuse it
     autonomy "ask"              -> approval every time
 
+The device's own level is respected for every tool, read tools included (a stricter device
+setting is never overridden here).
+
 Approvals go through the normal queue (web, desktop, phone, watch). When an approval is
-executed, the cloud calls the device with `_approval_id`; the runtime re-checks everything
-locally, so a compromised cloud alone cannot trigger a floor action.
+executed (or an ask_once grant is reused), the cloud sends the call with a server-signed
+`_approval` bound to the device, tool and exact input (app.devices.approvals); the runtime
+verifies it against the key it pinned at pairing and re-checks everything locally. Keys
+starting with "_" are stripped from model-written input, so the model cannot forge one.
+
+ask_once grants are scoped: navigation tools (browser_open, browser_download, app_open) only
+reuse an approval for the same web origin (app_open files/apps: the same target), because a
+URL can carry data out.
 
 Computer use is Claude's `computer_toolset_20260801`, executed by the device tool `computer`.
 """
@@ -24,8 +33,9 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from redis.asyncio import Redis
 from sqlalchemy import select
 
@@ -33,6 +43,7 @@ from app.actions.service import propose
 from app.agent.tools.registry import Tool, ToolContext
 from app.core.redaction import redact_secrets
 from app.db.models import Approval, Device
+from app.devices.approvals import strip_private
 from app.realtime.bus import DeviceOffline, DeviceTimeout, call_device_tool
 
 _NAME = re.compile(r"[^a-zA-Z0-9_-]")
@@ -56,7 +67,50 @@ class ComputerError(Exception):
 
 
 class DeviceToolInput(BaseModel):
+    """Model-written device tool input. Keys starting with "_" are reserved for the transport
+    (signed approvals) and are dropped before anything else sees them."""
+
     model_config = ConfigDict(extra="allow")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_private(cls, data: Any) -> Any:
+        return strip_private(data) if isinstance(data, dict) else data
+
+
+SCOPED_BY_ORIGIN = {"browser_open", "browser_download"}
+
+
+def url_origin(url: Any) -> str | None:
+    """scheme://host[:port] of an http(s) URL (lowercase, default port dropped). Must match
+    cos_runtime.tools.base.url_origin."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.hostname:
+        return None
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+
+def grant_scope(remote: str, args: dict[str, Any]) -> str | None:
+    """What one ask_once approval covers within a task (None: the whole tool)."""
+    if remote in SCOPED_BY_ORIGIN:
+        return url_origin(args.get("url")) or "invalid"
+    if remote == "app_open":
+        target = args.get("target")
+        if not isinstance(target, str):
+            return "invalid"
+        return url_origin(target) or f"target:{target.strip()}"
+    return None
 
 
 @dataclass(frozen=True)
@@ -118,8 +172,6 @@ def autonomy_for(device: Device, spec: dict[str, Any]) -> str:
         level = "ask"
     if level != "off" and caps.get("unhinged"):
         return "auto"
-    if spec.get("risk_level") == "read" and level != "off":
-        return "auto"
     return level
 
 
@@ -138,12 +190,15 @@ class DeviceBridge:
         self.task_id = task_id
         self.specs = _specs(device)
 
-    async def _grant(self, ctx: ToolContext, remote: str) -> uuid.UUID | None:
-        """An approval executed earlier in this task for this device tool (ask_once)."""
+    async def _grant(
+        self, ctx: ToolContext, remote: str, args: dict[str, Any] | None = None
+    ) -> uuid.UUID | None:
+        """An approval executed earlier in this task for this device tool (ask_once), covering
+        the same scope (web origin / target) for navigation tools."""
         if ctx.task_id is None:
             return None
-        return await ctx.db.scalar(
-            select(Approval.id)
+        rows = await ctx.db.execute(
+            select(Approval.id, Approval.payload)
             .where(
                 Approval.task_id == ctx.task_id,
                 Approval.tool == "device_tool",
@@ -151,8 +206,15 @@ class DeviceBridge:
                 Approval.payload["tool"].astext == remote,
                 Approval.payload["device_id"].astext == str(self.device.id),
             )
-            .limit(1)
+            .order_by(Approval.created_at)
+            .limit(200)
         )
+        wanted = grant_scope(remote, args or {})
+        for approval_id, payload in rows:
+            got = grant_scope(remote, dict((payload or {}).get("input") or {}))
+            if wanted is None or got == wanted:
+                return approval_id
+        return None
 
     async def _propose(
         self, ctx: ToolContext, remote: str, args: dict[str, Any], summary: str
@@ -194,21 +256,25 @@ class DeviceBridge:
     async def _call(
         self, remote: str, args: dict[str, Any], approval_id: uuid.UUID | None
     ) -> dict[str, Any]:
-        payload = dict(args)
-        if approval_id is not None:
-            payload["_approval_id"] = str(approval_id)
         return await call_device_tool(
-            self.redis, self.device.id, remote, payload, task_id=self.task_id, timeout=120
+            self.redis,
+            self.device.id,
+            remote,
+            strip_private(args),
+            task_id=self.task_id,
+            timeout=120,
+            approval_id=approval_id,
         )
 
     async def run(self, ctx: ToolContext, remote: str, args: dict[str, Any]) -> dict[str, Any]:
+        args = strip_private(args)
         spec = self.specs.get(remote, {})
         level = autonomy_for(self.device, spec)
         if level == "off":
             return {"status": "refused", "reason": f"{remote} is turned off on {self.device.name}."}
         grant = None
         if level in ("ask", "ask_once"):
-            grant = await self._grant(ctx, remote) if level == "ask_once" else None
+            grant = await self._grant(ctx, remote, args) if level == "ask_once" else None
             if grant is None:
                 approval = await self._propose(
                     ctx, remote, args, f"{self.device.name}: {remote} {preview(args, 160)}"
@@ -247,6 +313,7 @@ class DeviceBridge:
         self, ctx: ToolContext, member: str, params: dict[str, Any]
     ) -> list[dict[str, Any]]:
         """Run one computer-toolset member on the device; returns tool_result content blocks."""
+        params = strip_private(params)
         spec = self.specs.get(COMPUTER_TOOL, {})
         level = autonomy_for(self.device, spec)
         grant = None

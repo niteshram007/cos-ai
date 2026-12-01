@@ -46,6 +46,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await get_redis().aclose()
 
 
+_API_HEADERS = (
+    ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Cache-Control", "no-store"),
+    ("Referrer-Policy", "no-referrer"),
+)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -79,6 +89,10 @@ def create_app() -> FastAPI:
             time.perf_counter() - started,
         )
         response.headers["X-Request-ID"] = rid
+        # API responses are data, never pages: nothing in them may run, be framed, be cached
+        # by shared caches, or be read cross-origin. (Downloads set their own, stricter CSP.)
+        for name, value in _API_HEADERS:
+            response.headers.setdefault(name, value)
         return response
 
     @app.exception_handler(Exception)

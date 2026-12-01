@@ -1,16 +1,21 @@
 """Append-only, hash-chained audit log.
 
-hash_n = sha256(hash_{n-1} || canonical_json(record_n)). Writes are serialised with a transaction-
-scoped advisory lock so the chain stays linear. The caller commits the surrounding transaction.
+hash_n = HMAC-SHA256(K, hash_{n-1} || canonical_json(record_n)), where K is derived from the
+server's key-encryption key: someone with only database access cannot rewrite or forge entries
+without breaking the chain. (Rows written before keying used plain SHA-256; verification accepts
+those only before the first keyed row.) Writes are serialised with a transaction-scoped advisory
+lock so the chain stays linear. The caller commits the surrounding transaction.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import uuid
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Literal
 
 from sqlalchemy import select, text
@@ -30,7 +35,32 @@ def _canonical(record: dict[str, Any]) -> str:
 
 
 def compute_hash(prev_hash: str, record: dict[str, Any]) -> str:
+    """Unkeyed form (rows from before keying)."""
     return hashlib.sha256((prev_hash + _canonical(record)).encode()).hexdigest()
+
+
+@lru_cache
+def _chain_key() -> bytes | None:
+    import base64
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    from app.core.config import get_settings
+
+    kek = get_settings().token_encryption_key
+    if not kek:
+        return None  # Key Vault-only deployments: no local key material to derive from
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"cos-audit-chain-v1").derive(
+        base64.b64decode(kek)
+    )
+
+
+def compute_keyed_hash(prev_hash: str, record: dict[str, Any]) -> str | None:
+    key = _chain_key()
+    if key is None:
+        return None
+    return hmac.new(key, (prev_hash + _canonical(record)).encode(), hashlib.sha256).hexdigest()
 
 
 def _record(row: AuditLog) -> dict[str, Any]:
@@ -69,7 +99,8 @@ async def write_audit(
         correlation_id=correlation_id.get(),
         prev_hash=prev or GENESIS_HASH,
     )
-    row.hash = compute_hash(row.prev_hash, _record(row))
+    record = _record(row)
+    row.hash = compute_keyed_hash(row.prev_hash, record) or compute_hash(row.prev_hash, record)
     db.add(row)
     await db.flush()
     return row
@@ -79,8 +110,14 @@ def verify_chain(rows: Iterable[AuditLog]) -> int | None:
     """Return the id of the first row that breaks the chain, or None if intact.
     `rows` must be the full log ordered by id."""
     prev = GENESIS_HASH
+    keyed = False
     for row in rows:
-        if row.prev_hash != prev or compute_hash(prev, _record(row)) != row.hash:
+        if row.prev_hash != prev:
+            return row.id
+        record = _record(row)
+        if compute_keyed_hash(prev, record) == row.hash:
+            keyed = True
+        elif keyed or compute_hash(prev, record) != row.hash:
             return row.id
         prev = row.hash
     return None

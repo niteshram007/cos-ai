@@ -72,9 +72,19 @@ class Settings(BaseSettings):
     key_vault_key_name: str | None = None
     key_vault_key_version: str | None = None
     key_vault_identity_client_id: str | None = None
+    # Ed25519 seed (base64, 32 bytes) that signs device-tool approvals. Optional: derived from
+    # TOKEN_ENCRYPTION_KEY when unset; required when only Key Vault is configured.
+    approval_signing_key: str = ""
     session_cookie_name: str = "cos_session"
     session_cookie_secure: bool = True
-    session_ttl_hours: int = 12
+    session_ttl_hours: int = 12  # absolute lifetime of a session, however active
+    # A session not used for this long ends (the desktop app re-opens one silently).
+    session_idle_minutes: int = Field(default=30, ge=5, le=24 * 60)
+    # Sensitive actions (admin changes, turning off two-step verification) need a sign-in or
+    # re-check within this window.
+    step_up_minutes: int = Field(default=10, ge=1, le=120)
+    # Two-step verification (authenticator app codes) is mandatory for: admins | all | none.
+    mfa_required_for: Literal["admins", "all", "none"] = "admins"
 
     # --- Webhooks ----------------------------------------------------------
     # Window in which repeated notifications for the same resource are coalesced. The fetch task
@@ -189,6 +199,8 @@ class Settings(BaseSettings):
             )
             if not (self.token_encryption_key or self.key_vault_url):
                 missing.append("token_encryption_key or key_vault_url")
+            if self.key_vault_url and not (self.token_encryption_key or self.approval_signing_key):
+                missing.append("approval_signing_key (needed when only Key Vault is configured)")
             if missing:
                 raise ValueError(f"Missing required settings for {self.app_env}: {missing}")
             if not (self.admin_emails or self.allowed_user_emails or self.allowed_user_oids):
@@ -203,6 +215,10 @@ class Settings(BaseSettings):
                 )
             if not self.session_cookie_secure:
                 raise ValueError("SESSION_COOKIE_SECURE must be true outside local/test")
+        if self.session_cookie_secure and not self.session_cookie_name.startswith("__Host-"):
+            # The __Host- prefix makes browsers refuse the cookie unless it is Secure, for this
+            # exact host and path "/": it can't be planted by another subdomain or over http.
+            self.session_cookie_name = "__Host-" + self.session_cookie_name
         return self
 
     # --- Derived -----------------------------------------------------------

@@ -11,15 +11,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentSession, DbDep, RedisDep, SettingsDep
 from app.audit.writer import write_audit
 from app.auth.access import check_sign_in, local_principal, normalise
-from app.auth.passwords import clear_failures, locked_out, record_failure, verify_password
+from app.auth.mfa import mfa_enabled, verify_mfa
+from app.auth.passwords import check_password, clear_failures, locked_out, record_failure
 from app.db.models import AccessGrant, Device, Document
+from app.devices.approvals import ApprovalKeyUnavailable, public_key_b64, public_key_or_none
 from app.devices.service import (
     TOKEN_TTL_SECONDS,
     DeviceError,
@@ -32,7 +34,7 @@ from app.devices.service import (
     register_device,
     revoke_device,
 )
-from app.documents.service import file_path
+from app.documents.service import file_response
 from app.realtime.bus import is_online
 
 router = APIRouter(prefix="/devices", tags=["devices"])
@@ -41,6 +43,16 @@ PAIR_ATTEMPTS_PER_MINUTE = 10
 
 def _raise(exc: DeviceError) -> HTTPException:
     return HTTPException(exc.status, exc.message)
+
+
+def _paired(device: Device) -> dict[str, Any]:
+    """Pairing answer: the device id and the server's approval-signing public key, which the
+    runtime pins (trust on first use) to verify approved tool calls."""
+    out: dict[str, Any] = {"device_id": str(device.id)}
+    key = public_key_or_none()
+    if key:
+        out["approval_key"] = key
+    return out
 
 
 async def _view(redis: Any, d: Device) -> dict[str, Any]:
@@ -103,7 +115,7 @@ class PairIn(BaseModel):
 
 
 @router.post("/pair", status_code=status.HTTP_201_CREATED)
-async def pair(body: PairIn, request: Request, db: DbDep, redis: RedisDep) -> dict[str, str]:
+async def pair(body: PairIn, request: Request, db: DbDep, redis: RedisDep) -> dict[str, Any]:
     client = request.client.host if request.client else "unknown"
     key = f"pairrate:{client}"
     attempts = await redis.incr(key)
@@ -125,7 +137,7 @@ async def pair(body: PairIn, request: Request, db: DbDep, redis: RedisDep) -> di
         )
     except DeviceError as exc:
         raise _raise(exc) from exc
-    return {"device_id": str(device.id)}
+    return _paired(device)
 
 
 @router.post("/{device_id}/challenge")
@@ -153,6 +165,8 @@ async def token(device_id: uuid.UUID, body: TokenIn, db: DbDep, redis: RedisDep)
 class PasswordPairIn(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=128)
+    # Authenticator or recovery code, when the account has two-step verification.
+    code: str | None = Field(default=None, max_length=32)
     name: str = Field(min_length=1, max_length=128)
     platform: Literal["macos", "windows", "linux", "android", "ios", "wearos"]
     kind: Literal["desktop", "mobile", "watch"]
@@ -164,7 +178,7 @@ class PasswordPairIn(BaseModel):
 @router.post("/pair-password", status_code=status.HTTP_201_CREATED)
 async def pair_with_password(
     body: PasswordPairIn, request: Request, db: DbDep, redis: RedisDep, settings: SettingsDep
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Desktop sign-in: email + password both authenticate the person and pair this device."""
     if not settings.password_login_enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "password sign-in is not enabled")
@@ -175,19 +189,30 @@ async def pair_with_password(
     if int(await redis.get(key) or 0) > PAIR_ATTEMPTS_PER_MINUTE:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many attempts")
     email = normalise(body.email)
-    if await locked_out(redis, email):
+    if await locked_out(redis, email, client):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, "too many failed attempts; try again in 15 minutes"
         )
     grant = await db.scalar(select(AccessGrant).where(AccessGrant.email == email))
-    if not verify_password(body.password, grant.password_hash if grant else None) or grant is None:
-        await record_failure(redis, email)
+    if (
+        not await check_password(body.password, grant.password_hash if grant else None)
+        or grant is None
+    ):
+        await record_failure(redis, email, client)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong email or password")
     allowed = await check_sign_in(db, settings, oid=None, email=email)
     if allowed is None:
         await db.rollback()
         raise HTTPException(status.HTTP_403_FORBIDDEN, "this account is suspended")
-    await clear_failures(redis, email)
+    if mfa_enabled(allowed):
+        if not body.code:
+            await db.rollback()
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "mfa_required")
+        if verify_mfa(allowed, body.code) is None:
+            await db.rollback()
+            await record_failure(redis, email, client)
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong code")
+    await clear_failures(redis, email, client)
     principal = await local_principal(db, allowed, email)
     principal.role = allowed.role
     allowed.principal_id = principal.id
@@ -197,7 +222,7 @@ async def pair_with_password(
         actor_type="user",
         actor_id=f"password:{email}",
         principal_id=principal.id,
-        details={"method": "desktop_password"},
+        details={"method": "desktop_password" + ("+totp" if mfa_enabled(allowed) else "")},
     )
     try:
         device = await register_device(
@@ -214,7 +239,23 @@ async def pair_with_password(
         )
     except DeviceError as exc:
         raise _raise(exc) from exc
-    return {"device_id": str(device.id)}
+    return _paired(device)
+
+
+@router.get("/approval-key")
+async def approval_key(request: Request, db: DbDep, redis: RedisDep) -> dict[str, str]:
+    """Device-authenticated: the approval-signing public key, for devices paired before the
+    key was returned at pairing (they pin it on first use)."""
+    try:
+        await device_from_bearer(db, redis, request.headers.get("authorization"))
+    except DeviceError as exc:
+        raise _raise(exc) from exc
+    try:
+        return {"approval_key": public_key_b64()}
+    except ApprovalKeyUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "approval key not configured"
+        ) from exc
 
 
 @router.post("/{device_id}/session-handoff")
@@ -237,7 +278,7 @@ async def session_handoff(
 @router.get("/documents/{document_id}")
 async def device_document(
     document_id: uuid.UUID, request: Request, db: DbDep, redis: RedisDep
-) -> FileResponse:
+) -> Response:
     """Device-authenticated download, so a task on the desktop can work with an uploaded file."""
     try:
         device = await device_from_bearer(db, redis, request.headers.get("authorization"))
@@ -246,4 +287,4 @@ async def device_document(
     doc = await db.get(Document, document_id)
     if doc is None or doc.principal_id != device.principal_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-    return FileResponse(file_path(doc), media_type=doc.media_type, filename=doc.filename)
+    return await file_response(doc)

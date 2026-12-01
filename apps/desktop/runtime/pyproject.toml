@@ -16,6 +16,9 @@ dependencies = [
   "fpdf2>=2.7",
   "mss>=9",
   "pillow>=10",
+  # 13.0 fixes the 12.x advisories; Python 3.10 builds stay on 12.x (only local screenshots are
+  # decoded, never downloaded files).
+  "pillow>=13.0.0; python_version >= '3.11'",
   # pynput pulls evdev on Linux (needs kernel headers to build); its X11 backend only needs
   # python-xlib, so on Linux pynput is installed with --no-deps (see build_sidecar.py / README).
   "pynput>=1.7; sys_platform != 'linux'",

@@ -102,3 +102,33 @@ class EnvelopeCipher:
 def generate_kek_b64() -> str:
     """Helper for `make keygen`."""
     return base64.b64encode(os.urandom(32)).decode()
+
+
+def pack_blob(blob: EncryptedBlob) -> bytes:
+    """One self-describing byte string:
+    u16 len + key version | u16 len + wrapped key | ciphertext."""
+    version = blob.key_version.encode()
+    return b"".join(
+        [
+            len(version).to_bytes(2, "big"),
+            version,
+            len(blob.wrapped_key).to_bytes(2, "big"),
+            blob.wrapped_key,
+            blob.ciphertext,
+        ]
+    )
+
+
+def unpack_blob(raw: bytes) -> EncryptedBlob:
+    try:
+        vlen = int.from_bytes(raw[0:2], "big")
+        version = raw[2 : 2 + vlen].decode()
+        pos = 2 + vlen
+        wlen = int.from_bytes(raw[pos : pos + 2], "big")
+        wrapped = raw[pos + 2 : pos + 2 + wlen]
+        ciphertext = raw[pos + 2 + wlen :]
+    except (UnicodeDecodeError, IndexError) as exc:
+        raise DecryptionError("malformed encrypted value") from exc
+    if not wrapped or len(ciphertext) < _NONCE_LEN + 16:
+        raise DecryptionError("malformed encrypted value")
+    return EncryptedBlob(ciphertext=ciphertext, wrapped_key=wrapped, key_version=version)

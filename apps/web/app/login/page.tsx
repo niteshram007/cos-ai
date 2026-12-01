@@ -1,8 +1,9 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError, desktopAction, inDesktopApp, loginUrl } from "@cos/api-client";
+import { CodeField, codeComplete } from "@/components/mfa";
 import { Orb } from "@/components/Orb";
 
 const ERRORS: Record<string, string> = {
@@ -15,32 +16,157 @@ const ERRORS: Record<string, string> = {
   desktop_link_invalid: "The desktop app's sign-in link expired. Close this window and open the workspace again.",
 };
 
+/** Not failures: shown as a neutral note above the form. */
+const NOTICES: Record<string, string> = {
+  idle: "You were signed out after a period of inactivity.",
+  link_needs_mfa: "This account uses two-step verification; sign in with your password and code.",
+};
+
 const field =
   "mt-1 w-full rounded-xl border border-line-strong bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-brand-400 focus:outline-none focus:ring-3 focus:ring-brand-500/15";
 
+/** "too many failed attempts; try again in 15 minutes" -> "Too many failed attempts. Try again in 15 minutes." */
+function sentence(detail: unknown, fallback: string): string {
+  if (typeof detail !== "string" || !detail) return fallback;
+  const parts = detail.split(/;\s*/).map((p) => p.charAt(0).toUpperCase() + p.slice(1));
+  return `${parts.join(". ")}.`;
+}
+
+function ErrorNote({ children }: { children: React.ReactNode }) {
+  return (
+    <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+      {children}
+    </div>
+  );
+}
+
 function PasswordForm() {
   const router = useRouter();
+  const [step, setStep] = useState<"password" | "code">("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
+  const [recovery, setRecovery] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api.passwordLogin(email, password);
+      const r = await api.passwordLogin(email, password);
+      setPassword("");
+      if (r.status === "mfa_required") {
+        setChallenge(r.challenge);
+        setCode("");
+        setRecovery(false);
+        setStep("code");
+        setBusy(false);
+        return;
+      }
       router.replace("/app");
     } catch (err) {
       setPassword("");
-      if (err instanceof ApiError && err.status === 429) setError("Too many failed attempts. Try again in 15 minutes.");
+      if (err instanceof ApiError && err.status === 429) setError(sentence(err.detail, "Too many failed attempts. Try again in 15 minutes."));
       else if (err instanceof ApiError && err.status === 403) setError("This account is suspended. Contact your administrator.");
       else if (err instanceof ApiError && err.status === 401) setError("Wrong email or password.");
       else setError("Sign-in failed. Please try again.");
       setBusy(false);
     }
   };
+
+  const startOver = (message: string | null) => {
+    setStep("password");
+    setChallenge("");
+    setCode("");
+    setError(message);
+    requestAnimationFrame(() => passwordRef.current?.focus());
+  };
+
+  const verify = async (value: string) => {
+    if (busy || !codeComplete(value, recovery)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.passwordVerify(challenge, value);
+      router.replace("/app");
+    } catch (err) {
+      setCode("");
+      setBusy(false);
+      const detail = err instanceof ApiError ? err.detail : null;
+      if (err instanceof ApiError && err.status === 401 && typeof detail === "string" && detail.startsWith("sign-in expired")) {
+        startOver("That took too long. Enter your password again.");
+        return;
+      }
+      if (err instanceof ApiError && err.status === 401)
+        setError(
+          recovery
+            ? "That recovery code didn't work. Check it and try again. Each code works only once."
+            : "That code didn't work. Check your authenticator app and try again.",
+        );
+      else if (err instanceof ApiError && err.status === 429) setError(sentence(detail, "Too many failed attempts. Try again in 15 minutes."));
+      else if (err instanceof ApiError && err.status === 403) setError("This account is suspended. Contact your administrator.");
+      else setError("Sign-in failed. Please try again.");
+      requestAnimationFrame(() => codeRef.current?.focus());
+    }
+  };
+
+  if (step === "code")
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void verify(code);
+        }}
+        className="mt-6 space-y-4"
+        aria-labelledby="code-step-title"
+      >
+        <div>
+          <h2 id="code-step-title" className="text-[15px] font-semibold text-slate-900">
+            Two-step verification
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            {recovery ? "Enter one of your recovery codes." : "Enter the 6-digit code from the authenticator app on your phone."}
+          </p>
+        </div>
+        <CodeField
+          id="signin-code"
+          value={code}
+          onChange={(v) => {
+            setCode(v);
+            // A full 6-digit code signs in straight away.
+            if (!recovery && codeComplete(v, false)) void verify(v);
+          }}
+          recovery={recovery}
+          onRecoveryChange={(on) => {
+            setRecovery(on);
+            setError(null);
+          }}
+          inputRef={codeRef}
+          autoFocus
+          disabled={busy}
+          label="Code"
+          className={field}
+          labelClassName="block text-sm text-slate-700"
+          hint={false}
+        />
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <button
+          type="submit"
+          disabled={busy || !codeComplete(code, recovery)}
+          className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
+        >
+          {busy ? "Checking…" : "Verify"}
+        </button>
+        <button type="button" onClick={() => startOver(null)} className="text-[13px] text-slate-500 hover:text-slate-800">
+          Back to sign in
+        </button>
+      </form>
+    );
 
   return (
     <form onSubmit={submit} className="mt-6 space-y-4">
@@ -50,13 +176,9 @@ function PasswordForm() {
       </label>
       <label className="block text-sm">
         <span className="text-slate-700">Password</span>
-        <input type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className={field} />
+        <input ref={passwordRef} type="password" required autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className={field} />
       </label>
-      {error && (
-        <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
-          {error}
-        </div>
-      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
       <button
         type="submit"
         disabled={busy}
@@ -109,11 +231,15 @@ function LoginCard() {
       </div>
       <h1 className="text-center text-2xl font-semibold tracking-tight text-slate-900">COS AI</h1>
       <p className="mt-1 text-center text-sm text-slate-500">Your autonomous chief of staff. Sign in to continue.</p>
-      {error && (
+      {error && NOTICES[error] ? (
+        <div role="status" className="mt-4 rounded-lg border border-brand-200 bg-brand-50 p-3 text-sm text-brand-800">
+          {NOTICES[error]}
+        </div>
+      ) : error ? (
         <div role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
           {ERRORS[error] ?? "Sign-in failed."}
         </div>
-      )}
+      ) : null}
       {!methods && <p className="mt-6 text-sm text-slate-500">Loading…</p>}
       {methods?.password && <PasswordForm />}
       {methods?.microsoft && <MicrosoftButton secondary={methods.password} />}

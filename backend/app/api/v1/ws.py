@@ -24,14 +24,15 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 
-from app.api.deps import RedisDep, SettingsDep
+from app.api.deps import RedisDep, SettingsDep, session_store
 from app.auth.access import client_allowed
-from app.auth.sessions import SessionStore
+from app.auth.mfa import mfa_required
 from app.core.config import Settings
 from app.db.models import Device
 from app.db.session import get_sessionmaker
 from app.devices.service import verify_token
 from app.realtime.bus import (
+    claim_call,
     deliver_tool_result,
     device_channel,
     mark_offline,
@@ -46,6 +47,10 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["realtime"])
 
 MAX_MESSAGE_BYTES = 1_000_000
+# Device tool results: only for calls dispatched to that device, size-capped, rate-limited.
+# Images (screenshots) are bounded by MAX_MESSAGE_BYTES; everything else by this cap.
+MAX_RESULT_TEXT_BYTES = 256 * 1024
+MAX_RESULTS_PER_MINUTE = 600
 HEARTBEAT_SECONDS = 30
 RECHECK_SECONDS = 300
 
@@ -125,11 +130,17 @@ async def user_ws(websocket: WebSocket, redis: RedisDep, settings: SettingsDep) 
     if origin and not origin_allowed(origin, settings):
         await websocket.close(code=4403)
         return
-    store = SessionStore(redis, settings.session_ttl_hours * 3600)
+    store = session_store(redis, settings)
     session_id = websocket.cookies.get(settings.session_cookie_name)
     session = await store.get(session_id) if session_id else None
     if session is not None and not client_allowed(
         settings, session.device_id, session.admin, "/api/v1/ws"
+    ):
+        session = None
+    if (
+        session is not None
+        and not session.mfa
+        and mfa_required(settings, "admin" if session.admin else "member")
     ):
         session = None
     if session is None or session_id is None:
@@ -145,6 +156,38 @@ async def user_ws(websocket: WebSocket, redis: RedisDep, settings: SettingsDep) 
         return await store.get(session_id) is not None  # signed out elsewhere → close
 
     await _pump(websocket, redis, user_channel(session.principal_id), on_message, on_tick)
+
+
+def _text_size(value: Any) -> int:
+    """Serialized size, not counting base64 image data (bounded by MAX_MESSAGE_BYTES)."""
+
+    def strip(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: ("" if k == "data" else strip(x)) for k, x in v.items()}
+        if isinstance(v, list):
+            return [strip(x) for x in v]
+        return v
+
+    return len(json.dumps(strip(value), default=str))
+
+
+def _result_payload(message: dict[str, Any]) -> dict[str, Any]:
+    payload = {
+        "ok": bool(message.get("ok")),
+        "output": message.get("output"),
+        "error": str(message["error"])[:2_000] if message.get("error") is not None else None,
+    }
+    if _text_size(payload["output"]) > MAX_RESULT_TEXT_BYTES:
+        return {"ok": False, "output": None, "error": "the device result was too large"}
+    return payload
+
+
+async def _result_allowed(redis: Redis, device_id: uuid.UUID) -> bool:
+    key = f"devresrate:{device_id}"
+    count = await redis.incr(key)
+    if count == 1:
+        await redis.expire(key, 60)
+    return int(count) <= MAX_RESULTS_PER_MINUTE
 
 
 @router.websocket("/devices/ws")
@@ -177,15 +220,14 @@ async def device_ws(websocket: WebSocket, redis: RedisDep) -> None:
     async def on_message(message: dict[str, Any]) -> None:
         kind = message.get("type")
         if kind == "tool_result" and isinstance(message.get("call_id"), str):
-            await deliver_tool_result(
-                redis,
-                message["call_id"],
-                {
-                    "ok": bool(message.get("ok")),
-                    "output": message.get("output"),
-                    "error": message.get("error"),
-                },
-            )
+            call_id = message["call_id"][:64]
+            if not await _result_allowed(redis, device_id):
+                log.warning("device tool results rate-limited", extra={"device": str(device_id)})
+                return
+            if not await claim_call(redis, call_id, device_id):
+                log.warning("unexpected tool_result dropped", extra={"device": str(device_id)})
+                return
+            await deliver_tool_result(redis, call_id, _result_payload(message))
         elif kind == "ping":
             await mark_online(redis, device_id)
             await websocket.send_text(json.dumps({"type": "pong"}))

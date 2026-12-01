@@ -12,14 +12,15 @@ from typing import Any
 
 from platformdirs import user_data_dir
 
+from cos_runtime.securefs import private_dir, write_private
+
 APP_NAME = "ChiefOfStaff"
 AUTONOMY_LEVELS = ("off", "ask", "ask_once", "auto")
 
 
 def data_dir() -> Path:
     path = Path(os.environ.get("COS_DATA_DIR") or user_data_dir(APP_NAME, appauthor=False))
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+    return private_dir(path)
 
 
 def default_workspace() -> Path:
@@ -78,6 +79,4 @@ class SettingsStore:
 
     def save(self) -> None:
         with self._lock:
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.settings.to_dict(), indent=2))
-            os.replace(tmp, self._path)
+            write_private(self._path, json.dumps(self.settings.to_dict(), indent=2).encode())

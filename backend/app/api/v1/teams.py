@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import anyio
@@ -24,6 +25,29 @@ async def _send(name: str, kwargs: dict[str, Any]) -> None:
     from app.workers.celery_app import celery_app
 
     await anyio.to_thread.run_sync(lambda: celery_app.send_task(name, kwargs=kwargs))
+
+
+_ID = re.compile(r"[A-Za-z0-9:@._\-]{1,200}")
+
+
+async def _is_member(graph: Any, user_oid: str, team_id: str, channel_id: str) -> bool:
+    """The user is in the team, and for private/shared channels also in the channel."""
+    in_team = False
+    async for team in graph.iter_pages(f"/users/{user_oid}/joinedTeams", params={"$select": "id"}):
+        if team.get("id") == team_id:
+            in_team = True
+            break
+    if not in_team:
+        return False
+    channel = await graph.get_json(
+        f"/teams/{team_id}/channels/{channel_id}", params={"$select": "id,membershipType"}
+    )
+    if (channel or {}).get("membershipType", "standard") == "standard":
+        return True
+    async for member in graph.iter_pages(f"/teams/{team_id}/channels/{channel_id}/members"):
+        if member.get("userId") == user_oid:
+            return True
+    return False
 
 
 @router.get("/channels")
@@ -84,6 +108,25 @@ class OptIn(BaseModel):
 async def opt_in(
     team_id: str, channel_id: str, body: OptIn, session: CurrentSession, db: DbDep
 ) -> dict[str, str]:
+    principal = await db.get(Principal, session.principal_uuid)
+    if principal is None or not principal.aad_object_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "connect Microsoft 365 first")
+    if not (_ID.fullmatch(team_id) and _ID.fullmatch(channel_id)):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid team or channel id")
+    try:
+        async with sync_graph_client(db, principal.id) as graph:
+            member = await _is_member(graph, principal.aad_object_id, team_id, channel_id)
+        await db.commit()
+    except (GraphError, TokenAcquisitionError) as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "couldn't confirm you're a member of that channel"
+        ) from exc
+    except ReauthRequired as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "reauth_required") from exc
+    if not member:
+        # Background sync reads channels with the app's own permission, which reaches every
+        # channel in the tenant: only channels the person belongs to may be opted in.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "you're not a member of that channel")
     key = f"{team_id}/{channel_id}"
     existing = await db.scalar(
         select(SyncState).where(

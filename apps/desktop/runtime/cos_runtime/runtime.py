@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from cos_runtime import __version__
+from cos_runtime.approvals import ApprovalVerifier
 from cos_runtime.config import SettingsStore, platform_name
 from cos_runtime.credentials import CredentialStore
 from cos_runtime.permissions import PermissionEngine
 from cos_runtime.store import ActivityLog, summarize_input
 from cos_runtime.tools import browser, computer, documents, registry
-from cos_runtime.tools.base import ToolContext, ToolError
+from cos_runtime.tools.base import ToolContext, ToolError, url_origin
 from cos_runtime.tools.computer import ComputerExecutor
 
 log = logging.getLogger(__name__)
@@ -26,10 +27,11 @@ class Runtime:
     def __init__(self, data_dir: Path, *, executor: Any = _DEFAULT) -> None:
         self.data_dir = data_dir
         self.store = SettingsStore(data_dir)
-        self.activity = ActivityLog(data_dir)
+        self.credentials = CredentialStore(data_dir)
+        self.activity = ActivityLog(data_dir, key=self.credentials.data_key())
         self.tools = registry()
         self.permissions = PermissionEngine(self.store, self.tools)
-        self.credentials = CredentialStore(data_dir)
+        self.approvals = ApprovalVerifier(self.credentials)
         browser.configure(data_dir / "browser-profile")
         self.executor: ComputerExecutor | None = (
             computer.build_default_executor() if executor is _DEFAULT else executor
@@ -90,16 +92,32 @@ class Runtime:
     # --- execution ----------------------------------------------------------------------
     async def execute(self, name: str, raw: dict[str, Any], task_id: str | None) -> dict[str, Any]:
         data = dict(raw or {})
-        approval_id = data.pop("_approval_id", None)
-        approved = isinstance(approval_id, str) and bool(approval_id)
+        token = data.pop("_approval", None)
+        # Anything else starting with "_" is not tool input (and never an approval).
+        for key in [k for k in data if isinstance(k, str) and k.startswith("_")]:
+            data.pop(key)
         summary = summarize_input(name, data)
         tool = self.tools.get(name)
+        approved = False
+        scope: str | None = None
         try:
             if self.halted:
                 raise ToolError("the CEO pressed stop; the agent is halted")
             if tool is None:
                 raise ToolError(f"unknown tool '{name}'")
-            self.permissions.check(name, task_id, approved)
+            scope = tool.scope(data) if tool.scope is not None else None
+            if token is not None and self.permissions.needs_approval(name, task_id, scope):
+                self.approvals.verify(
+                    token,
+                    device_id=self.store.settings.device_id,
+                    tool=name,
+                    data=data,
+                    single_use=self.permissions.single_use(name),
+                )
+                approved = True
+            self.permissions.check(name, task_id, approved, scope)
+            if tool.navigates and (origin := url_origin(scope)):
+                self.permissions.allow_origin(task_id, origin)
         except ToolError as exc:
             self.activity.record(
                 tool=name, summary=summary, ok=False, task_id=task_id, error=str(exc)
@@ -175,6 +193,7 @@ class Runtime:
     def forget_pairing(self) -> None:
         self.client.forget_token()
         self.credentials.wipe()
+        self.approvals.forget()
         s = self.store.settings
         s.device_id = ""
         s.server_url = ""

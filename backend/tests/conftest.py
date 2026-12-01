@@ -30,6 +30,8 @@ os.environ.update(
         "REDIS_URL": "redis://fake:6379/0",
         "EMBEDDING_PROVIDER": "local_hash",
         "ANTHROPIC_API_KEY": "test-key",
+        # Two-step verification has its own tests (test_mfa.py); off for the rest.
+        "MFA_REQUIRED_FOR": "none",
     }
 )
 

@@ -6,16 +6,21 @@ the browser gets an opaque session cookie.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
+import secrets
+import time
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import anyio
 import msal
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.agent.capabilities import microsoft_connected
@@ -31,13 +36,31 @@ from app.audit.writer import write_audit
 from app.auth import msal_app
 from app.auth.access import check_sign_in, local_principal, normalise
 from app.auth.login_links import consume_login_link
+from app.auth.mfa import (
+    clear_setup,
+    create_challenge,
+    disable_mfa,
+    enable_mfa,
+    end_challenge,
+    fail_challenge,
+    load_challenge,
+    mfa_enabled,
+    mfa_required,
+    otpauth_uri,
+    pending_setup,
+    qr_svg,
+    recovery_left,
+    regenerate_recovery,
+    start_setup,
+    verify_mfa,
+)
 from app.auth.passwords import (
     WeakPassword,
+    check_password,
     clear_failures,
-    hash_password,
+    hash_password_async,
     locked_out,
     record_failure,
-    verify_password,
 )
 from app.auth.principals import adopt_local_principal, upsert_principal
 from app.auth.sessions import revoke_all_sessions
@@ -80,9 +103,29 @@ async def login(
             prompt="select_account",
         )
     )
-    record = {"flow": flow, "next": _safe_next(next)}
+    # Bind the flow to this browser, so a callback URL from someone else's sign-in can't log
+    # this browser into their account (login CSRF).
+    binder = secrets.token_urlsafe(24)
+    record = {"flow": flow, "next": _safe_next(next), "binder": _sha(binder)}
     await redis.set(f"oauth:flow:{flow['state']}", json.dumps(record), ex=_FLOW_TTL_SECONDS)
-    return RedirectResponse(flow["auth_uri"], status_code=status.HTTP_302_FOUND)
+    response = RedirectResponse(flow["auth_uri"], status_code=status.HTTP_302_FOUND)
+    response.set_cookie(
+        _BINDER_COOKIE,
+        binder,
+        max_age=_FLOW_TTL_SECONDS,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/api/v1/auth/callback",
+    )
+    return response
+
+
+_BINDER_COOKIE = "cos_oauth_binder"
+
+
+def _sha(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
 
 
 async def _link_flow(
@@ -178,6 +221,13 @@ async def callback(
     email = claims.get("preferred_username") or claims.get("email") or ""
     if not oid or tid != settings.entra_tenant_id:
         return fail("wrong_tenant")
+    if not record.get("link_principal"):
+        # Sign-in flows must finish in the browser that started them. (Link flows may finish in
+        # the system browser; they attach a mailbox to the user who started them and open no
+        # session, and the account must match.)
+        binder = request.cookies.get(_BINDER_COOKIE, "")
+        if not binder or not hmac.compare_digest(_sha(binder), record.get("binder", "")):
+            return fail("expired_or_invalid_state")
     if record.get("link_principal"):
         return await _finish_link(
             db, redis, tokens, settings, uuid.UUID(record["link_principal"]), cache, oid, tid, email
@@ -205,7 +255,8 @@ async def callback(
     )
     await db.commit()
 
-    session_id, _ = await sessions.create(principal.id, admin=principal.role == "admin")
+    # Microsoft sign-in: the second factor is Entra's (Conditional Access / security defaults).
+    session_id, _ = await sessions.create(principal.id, admin=principal.role == "admin", mfa=True)
     response = RedirectResponse(f"{base}{record['next']}", status_code=status.HTTP_302_FOUND)
     response.set_cookie(
         settings.session_cookie_name,
@@ -305,6 +356,10 @@ async def link_sign_in(
     if grant is None:
         await db.rollback()
         return RedirectResponse(f"{base}/login?error=not_allowed", status_code=302)
+    if mfa_enabled(grant):
+        # A link is a single factor; accounts with two-step verification use password + code.
+        await db.rollback()
+        return RedirectResponse(f"{base}/login?error=link_needs_mfa", status_code=302)
 
     principal = await local_principal(db, grant, email)
     principal.role = grant.role
@@ -324,6 +379,7 @@ async def link_sign_in(
 
 @router.get("/desktop")
 async def desktop_sign_in(
+    request: Request,
     settings: SettingsDep,
     redis: RedisDep,
     db: DbDep,
@@ -332,6 +388,10 @@ async def desktop_sign_in(
 ) -> RedirectResponse:
     """Redeem a one-time handoff from a paired desktop app: opens a device-bound session."""
     base = settings.public_base_url.rstrip("/")
+    if "ChiefOfStaffDesktop/" not in request.headers.get("user-agent", ""):
+        # Handoff links are opened only by the desktop app's own window; a link forwarded to
+        # someone's normal browser must not sign that browser into the sender's account.
+        return RedirectResponse(f"{base}/login?error=desktop_link_invalid", status_code=302)
     record = await redeem_handoff(redis, code)
     device = await db.get(Device, uuid.UUID(record["device_id"])) if record else None
     principal = await db.get(Principal, device.principal_id) if device else None
@@ -352,8 +412,13 @@ async def desktop_sign_in(
         details={"method": "desktop_handoff", "device_id": str(device.id), "device": device.name},
     )
     await db.commit()
+    # The device proved possession of its private key; it was paired with the account's
+    # password (and code, when two-step verification is on).
     session_id, _ = await sessions.create(
-        principal.id, device_id=device.id, admin=principal.role == "admin"
+        principal.id,
+        device_id=device.id,
+        admin=principal.role == "admin",
+        mfa=mfa_enabled(grant),
     )
     return _session_redirect(settings, session_id, "/app")
 
@@ -380,40 +445,64 @@ async def password_sign_in(
 ) -> Response:
     if not settings.password_login_enabled:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-    origin = request.headers.get("origin")
-    if origin and origin.rstrip("/") != settings.public_base_url.rstrip("/"):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-site sign-in refused")
+    _same_origin(request, settings)
+    await _ip_rate_limit(request, redis)
+    ip = client_ip(request)
     email = normalise(body.email)
-    if await locked_out(redis, email):
+    if await locked_out(redis, email, ip):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "too many failed attempts; try again in 15 minutes",
         )
     grant = await db.scalar(select(AccessGrant).where(AccessGrant.email == email))
-    ok = verify_password(body.password, grant.password_hash if grant else None)
+    ok = await check_password(body.password, grant.password_hash if grant else None)
     if not ok or grant is None:
-        await record_failure(redis, email)
+        await record_failure(redis, email, ip)
         log.info("password sign-in failed")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong email or password")
     allowed = await check_sign_in(db, settings, oid=None, email=email)
     if allowed is None:
         await db.rollback()
         raise HTTPException(status.HTTP_403_FORBIDDEN, "this account is suspended")
-    await clear_failures(redis, email)
-    principal = await local_principal(db, allowed, email)
-    principal.role = allowed.role
-    allowed.principal_id = principal.id
+    if mfa_enabled(allowed):
+        await db.rollback()
+        challenge = await create_challenge(redis, email)
+        return Response(
+            content=json.dumps({"status": "mfa_required", "challenge": challenge}),
+            media_type="application/json",
+        )
+    await clear_failures(redis, email, ip)
+    return await _password_session(db, sessions, settings, allowed, email, mfa=False)
+
+
+async def _password_session(
+    db: DbDep,
+    sessions: SessionStoreDep,
+    settings: SettingsDep,
+    grant: AccessGrant,
+    email: str,
+    *,
+    mfa: bool,
+) -> Response:
+    principal = await local_principal(db, grant, email)
+    principal.role = grant.role
+    grant.principal_id = principal.id
     await write_audit(
         db,
         action="auth.sign_in",
         actor_type="user",
         actor_id=f"password:{email}",
         principal_id=principal.id,
-        details={"method": "password"},
+        details={"method": "password+totp" if mfa else "password"},
     )
     await db.commit()
-    session_id, _ = await sessions.create(principal.id, admin=principal.role == "admin")
+    session_id, _ = await sessions.create(principal.id, admin=principal.role == "admin", mfa=mfa)
     response = Response(content=json.dumps({"status": "ok"}), media_type="application/json")
+    _set_session_cookie(response, settings, session_id)
+    return response
+
+
+def _set_session_cookie(response: Response, settings: SettingsDep, session_id: str) -> None:
     response.set_cookie(
         settings.session_cookie_name,
         session_id,
@@ -423,7 +512,82 @@ async def password_sign_in(
         samesite="lax",
         path="/",
     )
-    return response
+
+
+def client_ip(request: Request) -> str:
+    """The caller's address. Behind nginx, uvicorn takes it from X-Forwarded-For, which nginx
+    overwrites with the real peer and uvicorn trusts only from the proxy network."""
+    return request.client.host if request.client else "unknown"
+
+
+def _same_origin(request: Request, settings: SettingsDep) -> None:
+    origin = request.headers.get("origin")
+    if origin and origin.rstrip("/") != settings.public_base_url.rstrip("/"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-site sign-in refused")
+
+
+_IP_ATTEMPTS_PER_MINUTE = 20
+
+
+async def _ip_rate_limit(request: Request, redis: RedisDep) -> None:
+    """Per-address limit on sign-in attempts (on top of the per-account lockout), so one
+    address cannot spray passwords across many accounts."""
+    key = f"signinrate:{client_ip(request)}"
+    count = await redis.incr(key)
+    if count == 1:
+        await redis.expire(key, 60)
+    if count > _IP_ATTEMPTS_PER_MINUTE:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many attempts; wait a minute")
+
+
+class SecondStep(BaseModel):
+    challenge: str = Field(min_length=10, max_length=100)
+    code: str = Field(min_length=6, max_length=32)
+
+
+@router.post("/password/verify")
+async def password_second_step(
+    body: SecondStep,
+    request: Request,
+    settings: SettingsDep,
+    redis: RedisDep,
+    db: DbDep,
+    sessions: SessionStoreDep,
+) -> Response:
+    """Second sign-in step: the code from the authenticator app (or a recovery code)."""
+    _same_origin(request, settings)
+    await _ip_rate_limit(request, redis)
+    ip = client_ip(request)
+    record = await load_challenge(redis, body.challenge)
+    if record is None or record.get("purpose") != "web":
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "sign-in expired; start again")
+    email = record["email"]
+    if await locked_out(redis, email, ip):
+        await end_challenge(redis, body.challenge)
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "too many failed attempts; try again in 15 minutes"
+        )
+    grant = await check_sign_in(db, settings, oid=None, email=email)
+    if grant is None:
+        await db.rollback()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "this account is suspended")
+    used = verify_mfa(grant, body.code)
+    if used is None:
+        await db.rollback()
+        await record_failure(redis, email, ip)
+        await fail_challenge(redis, body.challenge, record)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong code")
+    await end_challenge(redis, body.challenge)
+    await clear_failures(redis, email, ip)
+    if used == "recovery":
+        await write_audit(
+            db,
+            action="auth.recovery_code_used",
+            actor_type="user",
+            actor_id=f"password:{email}",
+            details={"left": recovery_left(grant)},
+        )
+    return await _password_session(db, sessions, settings, grant, email, mfa=True)
 
 
 class PasswordChange(BaseModel):
@@ -450,11 +614,11 @@ async def change_password(
         raise HTTPException(status.HTTP_409_CONFLICT, "this account has no password")
     if await locked_out(redis, email):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many failed attempts")
-    if not verify_password(body.current_password, grant.password_hash):
+    if not await check_password(body.current_password, grant.password_hash):
         await record_failure(redis, email)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "current password is wrong")
     try:
-        grant.password_hash = hash_password(body.new_password)
+        grant.password_hash = await hash_password_async(body.new_password, email=email)
     except WeakPassword as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"password: {exc}") from exc
     grant.password_changed_at = func.now()
@@ -487,6 +651,194 @@ async def logout(
     return response
 
 
+# --- two-step verification and re-checks ------------------------------------------------------
+async def _grant_for(db: DbDep, session: CurrentSession) -> tuple[Principal, AccessGrant]:
+    principal = await db.get(Principal, session.principal_uuid)
+    if principal is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not_authenticated")
+    grant = await db.scalar(
+        select(AccessGrant).where(AccessGrant.email == normalise(principal.email))
+    )
+    if grant is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "no access")
+    return principal, grant
+
+
+def _session_id(request: Request, settings: SettingsDep) -> str:
+    return request.cookies.get(settings.session_cookie_name, "")
+
+
+@router.get("/mfa")
+async def mfa_status(session: CurrentSession, db: DbDep, settings: SettingsDep) -> dict[str, Any]:
+    principal, grant = await _grant_for(db, session)
+    return {
+        "enabled": mfa_enabled(grant),
+        "required": mfa_required(settings, principal.role),
+        "recovery_codes_left": recovery_left(grant) if mfa_enabled(grant) else 0,
+        "enabled_at": grant.mfa_enabled_at.isoformat() if grant.mfa_enabled_at else None,
+    }
+
+
+@router.post("/mfa/setup")
+async def mfa_setup(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str, str]:
+    """Start (or restart) setting up an authenticator app: a new secret, as a QR code."""
+    principal, grant = await _grant_for(db, session)
+    if mfa_enabled(grant):
+        raise HTTPException(status.HTTP_409_CONFLICT, "two-step verification is already on")
+    secret = await start_setup(redis, session.principal_id)
+    uri = otpauth_uri(secret, principal.email)
+    return {"secret": secret, "otpauth_uri": uri, "qr_svg": qr_svg(uri)}
+
+
+class CodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=32)
+
+
+@router.post("/mfa/enable")
+async def mfa_enable(
+    body: CodeIn,
+    request: Request,
+    session: CurrentSession,
+    db: DbDep,
+    redis: RedisDep,
+    settings: SettingsDep,
+    sessions: SessionStoreDep,
+) -> dict[str, Any]:
+    principal, grant = await _grant_for(db, session)
+    if mfa_enabled(grant):
+        raise HTTPException(status.HTTP_409_CONFLICT, "two-step verification is already on")
+    secret = await pending_setup(redis, session.principal_id)
+    if secret is None:
+        raise HTTPException(status.HTTP_410_GONE, "set-up expired; start again")
+    codes = enable_mfa(grant, secret, body.code)
+    if codes is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong code; check the app and try again")
+    await write_audit(
+        db,
+        action="auth.mfa_enabled",
+        actor_type="user",
+        actor_id=str(principal.id),
+        principal_id=principal.id,
+    )
+    await db.commit()
+    await clear_setup(redis, session.principal_id)
+    # Sign out every other browser session (they were opened with one factor); keep this one
+    # and the paired desktop apps' sessions are re-opened by the apps with their device keys.
+    current = _session_id(request, settings)
+    await revoke_all_sessions(redis, principal.id)
+    if current:
+        await sessions.restore(current, replace(session, mfa=True, auth_at=time.time()))
+    return {"status": "enabled", "recovery_codes": codes}
+
+
+@router.post("/mfa/disable")
+async def mfa_disable(
+    body: CodeIn,
+    request: Request,
+    session: CurrentSession,
+    db: DbDep,
+    redis: RedisDep,
+    settings: SettingsDep,
+) -> dict[str, str]:
+    principal, grant = await _grant_for(db, session)
+    if not mfa_enabled(grant):
+        return {"status": "off"}
+    if mfa_required(settings, principal.role):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "two-step verification is required for this account"
+        )
+    await _check_code(redis, grant, principal.email, body.code)
+    disable_mfa(grant)
+    await write_audit(
+        db,
+        action="auth.mfa_disabled",
+        actor_type="user",
+        actor_id=str(principal.id),
+        principal_id=principal.id,
+    )
+    await db.commit()
+    return {"status": "off"}
+
+
+@router.post("/mfa/recovery-codes")
+async def mfa_new_recovery_codes(
+    body: CodeIn, session: CurrentSession, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    principal, grant = await _grant_for(db, session)
+    if not mfa_enabled(grant):
+        raise HTTPException(status.HTTP_409_CONFLICT, "two-step verification is off")
+    await _check_code(redis, grant, principal.email, body.code)
+    codes = regenerate_recovery(grant)
+    await write_audit(
+        db,
+        action="auth.mfa_recovery_regenerated",
+        actor_type="user",
+        actor_id=str(principal.id),
+        principal_id=principal.id,
+    )
+    await db.commit()
+    return {"recovery_codes": codes}
+
+
+async def _check_code(redis: RedisDep, grant: AccessGrant, email: str, code: str) -> None:
+    email = normalise(email)
+    if await locked_out(redis, email):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many failed attempts")
+    if verify_mfa(grant, code) is None:
+        await record_failure(redis, email)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong code")
+    await clear_failures(redis, email)
+
+
+class ReauthIn(BaseModel):
+    password: str | None = Field(default=None, max_length=128)
+    code: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/reauth")
+async def reauth(
+    body: ReauthIn,
+    request: Request,
+    session: CurrentSession,
+    db: DbDep,
+    redis: RedisDep,
+    settings: SettingsDep,
+    sessions: SessionStoreDep,
+) -> dict[str, Any]:
+    """Confirm it's still you before a sensitive action: the password and, when on, a code."""
+    principal, grant = await _grant_for(db, session)
+    email = normalise(principal.email)
+    if grant.password_hash is None and not mfa_enabled(grant):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "sign out and sign in again to confirm it's you"
+        )
+    if await locked_out(redis, email):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "too many failed attempts")
+    if grant.password_hash is not None and not await check_password(
+        body.password or "", grant.password_hash
+    ):
+        await record_failure(redis, email)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong password")
+    if mfa_enabled(grant):
+        if verify_mfa(grant, body.code or "") is None:
+            await db.rollback()
+            await record_failure(redis, email)
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong code")
+        await db.commit()
+    await clear_failures(redis, email)
+    sid = _session_id(request, settings)
+    if sid:
+        await sessions.update(sid, replace(session, auth_at=time.time()))
+    return {"status": "ok", "valid_for_seconds": settings.step_up_minutes * 60}
+
+
+@router.get("/reauth")
+async def reauth_needs(session: CurrentSession, db: DbDep) -> dict[str, bool]:
+    """What the confirm-it's-you dialog should ask for."""
+    _, grant = await _grant_for(db, session)
+    return {"password": grant.password_hash is not None, "code": mfa_enabled(grant)}
+
+
 class MeResponse(BaseModel):
     id: str
     email: str
@@ -498,6 +850,10 @@ class MeResponse(BaseModel):
     # "desktop" for device-bound sessions; members on "web" may only see the download screen.
     client: str = "web"
     desktop_only: bool = False
+    mfa_enabled: bool = False
+    # Two-step verification is mandatory for this account but not set up: show set-up first.
+    mfa_setup_required: bool = False
+    idle_minutes: int = 30
 
 
 @router.get("/me", response_model=MeResponse)
@@ -505,11 +861,10 @@ async def me(session: CurrentSession, db: DbDep, settings: SettingsDep) -> MeRes
     principal = await db.get(Principal, session.principal_uuid)
     if principal is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not_authenticated")
-    has_password = await db.scalar(
-        select(AccessGrant.password_hash.is_not(None)).where(
-            AccessGrant.email == normalise(principal.email)
-        )
+    grant = await db.scalar(
+        select(AccessGrant).where(AccessGrant.email == normalise(principal.email))
     )
+    has_password = grant is not None and grant.password_hash is not None
     return MeResponse(
         id=str(principal.id),
         email=principal.email,
@@ -522,4 +877,7 @@ async def me(session: CurrentSession, db: DbDep, settings: SettingsDep) -> MeRes
         desktop_only=bool(
             settings.desktop_only_members and not session.device_id and not session.admin
         ),
+        mfa_enabled=mfa_enabled(grant),
+        mfa_setup_required=not session.mfa and mfa_required(settings, principal.role),
+        idle_minutes=settings.session_idle_minutes,
     )

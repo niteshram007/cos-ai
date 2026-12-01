@@ -7,7 +7,15 @@ import { defaultDeviceName, type Ctx, type View } from "../shared";
 const CODE = /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 
-type Mode = "password" | "code";
+/** "mfa": the password was right and two-step verification is on, so ask for a code. */
+type Mode = "password" | "code" | "mfa";
+
+/** 6 digits, or a recovery code grouped as XXXX-XXXX-XXXX-XXXX. */
+function normaliseCode(raw: string, recovery: boolean): string {
+  if (!recovery) return raw.replace(/\D/g, "").slice(0, 6);
+  const chars = raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
+  return (chars.match(/.{1,4}/g) ?? []).join("-");
+}
 
 /** Messages for the runtime's /pair-password error reasons. */
 const SIGNIN_ERRORS: Record<string, string> = {
@@ -68,6 +76,51 @@ export function pairView(ctx: Ctx): View {
     class: "code-input",
   });
 
+  // Two-step verification code (after a correct password).
+  const mfaLabel = h("label", { for: "mfa-code" });
+  const mfaCode = h("input", {
+    id: "mfa-code",
+    required: true,
+    spellcheck: false,
+    autocorrect: "off",
+    class: "code-input",
+    "aria-describedby": "mfa-hint",
+  });
+  const mfaHint = h("p", { class: "hint", id: "mfa-hint" });
+  let recovery = false;
+  const recoveryToggle = h("button", { class: "btn-link form-switch", type: "button", onclick: () => setRecovery(!recovery) });
+  // While the code step is showing, the email and password are kept here to send again with the
+  // code; dropped as soon as the step ends (success, "Back", or leaving the screen).
+  let pending: { serverUrl: string; email: string; password: string; deviceName: string } | null = null;
+
+  function setRecovery(on: boolean) {
+    recovery = on;
+    mfaCode.value = "";
+    mfaCode.setAttribute("inputmode", on ? "text" : "numeric");
+    mfaCode.setAttribute("autocomplete", on ? "off" : "one-time-code");
+    mfaCode.setAttribute("autocapitalize", on ? "characters" : "off");
+    mfaCode.setAttribute("maxlength", on ? "19" : "6");
+    mfaCode.setAttribute("placeholder", on ? "XXXX-XXXX-XXXX-XXXX" : "123456");
+    mfaCode.classList.toggle("is-recovery", on);
+    mfaLabel.textContent = on ? "Recovery code" : "6-digit code";
+    mfaHint.textContent = on
+      ? "One of the codes you saved when you turned on two-step verification. Each works once."
+      : "Open your authenticator app and enter the code it shows for COS AI.";
+    recoveryToggle.textContent = on ? "Use a code from the app instead" : "Use a recovery code";
+    lead.textContent = on
+      ? "Enter one of your recovery codes."
+      : "Enter the 6-digit code from the authenticator app on your phone.";
+    error.hidden = true;
+    mfaCode.focus();
+  }
+
+  mfaCode.addEventListener("input", () => {
+    const value = normaliseCode(mfaCode.value, recovery);
+    if (value !== mfaCode.value) mfaCode.value = value;
+    // A full 6-digit code signs in straight away.
+    if (!recovery && /^\d{6}$/.test(value) && !submit.disabled) form.requestSubmit();
+  });
+
   const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Sign in");
   const switcher = h("button", { class: "btn-link form-switch", type: "button", onclick: () => setMode(mode === "password" ? "code" : "password") });
   const title = h("h1", { id: "pair-title" });
@@ -86,11 +139,19 @@ export function pairView(ctx: Ctx): View {
     error.hidden = false;
   };
 
+  const submitLabel = () => (mode === "password" ? "Sign in" : mode === "code" ? "Pair this computer" : "Verify");
+
   function setMode(next: Mode) {
     mode = next;
     error.hidden = true;
     clear(fields);
-    if (mode === "password") {
+    if (mode !== "mfa") pending = null;
+    if (mode === "mfa") {
+      title.textContent = "Two-step verification";
+      fields.append(mfaLabel, mfaCode, mfaHint, recoveryToggle);
+      setRecovery(false);
+      switcher.textContent = "Back to sign in";
+    } else if (mode === "password") {
       title.textContent = "Sign in to COS AI";
       lead.textContent = "Sign in with your work account. This also connects this computer, so COS AI can run tasks here within the permissions you set.";
       fields.append(
@@ -103,7 +164,6 @@ export function pairView(ctx: Ctx): View {
         h("label", { for: "name" }, "Name for this computer"),
         name,
       );
-      submit.textContent = "Sign in";
       switcher.textContent = "Use a pairing code instead";
     } else {
       title.textContent = "Pair with a code";
@@ -117,9 +177,9 @@ export function pairView(ctx: Ctx): View {
         h("label", { for: "name" }, "Name for this computer"),
         name,
       );
-      submit.textContent = "Pair this computer";
       switcher.textContent = "Sign in with email and password instead";
     }
+    submit.textContent = submitLabel();
   }
 
   const prefill = (link: PairLink | null) => {
@@ -136,17 +196,31 @@ export function pairView(ctx: Ctx): View {
   const onSubmit = async (e: Event) => {
     e.preventDefault();
     error.hidden = true;
+    if (submit.disabled) return;
     const serverUrl = server.value.trim().replace(/\/+$/, "");
     const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(serverUrl);
     const deviceName = name.value.trim() || defaultDeviceName(ctx.platform);
-    if (!serverUrl.startsWith("https://") && !local) {
+    if (mode !== "mfa" && !serverUrl.startsWith("https://") && !local) {
       showError("The server address must start with https://");
       return;
     }
-    const busyLabel = mode === "password" ? "Signing in…" : "Pairing…";
-    const idleLabel = submit.textContent ?? "";
+    const busyLabel = mode === "code" ? "Pairing…" : mode === "mfa" ? "Checking…" : "Signing in…";
+    const tried = mode;
     let attempt: () => Promise<unknown>;
-    if (mode === "password") {
+    if (mode === "mfa") {
+      const sent = pending;
+      if (!sent) {
+        setMode("password");
+        return;
+      }
+      const value = mfaCode.value.trim();
+      if (recovery ? value.replace(/-/g, "").length !== 16 : !/^\d{6}$/.test(value)) {
+        showError(recovery ? "Enter your 16-character recovery code." : "Enter the 6-digit code from your authenticator app.");
+        mfaCode.focus();
+        return;
+      }
+      attempt = () => runtime.pairPassword(sent.serverUrl, sent.email, sent.password, sent.deviceName, value);
+    } else if (mode === "password") {
       const address = email.value.trim();
       const secret = password.value;
       if (!EMAIL.test(address)) {
@@ -158,6 +232,7 @@ export function pairView(ctx: Ctx): View {
         return;
       }
       attempt = () => runtime.pairPassword(serverUrl, address, secret, deviceName);
+      pending = { serverUrl, email: address, password: secret, deviceName };
     } else {
       const pairCode = code.value.trim().toUpperCase();
       if (!CODE.test(pairCode)) {
@@ -170,6 +245,7 @@ export function pairView(ctx: Ctx): View {
     submit.textContent = busyLabel;
     try {
       await attempt();
+      pending = null;
       await ctx.refresh();
       ctx.navigate("home");
       // Signed in: show the workspace (Home has "Open workspace" if this fails).
@@ -177,14 +253,30 @@ export function pairView(ctx: Ctx): View {
     } catch (err) {
       const reason = err instanceof RuntimeError ? err.reason : null;
       const message = err instanceof Error ? err.message : String(err);
-      if (reason && SIGNIN_ERRORS[reason]) showError(SIGNIN_ERRORS[reason], reason === "password_disabled");
+      if (reason === "mfa_required" && tried === "password" && pending) {
+        // Password accepted; two-step verification is on for this account.
+        setMode("mfa");
+      } else if (reason === "wrong_code" || (tried === "mfa" && reason === "mfa_required")) {
+        showError(
+          recovery
+            ? "That recovery code didn't work. Check it and try again."
+            : "That code didn't work. Check the time on this computer and try again.",
+        );
+        mfaCode.value = "";
+        mfaCode.focus();
+      } else if (tried === "mfa" && reason === "wrong_password") {
+        // The password stopped working meanwhile (changed or reset): start again.
+        setMode("password");
+        showError(SIGNIN_ERRORS.wrong_password);
+      } else if (reason && SIGNIN_ERRORS[reason]) showError(SIGNIN_ERRORS[reason], reason === "password_disabled");
       else if (reason === "unreachable") showError(`Couldn't reach the server. Check the address and your connection. (${message})`);
       else showError(message);
     } finally {
-      // Never keep the password around after an attempt.
+      // Never keep the password around after an attempt (only `pending`, during the code step).
       password.value = "";
+      if (mode !== "mfa") pending = null;
       submit.disabled = false;
-      submit.textContent = idleLabel;
+      submit.textContent = submitLabel();
     }
   };
 
@@ -200,6 +292,7 @@ export function pairView(ctx: Ctx): View {
     ),
     dispose: () => {
       password.value = "";
+      pending = null;
       unlisten?.();
     },
   };

@@ -279,13 +279,17 @@ async def test_document_fetch(api, rt, server, env, tmp_path):
         b"x",
         {"content-disposition": 'attachment; filename="../../etc/passwd"'},
     )
-    r5 = await rt.execute("document_fetch", {"document_id": "00000000-0000-4000-8000-00000000e011"}, "t1")
+    r5 = await rt.execute(
+        "document_fetch", {"document_id": "00000000-0000-4000-8000-00000000e011"}, "t1"
+    )
     assert r5["path"] == str(workspace / "passwd")
     server.documents["00000000-0000-4000-8000-0000000000f8"] = (
         b"y",
         {"content-disposition": "attachment; filename*=UTF-8''Re%CC%81sume%CC%81.docx"},
     )
-    r6 = await rt.execute("document_fetch", {"document_id": "00000000-0000-4000-8000-0000000000f8"}, "t1")
+    r6 = await rt.execute(
+        "document_fetch", {"document_id": "00000000-0000-4000-8000-0000000000f8"}, "t1"
+    )
     assert r6["path"].startswith(str(workspace)) and r6["path"].endswith(".docx")
     server.documents["00000000-0000-4000-8000-0000000000f9"] = (
         b"q",
@@ -305,12 +309,19 @@ async def test_document_fetch(api, rt, server, env, tmp_path):
     assert r6c["path"] == str(workspace / "evil.txt")
     with pytest.raises(ToolError, match="UUID"):
         await rt.execute("document_fetch", {"document_id": "not-a-uuid"}, "t1")
-    server.documents["abcdef12-0000-4000-8000-000000000000"] = (b"z", {"content-type": "application/pdf"})
-    r7 = await rt.execute("document_fetch", {"document_id": "abcdef12-0000-4000-8000-000000000000"}, "t1")
+    server.documents["abcdef12-0000-4000-8000-000000000000"] = (
+        b"z",
+        {"content-type": "application/pdf"},
+    )
+    r7 = await rt.execute(
+        "document_fetch", {"document_id": "abcdef12-0000-4000-8000-000000000000"}, "t1"
+    )
     assert r7["path"] == str(workspace / "document-abcdef12.pdf")
 
     with pytest.raises(ToolError, match="not found"):
-        await rt.execute("document_fetch", {"document_id": "00000000-0000-4000-8000-00000000dead"}, "t1")
+        await rt.execute(
+            "document_fetch", {"document_id": "00000000-0000-4000-8000-00000000dead"}, "t1"
+        )
     with pytest.raises(ToolError, match="UUID"):
         await rt.execute("document_fetch", {"document_id": "../admin"}, "t1")
 
@@ -327,11 +338,20 @@ async def test_document_fetch(api, rt, server, env, tmp_path):
 def test_notify_messages_become_one_stdout_line(capsys):
     from cos_runtime.client import NOTIFY_PREFIX, announce
 
-    announce({"type": "notify", "title": "Task done: Launch plan", "body": "24 items", "link": "/app", "id": "x", "evil": "<script>"})
+    announce(
+        {
+            "type": "notify",
+            "title": "Task done: Launch plan",
+            "body": "24 items",
+            "link": "/app",
+            "id": "x",
+            "evil": "<script>",
+        }
+    )
     announce({"type": "notify", "title": ""})  # nothing to show
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and out[0].startswith(NOTIFY_PREFIX)
     import json
 
-    data = json.loads(out[0][len(NOTIFY_PREFIX):])
+    data = json.loads(out[0][len(NOTIFY_PREFIX) :])
     assert data == {"title": "Task done: Launch plan", "body": "24 items", "link": "/app"}

@@ -12,8 +12,30 @@ export type Me = {
   client?: "desktop" | "web";
   /** Members on the website when the server is desktop-only: show the download screen. */
   desktop_only?: boolean;
+  /** Two-step verification (authenticator app) is on for this account. */
+  mfa_enabled?: boolean;
+  /** Two-step verification is mandatory for this account and not set up yet: show set-up first. */
+  mfa_setup_required?: boolean;
+  /** Web sessions are signed out after this many minutes without user input. */
+  idle_minutes?: number;
   csrf_token: string;
 };
+
+/** Result of the first sign-in step (email + password). */
+export type PasswordLoginResult = { status: "ok" } | { status: "mfa_required"; challenge: string };
+
+export type MfaStatus = {
+  enabled: boolean;
+  /** Mandatory for this account: it can't be turned off. */
+  required: boolean;
+  recovery_codes_left: number;
+  enabled_at: string | null;
+};
+
+export type MfaSetup = { secret: string; otpauth_uri: string; qr_svg: string };
+
+/** Which fields the "Confirm it's you" dialog should ask for. */
+export type ReauthNeeds = { password: boolean; code: boolean };
 
 export type LibraryDocument = {
   id: string;
@@ -46,6 +68,7 @@ export type AccessUser = {
   principal_id: string | null;
   active_devices: number;
   has_password: boolean;
+  mfa_enabled?: boolean;
 };
 
 export type AuditEvent = {
@@ -475,6 +498,47 @@ export class ApiError extends Error {
 
 let csrfToken: string | null = null;
 
+/** `detail` of the error thrown when the user cancels the "Confirm it's you" dialog. */
+export const REAUTH_CANCELLED = "reauth_cancelled";
+
+type ReauthHandler = () => Promise<boolean>;
+let reauthHandler: ReauthHandler | null = null;
+let reauthPending: Promise<boolean> | null = null;
+const mfaSetupListeners = new Set<() => void>();
+
+/**
+ * Register the UI that confirms it's you when the server answers 401 "reauth_required" (a
+ * sensitive action needs a fresh password/code check). It resolves true once confirmed; the
+ * original request is then retried once. Returns an unregister function.
+ */
+export function onReauthRequired(handler: ReauthHandler): () => void {
+  reauthHandler = handler;
+  return () => {
+    if (reauthHandler === handler) reauthHandler = null;
+  };
+}
+
+/** Called whenever any call is refused with 403 "mfa_setup_required". Returns an unsubscribe. */
+export function onMfaSetupRequired(listener: () => void): () => void {
+  mfaSetupListeners.add(listener);
+  return () => {
+    mfaSetupListeners.delete(listener);
+  };
+}
+
+/** Several requests may need the check at once: ask only once and share the answer. */
+function confirmItsYou(): Promise<boolean> {
+  if (!reauthHandler) return Promise.resolve(false);
+  if (!reauthPending) {
+    reauthPending = reauthHandler()
+      .catch(() => false)
+      .finally(() => {
+        reauthPending = null;
+      });
+  }
+  return reauthPending;
+}
+
 function headersFor(method: string, init: RequestInit): Headers {
   const headers = new Headers(init.headers);
   if (method !== "GET" && csrfToken) headers.set("X-CSRF-Token", csrfToken);
@@ -484,7 +548,18 @@ function headersFor(method: string, init: RequestInit): Headers {
   return headers;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function failure(res: Response): Promise<ApiError> {
+  let detail: unknown = null;
+  try {
+    detail = (await res.json()).detail;
+  } catch {
+    /* non-JSON error body */
+  }
+  if (res.status === 403 && detail === "mfa_setup_required") mfaSetupListeners.forEach((l) => l());
+  return new ApiError(res.status, detail);
+}
+
+async function request<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const res = await fetch(path, {
     ...init,
@@ -493,13 +568,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     credentials: "same-origin",
   });
   if (!res.ok) {
-    let detail: unknown = null;
-    try {
-      detail = (await res.json()).detail;
-    } catch {
-      /* non-JSON error body */
+    const err = await failure(res);
+    if (err.status === 401 && err.detail === "reauth_required") {
+      // Not a signed-out session: the action needs a fresh check. Ask, then retry once.
+      if (!retried && (await confirmItsYou())) return request<T>(path, init, true);
+      if (!retried) throw new ApiError(401, REAUTH_CANCELLED);
     }
-    throw new ApiError(res.status, detail);
+    throw err;
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -513,15 +588,7 @@ async function streamEvents(path: string, body: unknown, onEvent: (e: ChatEvent)
     headers: headersFor("POST", init),
     credentials: "same-origin",
   });
-  if (!res.ok || !res.body) {
-    let detail: unknown = null;
-    try {
-      detail = (await res.json()).detail;
-    } catch {
-      /* non-JSON error body */
-    }
-    throw new ApiError(res.status, detail);
-  }
+  if (!res.ok || !res.body) throw await failure(res);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -554,11 +621,42 @@ export const api = {
   },
   logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
   signInMethods: () => request<{ microsoft: boolean; password: boolean }>("/api/v1/auth/methods"),
+  /** First sign-in step; `mfa_required` means a second step with `passwordVerify` follows. */
   passwordLogin: (email: string, password: string) =>
-    request<{ status: string }>("/api/v1/auth/password", {
+    request<PasswordLoginResult>("/api/v1/auth/password", {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
+  /** Second sign-in step: a 6-digit code from the authenticator app, or a recovery code. */
+  passwordVerify: (challenge: string, code: string) =>
+    request<{ status: "ok" }>("/api/v1/auth/password/verify", {
+      method: "POST",
+      body: JSON.stringify({ challenge, code }),
+    }),
+
+  // Two-step verification
+  mfaStatus: () => request<MfaStatus>("/api/v1/auth/mfa"),
+  mfaSetup: () => request<MfaSetup>("/api/v1/auth/mfa/setup", { method: "POST" }),
+  mfaEnable: (code: string) =>
+    request<{ status: "enabled"; recovery_codes: string[] }>("/api/v1/auth/mfa/enable", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  mfaDisable: (code: string) =>
+    request<{ status: string }>("/api/v1/auth/mfa/disable", { method: "POST", body: JSON.stringify({ code }) }),
+  mfaRecoveryCodes: (code: string) =>
+    request<{ recovery_codes: string[] }>("/api/v1/auth/mfa/recovery-codes", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  /** What "Confirm it's you" asks for, and the check itself (never itself triggers a re-check). */
+  reauthNeeds: () => request<ReauthNeeds>("/api/v1/auth/reauth", {}, true),
+  reauth: (body: { password?: string; code?: string }) =>
+    request<{ status: "ok"; valid_for_seconds?: number }>(
+      "/api/v1/auth/reauth",
+      { method: "POST", body: JSON.stringify(body) },
+      true,
+    ),
   changePassword: (current_password: string, new_password: string) =>
     request<{ status: string }>("/api/v1/auth/password/change", {
       method: "POST",
@@ -694,7 +792,7 @@ export const api = {
     request<AccessUser>("/api/v1/admin/users", { method: "POST", body: JSON.stringify(body) }),
   updateUser: (
     id: string,
-    patch: { role?: AccessRole; status?: "active" | "suspended"; note?: string; password?: string },
+    patch: { role?: AccessRole; status?: "active" | "suspended"; note?: string; password?: string; reset_mfa?: boolean },
   ) =>
     request<AccessUser & { effects: Record<string, number> }>(`/api/v1/admin/users/${id}`, {
       method: "PATCH",
@@ -713,6 +811,9 @@ export const loginUrl = (next = "/") => `/api/v1/auth/login?next=${encodeURIComp
 export function errorText(err: unknown, fallback = "Something went wrong."): string {
   if (!(err instanceof ApiError)) return fallback;
   const d = err.detail;
+  if (d === REAUTH_CANCELLED) return "Nothing was changed: you need to confirm it's you to do that.";
+  if (d === "reauth_required") return "Confirm it's you, then try again.";
+  if (d === "mfa_setup_required") return "Set up two-step verification to continue.";
   if (typeof d === "string") return `${d} (${err.status})`;
   if (Array.isArray(d)) {
     const msgs = d.map((x) => (x && typeof x === "object" && "msg" in x ? String((x as { msg: unknown }).msg) : String(x)));

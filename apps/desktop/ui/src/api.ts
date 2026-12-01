@@ -49,7 +49,7 @@ export class RuntimeError extends Error {
   constructor(
     message: string,
     public status: number | null = null,
-    /** Stable error code from the runtime, e.g. "wrong_password", "password_disabled". */
+    /** Stable error code from the runtime, e.g. "wrong_password", "password_disabled", "mfa_required", "wrong_code". */
     public reason: string | null = null,
   ) {
     super(message);
@@ -89,9 +89,12 @@ export const runtime = {
   status: () => call<Status>("GET", "/status"),
   pair: (server_url: string, code: string, device_name: string) =>
     call<unknown>("POST", "/pair", { server_url, code, device_name }),
-  /** Email + password sign-in; also pairs this computer. */
-  pairPassword: (server_url: string, email: string, password: string, device_name: string) =>
-    call<unknown>("POST", "/pair-password", { server_url, email, password, device_name }),
+  /**
+   * Email + password sign-in; also pairs this computer. With two-step verification on, the first
+   * try fails with reason "mfa_required"; send it again with `code` (6 digits or a recovery code).
+   */
+  pairPassword: (server_url: string, email: string, password: string, device_name: string, code?: string) =>
+    call<unknown>("POST", "/pair-password", { server_url, email, password, device_name, ...(code ? { code } : {}) }),
   unpair: () => call<unknown>("POST", "/unpair"),
   settings: () => call<Settings>("GET", "/settings"),
   saveSettings: (s: Settings) => call<Settings>("PUT", "/settings", s),

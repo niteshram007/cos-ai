@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shutil
 import sys
+import webbrowser
 from typing import Any
 from urllib.parse import urlsplit
 
-from cos_runtime.tools.base import Refused, Tool, ToolContext, ToolError, obj, req_str
+from cos_runtime.tools.base import (
+    Refused,
+    Tool,
+    ToolContext,
+    ToolError,
+    is_executable_name,
+    obj,
+    req_str,
+    url_origin,
+)
 
 _APP_NAME = re.compile(r"^[A-Za-z0-9 ._+-]{1,80}$")
 CLIPBOARD_LIMIT = 100_000
@@ -50,26 +61,78 @@ def _ps_str(value: str) -> str:
 
 
 # --- app_open --------------------------------------------------------------------------
-async def app_open(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
-    target = req_str(a, "target", max_len=2_000)
-    plat = _platform()
+# Characters a Windows shell would interpret. Nothing here goes through a shell any more; they
+# are refused anyway as defense in depth (URLs may keep & and %, which they need).
+_SHELL_META = re.compile(r'[&|^<>%"\r\n\x00]')
+_URL_BAD = re.compile(r'[|^<>"`\s\x00-\x1f\x7f]')
+
+
+def _start_windows(target: str) -> None:  # pragma: no cover - Windows only
+    """ShellExecute "open" (no cmd.exe, so no metacharacter parsing). App names resolve from
+    the system folder, never from the current directory."""
+    os.startfile(target, "open", cwd=os.environ.get("SystemRoot", r"C:\Windows"))  # type: ignore[attr-defined]  # noqa: S606
+
+
+def _open_url_windows(url: str) -> None:  # pragma: no cover - Windows only
+    if not webbrowser.open(url, new=2):
+        raise ToolError("could not open the link")
+
+
+def classify_target(target: str) -> tuple[str, str]:
+    """("url"|"file"|"app", normalised target) without touching the file system."""
     parts = urlsplit(target)
     has_scheme = bool(re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", target))  # 2+ chars: not "C:\"
-    if parts.scheme in ("http", "https") and parts.netloc:
-        kind, argv_target = "url", target
-    elif has_scheme:  # file:, javascript:, custom protocol handlers…
+    if parts.scheme.lower() in ("http", "https") and parts.netloc:
+        return "url", target
+    if has_scheme:  # file:, javascript:, custom protocol handlers…
         raise Refused("only http(s) links, files in granted folders, or app names can be opened")
-    elif "/" in target or "\\" in target or target.startswith("~"):
-        kind, argv_target = "file", str(ctx.path(target, must_exist=True))
-    else:
+    if "/" in target or "\\" in target or target.startswith("~"):
+        return "file", target
+    return "app", target
+
+
+def app_open_scope(a: dict[str, Any]) -> str | None:
+    """ask_once scope: the web origin for links, the exact target for files and apps."""
+    target = a.get("target")
+    if not isinstance(target, str):
+        return None
+    origin = url_origin(target)
+    return origin or f"target:{target.strip()}"
+
+
+async def app_open(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
+    target = req_str(a, "target", max_len=2_000).strip()
+    plat = _platform()
+    kind, argv_target = classify_target(target)
+    if kind != "url" and is_executable_name(target):
+        raise Refused("programs and scripts are never opened by the agent")
+    if kind == "url":
+        if _URL_BAD.search(target):
+            raise Refused("the link contains characters that are not allowed")
+    elif _SHELL_META.search(target):
+        raise Refused('the target contains characters that are not allowed (& | ^ < > % ")')
+    if kind == "file":
+        path = ctx.path(target, must_exist=True)
+        argv_target = str(path)
+        if is_executable_name(path.name):
+            raise Refused("programs and scripts are never opened by the agent")
+        if plat != "windows" and path.is_file() and os.access(path, os.X_OK):
+            raise Refused("executable files are never opened by the agent")
+    elif kind == "app":
         if not _APP_NAME.match(target):
             raise ToolError("invalid application name")
-        kind, argv_target = "app", target
 
+    if plat == "windows":
+        try:
+            if kind == "url":
+                await asyncio.to_thread(_open_url_windows, argv_target)
+            else:
+                await asyncio.to_thread(_start_windows, argv_target)
+        except OSError as exc:
+            raise ToolError(f"could not open: {exc}"[:200]) from exc
+        return {"opened": argv_target, "kind": kind}
     if plat == "macos":
         argv = ["open", "-a", argv_target] if kind == "app" else ["open", argv_target]
-    elif plat == "windows":
-        argv = ["cmd", "/c", "start", "", argv_target]
     else:
         if kind == "app":
             if not shutil.which("gtk-launch"):
@@ -168,10 +231,12 @@ SYSTEM_TOOLS = [
     Tool(
         "app_open",
         "Open an http(s) link in the default browser, a file from a granted folder in its default "
-        "app, or an application by name.",
-        "draft",
+        "app, or an application by name. Each new site, file or app needs the CEO's approval "
+        "once per task; programs and scripts are never opened.",
+        "act",
         app_open,
         obj({"target": {"type": "string"}}, ["target"]),
+        scope=app_open_scope,
     ),
     Tool(
         "app_script",

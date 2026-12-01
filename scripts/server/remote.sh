@@ -15,6 +15,8 @@
 #   doctor          check prerequisites without changing anything
 #   login-link EMAIL  print a single-use sign-in link (needs LINK_LOGIN_ENABLED=true)
 #   set-password [EMAIL]  set someone's sign-in password (typed hidden; needs PASSWORD_LOGIN_ENABLED)
+#   reset-mfa             remove someone's two-step verification (asks for the email)
+#   encrypt-documents     encrypt stored documents written before encryption at rest
 #
 # Layout under $COS_HOME (default ~/cos):
 #   app/            current code      app.prev/   previous code (for rollback)
@@ -101,6 +103,8 @@ up() {
   # still points into the previous code folder (moved to app.prev). Recreate it every time.
   compose up -d --no-deps --force-recreate nginx
   wait_healthy
+  # Encrypt any document stored before encryption at rest (a no-op once all are encrypted).
+  compose exec -T api python -m app.cli encrypt-documents </dev/null || say "document encryption check failed; run: remote.sh encrypt-documents"
 }
 
 cmd="${1:-status}"
@@ -136,9 +140,14 @@ case "$cmd" in
       compose exec api python -m app.cli set-password
     fi
     ;;
+  reset-mfa)
+    # For someone who lost their authenticator and recovery codes (incl. bootstrap admins).
+    compose exec api python -m app.cli reset-mfa
+    ;;
+  encrypt-documents) compose exec -T api python -m app.cli encrypt-documents </dev/null ;;
   login-link)
     [[ -n "${2:-}" ]] || die "usage: remote.sh login-link <email>"
     compose exec -T api python -m app.cli login-link --email "$2"
     ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

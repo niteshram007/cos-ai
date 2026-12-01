@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import os
 import re
 import uuid
 from pathlib import Path
@@ -88,6 +89,37 @@ def classify(filename: str, data: bytes) -> tuple[str, str]:
     return kind, media_type
 
 
+# Office files are zip archives; parsers inflate their parts fully in memory. Refuse archives
+# that would expand far beyond their size (decompression bombs) before any parser sees them.
+_ZIP_MAX_TOTAL = 250 * 1024 * 1024
+_ZIP_MAX_ENTRIES = 10_000
+_ZIP_MAX_RATIO = 150
+PDF_MAX_PAGES = 2_000
+
+
+def check_archive(kind: str, data: bytes) -> None:
+    if kind not in ("docx", "xlsx", "pptx"):
+        return
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            infos = zf.infolist()
+    except (zipfile.BadZipFile, ValueError) as exc:
+        raise DocumentError("the file is damaged or not a real Office document") from exc
+    if len(infos) > _ZIP_MAX_ENTRIES:
+        raise DocumentError("the file has too many parts to process safely")
+    total = 0
+    for info in infos:
+        total += info.file_size
+        if info.file_size > 1024 * 1024 and info.file_size > _ZIP_MAX_RATIO * max(
+            info.compress_size, 1
+        ):
+            raise DocumentError("the file expands to an unsafe size and was refused")
+    if total > _ZIP_MAX_TOTAL:
+        raise DocumentError("the file expands to an unsafe size and was refused")
+
+
 def extract_text(kind: str, data: bytes) -> tuple[str | None, int | None]:
     """(text, pages). Best effort: a file that can't be parsed is still stored."""
     try:
@@ -96,9 +128,13 @@ def extract_text(kind: str, data: bytes) -> tuple[str | None, int | None]:
 
             reader = PdfReader(io.BytesIO(data))
             parts = []
+            chars = 0
             for i, page in enumerate(reader.pages):
+                if i >= PDF_MAX_PAGES:
+                    break
                 parts.append(f"[Page {i + 1}]\n{page.extract_text() or ''}")
-                if sum(len(p) for p in parts) > MAX_TEXT_CHARS:
+                chars += len(parts[-1])
+                if chars > MAX_TEXT_CHARS:
                     break
             return "\n\n".join(parts)[:MAX_TEXT_CHARS], len(reader.pages)
         if kind == "docx":
@@ -148,6 +184,94 @@ def storage_root() -> Path:
     return Path(get_settings().documents_dir)
 
 
+# --- encryption at rest --------------------------------------------------------------------
+# Every stored file is envelope-encrypted (AES-256-GCM with a fresh data key, wrapped by the
+# server's key-encryption key; see app.core.crypto). The storage key is bound as associated data,
+# so a file copied to another user's folder or swapped with another document fails to decrypt.
+# Layout: MAGIC | u16 len + key version | u16 len + wrapped key | ciphertext (nonce||ct||tag).
+_SEALED = b"COSDOC1\n"
+
+
+def _context(storage_key: str) -> str:
+    return f"document:{storage_key}"
+
+
+def seal(storage_key: str, data: bytes) -> bytes:
+    from app.auth.token_store import get_cipher
+    from app.core.crypto import pack_blob
+
+    return _SEALED + pack_blob(get_cipher().encrypt(data, context=_context(storage_key)))
+
+
+def is_sealed(raw: bytes) -> bool:
+    return raw.startswith(_SEALED)
+
+
+def unseal(storage_key: str, raw: bytes) -> bytes:
+    """Decrypt a stored file. Files written before encryption was added are returned as they are
+    (`python -m app.cli encrypt-documents` converts them)."""
+    if not is_sealed(raw):
+        return raw
+    from app.auth.token_store import get_cipher
+    from app.core.crypto import unpack_blob
+
+    blob = unpack_blob(raw[len(_SEALED) :])
+    return get_cipher().decrypt(blob, context=_context(storage_key))
+
+
+async def write_file(storage_key: str, data: bytes) -> None:
+    path = storage_root() / storage_key
+    sealed = await anyio.to_thread.run_sync(seal, storage_key, data)
+    await anyio.to_thread.run_sync(
+        lambda: path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    )
+    tmp = path.with_name(path.name + ".part")
+    await anyio.Path(tmp).write_bytes(sealed)
+    await anyio.to_thread.run_sync(lambda: os.chmod(tmp, 0o600))
+    await anyio.Path(tmp).replace(path)
+
+
+async def read_file(doc: Document) -> bytes:
+    from app.core.crypto import DecryptionError
+
+    raw = await anyio.Path(file_path(doc)).read_bytes()
+    try:
+        data = await anyio.to_thread.run_sync(unseal, doc.storage_key, raw)
+    except DecryptionError as exc:
+        raise DocumentError("the stored file failed its integrity check") from exc
+    if doc.sha256 and hashlib.sha256(data).hexdigest() != doc.sha256:
+        raise DocumentError("the stored file failed its integrity check")
+    return data
+
+
+async def file_response(doc: Document) -> Any:
+    """Decrypted download. Always an attachment with nosniff, so an uploaded HTML or SVG file can
+    never run as a page on this site."""
+    from urllib.parse import quote
+
+    from fastapi.responses import Response
+
+    try:
+        data = await read_file(doc)
+    except (OSError, DocumentError) as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(410, "the stored file is unavailable") from exc
+    ascii_name = re.sub(r"[^A-Za-z0-9._ -]", "_", doc.filename)[:150] or "document"
+    return Response(
+        content=data,
+        media_type=doc.media_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(doc.filename)}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
+
 def file_path(doc: Document) -> Path:
     path = (storage_root() / doc.storage_key).resolve()
     if storage_root().resolve() not in path.parents:
@@ -169,12 +293,11 @@ async def save_upload(
         raise DocumentError(f"the file is larger than {get_settings().document_max_mb} MB")
     name = safe_name(filename)
     kind, media_type = classify(name, data)
+    check_archive(kind, data)
     text, pages = await anyio.to_thread.run_sync(extract_text, kind, data)
     doc_id = uuid.uuid4()
     key = f"{principal_id}/{doc_id}"
-    path = storage_root() / key
-    await anyio.to_thread.run_sync(lambda: path.parent.mkdir(parents=True, exist_ok=True))
-    await anyio.Path(path).write_bytes(data)
+    await write_file(key, data)
     doc = Document(
         id=doc_id,
         principal_id=principal_id,
@@ -225,7 +348,7 @@ def reference_block(doc: Document) -> dict[str, Any]:
 async def api_block(doc: Document) -> dict[str, Any]:
     """The block Claude reads for an attached document."""
     if doc.kind == "image":
-        data = await anyio.Path(file_path(doc)).read_bytes()
+        data = await read_file(doc)
         return {
             "type": "image",
             "source": {
@@ -239,7 +362,7 @@ async def api_block(doc: Document) -> dict[str, Any]:
         and doc.size_bytes <= PDF_NATIVE_MAX_BYTES
         and (doc.pages or 0) <= PDF_NATIVE_MAX_PAGES
     ):
-        data = await anyio.Path(file_path(doc)).read_bytes()
+        data = await read_file(doc)
         return {
             "type": "document",
             "title": doc.filename,
@@ -279,9 +402,7 @@ async def save_generated(
     """Store a document the agent produced (already rendered, so no type sniffing)."""
     doc_id = uuid.uuid4()
     key = f"{principal_id}/{doc_id}"
-    path = storage_root() / key
-    await anyio.to_thread.run_sync(lambda: path.parent.mkdir(parents=True, exist_ok=True))
-    await anyio.Path(path).write_bytes(data)
+    await write_file(key, data)
     doc = Document(
         id=doc_id,
         principal_id=principal_id,

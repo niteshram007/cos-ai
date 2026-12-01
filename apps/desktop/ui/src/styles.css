@@ -172,6 +172,7 @@ select option { background: #ffffff; }
 .form .btn-primary { margin-top: 14px; align-self: flex-start; }
 .form-switch { align-self: flex-start; margin-top: 6px; font-size: 13px; }
 .code-input { font-family: var(--mono); font-size: 18px; letter-spacing: .25em; text-transform: uppercase; max-width: 240px; text-align: center; }
+.code-input.is-recovery { font-size: 16px; letter-spacing: .08em; max-width: 340px; }
 
 /* --- Lists --------------------------------------------------------------------------------- */
 .list { list-style: none; padding: 0; margin: 8px 0 12px; }

@@ -1,9 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Card, useMe } from "@/components/Authed";
-import { api, ApiError, desktopAction, errorText, type Preferences, type SourceName, type SourceStatus, type TeamsListing } from "@cos/api-client";
-import { ErrorBox, btn, input } from "@cos/ui";
+import { Card, useMe, useSession } from "@/components/Authed";
+import { Dialog } from "@/components/Dialog";
+import { CodeConfirmForm, MfaSetupFlow, RecoveryCodes } from "@/components/mfa";
+import {
+  api,
+  ApiError,
+  desktopAction,
+  errorText,
+  type MfaStatus,
+  type Preferences,
+  type SourceName,
+  type SourceStatus,
+  type TeamsListing,
+} from "@cos/api-client";
+import { Badge as Pill, ErrorBox, btn, btnPrimary, input } from "@cos/ui";
 
 type Check = { status: "idle" | "running" | "ok" | "error"; detail?: string };
 
@@ -512,7 +524,7 @@ function PasswordCard() {
         {(
           [
             ["Current password", current, setCurrent, "current-password"],
-            ["New password (at least 8 characters)", next, setNext, "new-password"],
+            ["New password (at least 12 characters)", next, setNext, "new-password"],
             ["Repeat new password", repeat, setRepeat, "new-password"],
           ] as const
         ).map(([label, value, set, auto]) => (
@@ -537,11 +549,184 @@ function PasswordCard() {
             <ErrorBox>{message.text}</ErrorBox>
           ))}
         <div>
-          <button type="submit" disabled={busy || !current || next.length < 8} className={btn}>
+          <button type="submit" disabled={busy || !current || next.length < 12} className={btn}>
             {busy ? "Changing…" : "Change password"}
           </button>
         </div>
       </form>
+    </Card>
+  );
+}
+
+type SecurityDialog = "setup" | "recovery" | "disable" | null;
+
+/** Two-step verification: status, turn on/off, new recovery codes. */
+function SecurityCard() {
+  const me = useMe();
+  const { refresh } = useSession();
+  const [status, setStatus] = useState<MfaStatus | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<SecurityDialog>(null);
+  // Fresh recovery codes are shown once; the dialog can't be dismissed until they're saved.
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [locked, setLocked] = useState(false);
+
+  const load = useCallback(
+    () =>
+      api
+        .mfaStatus()
+        .then((s) => {
+          setStatus(s);
+          setError(null);
+        })
+        .catch((err) => setError(errorText(err, "Couldn't load your sign-in security settings."))),
+    [],
+  );
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const close = () => {
+    setDialog(null);
+    setCodes(null);
+    setLocked(false);
+  };
+
+  const left = status?.recovery_codes_left ?? 0;
+  return (
+    <Card title="Security">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-slate-900">Two-step verification</span>
+            {status && <Pill tone={status.enabled ? "good" : "neutral"}>{status.enabled ? "On" : "Off"}</Pill>}
+            {status?.required && <Pill tone="info">Required</Pill>}
+          </div>
+          <p className="mt-1 text-sm text-slate-500">
+            When you sign in with your email and password, COS AI also asks for a 6-digit code from an authenticator app
+            on your phone.
+          </p>
+          {status?.enabled && (
+            <p className="mt-1 text-xs text-slate-500">
+              {status.enabled_at ? `Turned on ${new Date(status.enabled_at).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })} · ` : ""}
+              {left} recovery code{left === 1 ? "" : "s"} left
+            </p>
+          )}
+        </div>
+        {status && (
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {!status.enabled ? (
+              <button type="button" onClick={() => setDialog("setup")} className={btnPrimary}>
+                Turn on
+              </button>
+            ) : (
+              <>
+                <button type="button" onClick={() => setDialog("recovery")} className={btn}>
+                  New recovery codes
+                </button>
+                {!status.required && (
+                  <button type="button" onClick={() => setDialog("disable")} className={`${btn} text-rose-700`}>
+                    Turn off
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {!status && !error && <p className="mt-3 text-sm text-slate-500">Loading…</p>}
+      {status?.enabled && left <= 3 && (
+        <div
+          role="status"
+          className={`mt-3 rounded-xl border p-3 text-sm ${left === 0 ? "border-rose-200 bg-rose-50 text-rose-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}
+        >
+          {left === 0 ? "You have no recovery codes left." : `Only ${left} recovery code${left === 1 ? "" : "s"} left.`} Make new ones so
+          you can still sign in if you lose your phone.
+        </div>
+      )}
+      {status?.enabled && status.required && (
+        <p className="mt-3 text-xs text-slate-500">Your organisation requires two-step verification, so it can&apos;t be turned off.</p>
+      )}
+      {error && (
+        <div className="mt-3">
+          <ErrorBox>{error}</ErrorBox>
+        </div>
+      )}
+      {notice && (
+        <div role="status" className="mt-3 rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+
+      {dialog === "setup" && (
+        <Dialog title="Turn on two-step verification" wide onClose={locked ? undefined : close}>
+          <MfaSetupFlow
+            email={me.email}
+            onPhase={(p) => setLocked(p === "codes")}
+            onCancel={close}
+            onDone={() => {
+              close();
+              setNotice("Two-step verification is on. You were signed out in your other browsers.");
+              void load();
+              void refresh();
+            }}
+          />
+        </Dialog>
+      )}
+      {dialog === "recovery" && (
+        <Dialog
+          title="New recovery codes"
+          wide={!!codes}
+          onClose={codes ? undefined : close}
+          description={codes ? undefined : "Enter a code from your authenticator app. Your current recovery codes will stop working."}
+        >
+          {codes ? (
+            <RecoveryCodes
+              codes={codes}
+              email={me.email}
+              doneLabel="Done"
+              onDone={() => {
+                close();
+                setNotice("New recovery codes are ready. The old ones no longer work.");
+                void load();
+              }}
+            />
+          ) : (
+            <CodeConfirmForm
+              id="recovery-confirm-code"
+              submitLabel="Make new codes"
+              onCancel={close}
+              action={async (code) => {
+                const r = await api.mfaRecoveryCodes(code);
+                setCodes(r.recovery_codes);
+              }}
+            />
+          )}
+        </Dialog>
+      )}
+      {dialog === "disable" && (
+        <Dialog
+          title="Turn off two-step verification?"
+          onClose={close}
+          description="You'll sign in with just your password. Enter a code from your authenticator app to confirm."
+        >
+          <CodeConfirmForm
+            id="disable-confirm-code"
+            submitLabel="Turn off"
+            busyLabel="Turning off…"
+            danger
+            onCancel={close}
+            action={async (code) => {
+              await api.mfaDisable(code);
+              close();
+              setNotice("Two-step verification is off.");
+              void load();
+              void refresh();
+            }}
+          />
+        </Dialog>
+      )}
     </Card>
   );
 }
@@ -553,6 +738,7 @@ export default function SettingsPage() {
       <h1 className="mb-6 text-2xl font-semibold tracking-tight text-slate-900">Settings</h1>
       <div className="grid grid-cols-1 gap-6">
         {me.client === "desktop" && <ThisComputerCard />}
+        <SecurityCard />
         {me.has_password && <PasswordCard />}
         <AutoApprovalRules />
         <Sources />

@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from cos_runtime.client import PairingError, Revoked, ServerError
@@ -29,6 +29,8 @@ class PairPasswordBody(BaseModel):
     server_url: str = Field(min_length=8, max_length=300)
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
+    # Authenticator (or recovery) code when the account has two-step verification.
+    code: str | None = Field(default=None, max_length=32)
     device_name: str = Field(min_length=1, max_length=128)
 
 
@@ -92,7 +94,7 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
             raise HTTPException(status.HTTP_409_CONFLICT, "already paired; unpair first")
         try:
             device_id = await runtime.client.pair_password(
-                body.server_url, body.email, body.password, body.device_name
+                body.server_url, body.email, body.password, body.device_name, code=body.code
             )
         except PairingError as exc:
             return JSONResponse(
@@ -167,11 +169,11 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
         return runtime.activity.recent(limit)
 
     @app.get("/activity/thumbnail/{row_id}")
-    async def thumbnail(row_id: int) -> FileResponse:
-        path = runtime.activity.thumbnail_path(row_id)
-        if path is None:
+    async def thumbnail(row_id: int) -> Response:
+        png = runtime.activity.thumbnail(row_id)
+        if png is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no thumbnail")
-        return FileResponse(path, media_type="image/png")
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.post("/stop")
     async def stop() -> dict[str, Any]:

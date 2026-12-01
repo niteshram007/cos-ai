@@ -14,7 +14,7 @@ from cos_runtime.tools.computer import (
     scaled_size,
     visual_tokens,
 )
-from tests.conftest import APPROVED, FakeInput, FakeScreen
+from tests.conftest import FakeInput, FakeScreen, approve
 
 
 def _png_size(result):
@@ -109,7 +109,7 @@ async def test_computer_tool_through_runtime(rt, fake_input):
     assert any(t["name"] == "computer" and t["risk_level"] == "act" for t in caps["tools"])
     with pytest.raises(ToolError):
         await rt.execute("computer", {"member": "screenshot"}, "t1")  # ask_once needs approval
-    shot = await rt.execute("computer", {"member": "screenshot", **APPROVED}, "t1")
+    shot = await rt.execute("computer", approve(rt, "computer", {"member": "screenshot"}), "t1")
     assert "image" in shot
     assert rt.status()["computer_control_active"] is True
     assert rt.activity.recent(1)[0]["thumbnail"] is not None

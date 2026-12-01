@@ -12,6 +12,10 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.access_updated": "Changed access",
   "admin.access_suspended": "Suspended",
   "admin.invite_withdrawn": "Withdrew invite",
+  "auth.mfa_enabled": "Turned on two-step verification",
+  "auth.mfa_disabled": "Turned off two-step verification",
+  "auth.mfa_recovery_regenerated": "Made new recovery codes",
+  "auth.recovery_code_used": "Signed in with a recovery code",
   "auth.sign_in": "Signed in",
   "device.paired": "Paired a device",
   "device.revoked": "Revoked a device",
@@ -68,14 +72,14 @@ function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
         </label>
         <label className="text-sm sm:col-span-2">
           <span className="mb-1 block text-slate-600 dark:text-slate-300">
-            Password (for email sign-in; at least 8 characters)
+            Password (for email sign-in; at least 12 characters)
           </span>
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="new-password"
-            minLength={8}
+            minLength={12}
             maxLength={128}
             placeholder="Share it with them privately; they can change it in Settings"
             className={input}
@@ -117,6 +121,7 @@ function UserRow({
   onChange,
   onWithdraw,
   onPassword,
+  onResetMfa,
   now,
 }: {
   user: AccessUser;
@@ -125,6 +130,7 @@ function UserRow({
   onChange: (patch: { role?: AccessRole; status?: "active" | "suspended" }) => void;
   onWithdraw: () => void;
   onPassword: (password: string) => Promise<boolean>;
+  onResetMfa: () => void;
   now: number;
 }) {
   const [settingPw, setSettingPw] = useState(false);
@@ -136,12 +142,17 @@ function UserRow({
       ? "You can't change your own access."
       : undefined;
   return (
-    <li className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center">
-      <div className="min-w-0 flex-1">
+    <li className="flex flex-col gap-3 py-3 md:flex-row md:items-center">
+      <div className="min-w-0 flex-1 md:min-w-[13rem]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate font-medium">{user.name ?? user.email}</span>
           <Badge tone={STATUS_TONE[user.status]}>{user.status}</Badge>
           {user.role === "admin" && <Badge tone="warn">admin</Badge>}
+          {user.mfa_enabled && (
+            <span title="Two-step verification is on">
+              <Badge tone="good">2-step</Badge>
+            </span>
+          )}
           {user.bootstrap && <Badge>server config</Badge>}
           {isMe && <Badge>you</Badge>}
         </div>
@@ -167,16 +178,16 @@ function UserRow({
               type="password"
               aria-label={`New password for ${user.email}`}
               autoComplete="new-password"
-              minLength={8}
+              minLength={12}
               maxLength={128}
               required
               autoFocus
               value={pw}
               onChange={(e) => setPw(e.target.value)}
-              placeholder="New password"
+              placeholder="New password (12+ characters)"
               className={`${input} w-56`}
             />
-            <button type="submit" disabled={busy || pw.length < 8} className={btnPrimary}>
+            <button type="submit" disabled={busy || pw.length < 12} className={btnPrimary}>
               Save
             </button>
             <button type="button" onClick={() => setSettingPw(false)} className={btn}>
@@ -185,7 +196,7 @@ function UserRow({
           </form>
         )}
       </div>
-      <div className="flex flex-wrap items-center gap-2" title={lockReason}>
+      <div className="flex flex-wrap items-center gap-2 md:justify-end" title={lockReason}>
         <select
           aria-label={`Role for ${user.email}`}
           value={user.role}
@@ -199,6 +210,22 @@ function UserRow({
         {!isMe && !settingPw && user.status !== "suspended" && (
           <button disabled={busy} onClick={() => setSettingPw(true)} className={btn}>
             {user.has_password ? "Reset password" : "Set password"}
+          </button>
+        )}
+        {!isMe && user.mfa_enabled && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Reset two-step verification for ${user.email}?\n\nTheir authenticator app and recovery codes stop working. They sign in with their password and set it up again.`,
+                )
+              )
+                onResetMfa();
+            }}
+            className={btn}
+          >
+            Reset two-step verification
           </button>
         )}
         {user.status === "suspended" ? (
@@ -339,6 +366,24 @@ export default function AdminPage() {
     }
   };
 
+  const resetMfa = async (u: AccessUser) => {
+    setBusy(u.id);
+    setNotice(null);
+    setError(null);
+    try {
+      const r = await api.updateUser(u.id, { reset_mfa: true });
+      const signedOut = r.effects?.sessions ?? 0;
+      setNotice(
+        `Two-step verification was reset for ${u.email}.${signedOut ? ` ${signedOut} session(s) signed out.` : ""} They can sign in with their password and set it up again.`,
+      );
+      load();
+    } catch (err) {
+      setError(errorText(err, "Could not reset two-step verification."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const withdraw = async (u: AccessUser) => {
     if (!window.confirm(`Remove access for ${u.email}?`)) return;
     setBusy(u.id);
@@ -410,6 +455,7 @@ export default function AdminPage() {
               onChange={(patch) => change(u, patch)}
               onWithdraw={() => withdraw(u)}
               onPassword={(pw) => setPassword(u, pw)}
+              onResetMfa={() => resetMfa(u)}
             />
           ))}
         </ul>

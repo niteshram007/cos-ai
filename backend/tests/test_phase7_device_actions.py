@@ -204,6 +204,23 @@ def user_texts(messages):
     ]
 
 
+def approval_of(tool, inp, device_id):
+    """Verify the signed `_approval` the device received and return its approval id."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from app.devices.approvals import input_hash, public_key_b64
+
+    body, sig = inp["_approval"].split(".")
+    pad = lambda v: v + "=" * (-len(v) % 4)  # noqa: E731
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64())).verify(
+        base64.urlsafe_b64decode(pad(sig)), body.encode()
+    )
+    payload = json.loads(base64.urlsafe_b64decode(pad(body)))
+    assert payload["dev"] == str(device_id) and payload["tool"] == tool
+    assert payload["in"] == input_hash(inp) and "_approval_id" not in inp
+    return payload["aid"]
+
+
 def call(tool_id, name, inp=None, toolset=None):
     kw = {"toolset_name": toolset} if toolset else {}
     return BetaToolUseBlock(type="tool_use", id=tool_id, name=name, input=inp or {}, **kw)
@@ -249,7 +266,7 @@ async def test_auto_draft_runs_and_off_tools_are_hidden(db, fake_redis, principa
     )
     async with FakeDevice(fake_redis, device.id) as dev:
         assert await run_task(db, fake_redis, llm, task.id, Enq()) == S.COMPLETED
-    assert dev.tools_called() == ["fs_write"] and "_approval_id" not in dev.calls[0][1]
+    assert dev.tools_called() == ["fs_write"] and "_approval" not in dev.calls[0][1]
     names = [t.get("name", t.get("type")) for t in llm.streams[0]["tools"]]
     assert "device_clipboard_read" not in names and {
         "device_fs_write",
@@ -288,9 +305,10 @@ async def test_floor_action_needs_approval_then_runs_with_approval_id(
             f"/api/v1/approvals/{approval.id}/approve", json={}, headers={"x-csrf-token": login}
         )
         assert r.status_code == 200 and r.json()["status"] == "executed"
-        assert dev.calls == [
-            ("fs_delete", {"paths": ["~/Board/old.pdf"], "_approval_id": str(approval.id)})
+        assert [(t, {k: v for k, v in i.items() if k != "_approval"}) for t, i in dev.calls] == [
+            ("fs_delete", {"paths": ["~/Board/old.pdf"]})
         ]
+        assert approval_of("fs_delete", dev.calls[0][1], device.id) == str(approval.id)
     assert (await db.get(Task, task.id, populate_existing=True)).state == S.READY
     ev = await db.scalar(
         select(TaskEvent).where(TaskEvent.task_id == task.id, TaskEvent.type == "approval_decided")
@@ -322,7 +340,10 @@ async def test_ask_once_reuses_the_grant_within_a_task(db, fake_redis, principal
             ]
         )
         assert await run_task(db, fake_redis, llm2, task.id, enq) == S.COMPLETED
-    assert [c[1].get("_approval_id") for c in dev.calls] == [str(approval.id), str(approval.id)]
+    assert [approval_of("fs_move", c[1], device.id) for c in dev.calls] == [
+        str(approval.id),
+        str(approval.id),
+    ]
     update = [
         t
         for t in user_texts(llm2.streams[0]["messages"])
@@ -380,9 +401,8 @@ async def test_computer_use_flow(db, fake_redis, principal, client, login):
             f"/api/v1/approvals/{approval.id}/approve", json={}, headers={"x-csrf-token": login}
         )
         assert r.json()["status"] == "executed"
-        assert dev.calls == [
-            ("computer", {"member": "cursor_position", "_approval_id": str(approval.id)})
-        ]
+        assert dev.calls[0][0] == "computer" and dev.calls[0][1]["member"] == "cursor_position"
+        assert approval_of("computer", dev.calls[0][1], device.id) == str(approval.id)
 
         # 2) Approved: a batch runs on the device; images come back as image blocks.
         llm2 = FakeLLM(
@@ -413,7 +433,7 @@ async def test_computer_use_flow(db, fake_redis, principal, client, login):
     assert results[3]["content"][0]["text"] == NOT_EXECUTED  # batch rule: stop at first failure
     members = [c[1]["member"] for c in dev.calls[1:]]
     assert members == ["screenshot", "left_click", "triple_click"]
-    assert all(c[1]["_approval_id"] == str(approval.id) for c in dev.calls)
+    assert all(approval_of("computer", c[1], device.id) == str(approval.id) for c in dev.calls)
 
 
 async def test_approval_fails_cleanly_when_device_is_offline(

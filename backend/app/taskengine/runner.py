@@ -27,7 +27,15 @@ from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import Tool, ToolContext
 from app.connectors.microsoft.factory import delegated_graph_client
 from app.core.config import get_settings
-from app.db.models import Conversation, Device, Principal, Task, TaskEvent, TaskStep
+from app.db.models import (
+    Conversation,
+    ConversationMessage,
+    Device,
+    Principal,
+    Task,
+    TaskEvent,
+    TaskStep,
+)
 from app.documents.tools import DOCUMENT_TOOLS
 from app.ingestion.embeddings import get_embedder
 from app.intelligence.llm import LLMClient, LLMError, structured_call
@@ -179,7 +187,7 @@ async def _run(
                 db,
                 principal,
                 tool="task_plan",
-                payload={"title": task.title, "plan": task.plan},
+                payload={"title": task.title, "goal": task.goal[:4000], "plan": task.plan},
                 summary=f"Approve plan: {task.title}"[:500],
                 rationale=plan.summary,
                 warnings=plan.risk_notes,
@@ -219,6 +227,30 @@ async def _run(
     task = await svc.transition(task, S.RUNNING)
     await svc.commit()
     return await _execute(db, redis, llm, svc, task, principal, device)
+
+
+async def ceo_texts(db: AsyncSession, task: Task) -> list[str]:
+    """What the CEO actually typed, for recipient verification. A goal typed into the tasks
+    API is the CEO's own text; a goal from chat is written by the model (which may have read
+    injected text), so only the user messages of the originating conversation count."""
+    if task.origin == "api":
+        return [task.goal]
+    if task.origin != "chat" or task.origin_conversation_id is None:
+        return []
+    rows = await db.scalars(
+        select(ConversationMessage)
+        .where(
+            ConversationMessage.conversation_id == task.origin_conversation_id,
+            ConversationMessage.role == "user",
+            ConversationMessage.visible.is_(True),
+        )
+        .order_by(ConversationMessage.id)
+    )
+    return [
+        str(m.meta["text"])
+        for m in rows
+        if isinstance(m.meta, dict) and isinstance(m.meta.get("text"), str)
+    ]
 
 
 async def _execute(
@@ -273,7 +305,7 @@ async def _execute(
             db=db,
             principal=principal,
             embedder=get_embedder(),
-            ceo_texts=[task.goal],
+            ceo_texts=await ceo_texts(db, task),
             graph=graph,
             conversation_id=task.conversation_id,
             task_id=task.id,

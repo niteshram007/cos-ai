@@ -76,6 +76,12 @@ class AccessGrant(UUIDPk, Timestamps, Base):
     # scrypt hash (app.auth.passwords) when password sign-in is used; never returned by the API.
     password_hash: Mapped[str | None] = mapped_column(String(255))
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Two-step verification (app.auth.mfa): the TOTP secret, envelope-encrypted; the last time
+    # step accepted (codes are single use); SHA-256 hashes of unused recovery codes.
+    mfa_secret: Mapped[bytes | None] = mapped_column(LargeBinary)
+    mfa_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mfa_last_step: Mapped[int | None] = mapped_column(BigInteger)
+    mfa_recovery: Mapped[list[str] | None] = mapped_column(JSONB)
 
 
 class OAuthTokenCache(Timestamps, Base):

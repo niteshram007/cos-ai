@@ -6,10 +6,14 @@ import json
 
 import httpx
 import pytest
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from websockets.asyncio.server import serve
 
 from cos_runtime.client import PairingError, check_server_url, ws_url
+from tests.conftest import server_public_b64, sign_approval
 
 DEVICE_ID = "5f0c6a8e-1111-2222-3333-444444444444"
 CODE = "ABCD-2345"
@@ -25,6 +29,8 @@ class FakeCloud:
         self.nonce = "nonce-0"
         self.revoked = False
         self.auth_headers: list[str] = []
+        self.approval_key = server_public_b64()
+        self.served_key = self.approval_key
 
     def handle_http(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -36,7 +42,9 @@ class FakeCloud:
             self.public_key = Ed25519PublicKey.from_public_bytes(
                 base64.b64decode(body["public_key"])
             )
-            return httpx.Response(201, json={"device_id": DEVICE_ID})
+            return httpx.Response(
+                201, json={"device_id": DEVICE_ID, "approval_key": self.approval_key}
+            )
         if self.revoked:
             return httpx.Response(404, json={"detail": "not found"})
         if path == f"/api/v1/devices/{DEVICE_ID}/challenge":
@@ -50,6 +58,10 @@ class FakeCloud:
                 f"cos-device-auth:{DEVICE_ID}:{body['nonce']}".encode(),
             )
             return httpx.Response(200, json={"access_token": "device-token-1"})
+        if path == "/api/v1/devices/approval-key":
+            if request.headers.get("authorization") != "Bearer device-token-1":
+                return httpx.Response(401)
+            return httpx.Response(200, json={"approval_key": self.served_key})
         return httpx.Response(404)
 
     async def ws_handler(self, conn) -> None:
@@ -160,13 +172,42 @@ async def test_pair_hello_and_tool_calls(rt, cloud):
     )
     r2 = await cloud.expect("tool_result")
     assert r2["ok"] is False and "approval" in r2["error"]
+    # The old unsigned `_approval_id` (or a forged `_approval`) is not an approval.
+    move = {"source": "memo.md", "destination": "memo2.md"}
+    for fake in ({"_approval_id": "a-1"}, {"_approval": "e30.AAAA"}):
+        await cloud.send(
+            {
+                "type": "tool_call",
+                "call_id": "c2b",
+                "task_id": "t1",
+                "tool": "fs_move",
+                "input": {**move, **fake},
+            }
+        )
+        assert (await cloud.expect("tool_result"))["ok"] is False
+    # A token signed by another key is refused too.
+    other = sign_approval("fs_move", move, device_id=DEVICE_ID, key=Ed25519PrivateKey.generate())
+    await cloud.send(
+        {
+            "type": "tool_call",
+            "call_id": "c2c",
+            "task_id": "t1",
+            "tool": "fs_move",
+            "input": {**move, "_approval": other},
+        }
+    )
+    r2c = await cloud.expect("tool_result")
+    assert r2c["ok"] is False and "signature" in r2c["error"]
     await cloud.send(
         {
             "type": "tool_call",
             "call_id": "c3",
             "task_id": "t1",
             "tool": "fs_move",
-            "input": {"source": "memo.md", "destination": "memo2.md", "_approval_id": "a-1"},
+            "input": {
+                **move,
+                "_approval": sign_approval("fs_move", move, device_id=DEVICE_ID, aid="a-1"),
+            },
         }
     )
     assert (await cloud.expect("tool_result"))["ok"] is True
@@ -250,3 +291,18 @@ async def test_bad_pairing_code(rt, cloud):
     with pytest.raises(PairingError, match="400"):
         await rt.client.pair(cloud.url, "WRONG-CODE", "x")
     assert not rt.paired
+
+
+async def test_approval_key_pinned_on_first_use_and_never_replaced(rt, cloud, caplog):
+    from tests.conftest import server_public_b64
+
+    cloud.approval_key = None  # an older server: no key in the pairing answer
+    await paired(rt, cloud)
+    await cloud.expect("hello")
+    assert rt.approvals.pinned_key() == cloud.served_key  # fetched with the device token
+
+    # A different key served later is refused and logged; the pinned key stays.
+    cloud.served_key = server_public_b64(Ed25519PrivateKey.generate())
+    await rt.client.ensure_approval_key()
+    assert rt.approvals.pinned_key() != cloud.served_key
+    assert "DIFFERENT approval-signing key" in caplog.text

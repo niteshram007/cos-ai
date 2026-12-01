@@ -6,7 +6,7 @@ import pytest
 from cos_runtime.permissions import Refused
 from cos_runtime.tools import files, system
 from cos_runtime.tools.base import ToolError
-from tests.conftest import APPROVED
+from tests.conftest import approve
 
 
 @pytest.fixture
@@ -48,10 +48,11 @@ async def test_move_and_delete_need_approval(rt, env, fake_trash):
     await rt.execute("fs_write", {"path": "a.txt", "content": "a"}, "t1")
     with pytest.raises(Refused):
         await rt.execute("fs_move", {"source": "a.txt", "destination": "b.txt"}, "t1")
-    await rt.execute("fs_move", {"source": "a.txt", "destination": "b.txt", **APPROVED}, "t1")
+    move = {"source": "a.txt", "destination": "b.txt"}
+    await rt.execute("fs_move", approve(rt, "fs_move", move), "t1")
     with pytest.raises(Refused):
         await rt.execute("fs_delete", {"paths": ["b.txt"]}, "t1")
-    r = await rt.execute("fs_delete", {"paths": ["b.txt"], **APPROVED}, "t1")
+    r = await rt.execute("fs_delete", approve(rt, "fs_delete", {"paths": ["b.txt"]}), "t1")
     assert r["deleted"][0]["method"] == "trash" and not (env["workspace"] / "b.txt").exists()
 
 
@@ -61,9 +62,10 @@ async def test_bulk_delete_and_root_guard(rt, env, fake_trash):
     for i in range(21):
         (bulk / f"{i}.txt").write_text("x")
     with pytest.raises(Refused, match="21 files"):
-        await rt.execute("fs_delete", {"paths": ["bulk"], **APPROVED}, "t1")
+        await rt.execute("fs_delete", approve(rt, "fs_delete", {"paths": ["bulk"]}), "t1")
     with pytest.raises(Refused, match="granted folder"):
-        await rt.execute("fs_delete", {"paths": [str(env["workspace"])], **APPROVED}, "t1")
+        root = {"paths": [str(env["workspace"])]}
+        await rt.execute("fs_delete", approve(rt, "fs_delete", root), "t1")
     assert fake_trash == []
 
 
@@ -149,10 +151,11 @@ async def test_shell_readonly_allowlist(rt, env):
 async def test_shell_run_floor_timeout_and_stop(rt):
     with pytest.raises(Refused):
         await rt.execute("shell_run", {"command": "echo hi"}, "t1")
-    r = await rt.execute("shell_run", {"command": "echo hi", **APPROVED}, "t1")
+    r = await rt.execute("shell_run", approve(rt, "shell_run", {"command": "echo hi"}), "t1")
     assert r["stdout"].strip() == "hi"
     with pytest.raises(ToolError, match="timed out"):
-        await rt.execute("shell_run", {"command": "sleep 5", "timeout": 1, **APPROVED}, "t1")
+        slow = {"command": "sleep 5", "timeout": 1}
+        await rt.execute("shell_run", approve(rt, "shell_run", slow), "t1")
 
     async def stop_soon():
         await asyncio.sleep(0.3)
@@ -160,7 +163,7 @@ async def test_shell_run_floor_timeout_and_stop(rt):
 
     stopper = asyncio.create_task(stop_soon())
     with pytest.raises(ToolError, match="stopped"):
-        await rt.execute("shell_run", {"command": "sleep 5", **APPROVED}, "t1")
+        await rt.execute("shell_run", approve(rt, "shell_run", {"command": "sleep 5"}), "t1")
     await stopper
 
 
@@ -180,18 +183,62 @@ def os_calls(monkeypatch):
 
 
 async def test_app_open_rules(rt, env, os_calls):
-    await rt.execute("app_open", {"target": "https://example.com/board"}, "t1")
+    def opened(target, task="t1"):
+        return rt.execute("app_open", approve(rt, "app_open", {"target": target}), task)
+
+    # Each new site / file / app needs an approval once per task.
+    with pytest.raises(Refused, match="approval"):
+        await rt.execute("app_open", {"target": "https://example.com/board"}, "t1")
+    await opened("https://example.com/board")
     assert os_calls[-1][0] == ["xdg-open", "https://example.com/board"]
+    await rt.execute("app_open", {"target": "https://EXAMPLE.com:443/other?q=1&x=%20"}, "t1")
+    with pytest.raises(Refused, match="approval"):  # another origin: data could leave in the URL
+        await rt.execute("app_open", {"target": "https://evil.example/?d=secret"}, "t1")
+    with pytest.raises(Refused, match="approval"):  # another task
+        await rt.execute("app_open", {"target": "https://example.com/board"}, "t2")
     (env["workspace"] / "deck.pdf").write_bytes(b"%PDF")
-    await rt.execute("app_open", {"target": str(env["workspace"] / "deck.pdf")}, "t1")
+    with pytest.raises(Refused, match="approval"):  # opening a file is an action
+        await rt.execute("app_open", {"target": str(env["workspace"] / "deck.pdf")}, "t1")
+    await opened(str(env["workspace"] / "deck.pdf"))
     assert os_calls[-1][0][1].endswith("deck.pdf")
-    await rt.execute("app_open", {"target": "Calculator"}, "t1")
+    await opened("Calculator")
     assert os_calls[-1][0] == ["gtk-launch", "Calculator"]
     for bad in ["javascript:alert(1)", "file:///etc/passwd", "ms-settings:privacy", "/etc/hosts"]:
         with pytest.raises(Refused):
-            await rt.execute("app_open", {"target": bad}, "t1")
+            await opened(bad)
+    # Programs and scripts are never opened, whatever the approval.
+    for name in ("run.sh", "Setup.EXE", "x.bat.", "evil.desktop", "a.ps1", "b.lnk", "c.command"):
+        (env["workspace"] / name.rstrip(".")).write_text("x")
+        with pytest.raises(Refused, match="never opened"):
+            await opened(str(env["workspace"] / name))
+    script = env["workspace"] / "noext"
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    with pytest.raises(Refused, match="executable"):
+        await opened(str(script))
+    # Shell metacharacters are refused outright (files and app names).
+    (env["workspace"] / "a&b.pdf").write_bytes(b"%PDF")
+    for bad in [str(env["workspace"] / "a&b.pdf"), "Calc|x", 'https://x.example/"a']:
+        with pytest.raises((Refused, ToolError)):
+            await opened(bad)
     with pytest.raises(ToolError, match="AppleScript"):
-        await rt.execute("app_script", {"script": "x", **APPROVED}, "t1")
+        await rt.execute("app_script", approve(rt, "app_script", {"script": "x"}), "t1")
+
+
+async def test_app_open_windows_never_uses_cmd(rt, env, os_calls, monkeypatch):
+    started, urls = [], []
+    monkeypatch.setattr(system, "_platform", lambda: "windows")
+    monkeypatch.setattr(system, "_start_windows", started.append)
+    monkeypatch.setattr(system, "_open_url_windows", urls.append)
+    (env["workspace"] / "deck.pdf").write_bytes(b"%PDF")
+    for target in ("https://example.com/a?b=1&c=2", str(env["workspace"] / "deck.pdf"), "Excel"):
+        await rt.execute("app_open", approve(rt, "app_open", {"target": target}), "t1")
+    assert urls == ["https://example.com/a?b=1&c=2"]
+    assert started == [str((env["workspace"] / "deck.pdf").resolve()), "Excel"]
+    assert os_calls == []  # nothing went through a shell
+    for bad in ['Excel" & calc', "Excel^&calc", "Ex%PATH%cel", "Excel\ncalc"]:
+        with pytest.raises((Refused, ToolError)):
+            await rt.execute("app_open", approve(rt, "app_open", {"target": bad}), "t1")
 
 
 async def test_notify_and_clipboard(rt, os_calls):
@@ -201,4 +248,6 @@ async def test_notify_and_clipboard(rt, os_calls):
     assert os_calls[-1][1] == b"hello"
     with pytest.raises(Refused):
         await rt.execute("clipboard_read", {}, "t1")  # act → ask_once
-    assert (await rt.execute("clipboard_read", APPROVED, "t1"))["text"] == "clip text"
+    assert (await rt.execute("clipboard_read", approve(rt, "clipboard_read", {}), "t1"))[
+        "text"
+    ] == "clip text"

@@ -17,6 +17,27 @@ MAX_SEARCH_FILE_BYTES = 2_000_000
 BULK_DELETE_LIMIT = 20
 
 
+def _is_git_part(part: str) -> bool:
+    # ".git", any case; Windows also accepts ".git." / ".git " / ".git::$INDEX_ALLOCATION" and
+    # the 8.3 short name "GIT~1" for the same folder.
+    p = part.split(":")[0].rstrip(" .").lower()
+    return p == ".git" or p.startswith("git~")
+
+
+def guard_git(raw: str, resolved: Path) -> None:
+    """Refuse changes inside a git folder: a written .git/config (core.fsmonitor, hooks…)
+    would run code the next time an allowlisted git command reads the repository."""
+    parts = [*Path(raw.replace("\\", "/")).parts, *resolved.parts]
+    if any(_is_git_part(part) for part in parts):
+        raise Refused("changing anything inside a .git folder is not allowed")
+
+
+def _mutable(ctx: ToolContext, raw: str, *, must_exist: bool = False) -> Path:
+    path = ctx.path(raw, must_exist=must_exist)
+    guard_git(raw, path)
+    return path
+
+
 def _is_binary(sample: bytes) -> bool:
     if b"\x00" in sample:
         return True
@@ -95,7 +116,7 @@ async def fs_search(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 
 
 async def fs_write(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
-    path = ctx.path(req_str(a, "path"))
+    path = _mutable(ctx, req_str(a, "path"))
     content = a.get("content")
     if not isinstance(content, str):
         raise ToolError("'content' must be text")
@@ -110,8 +131,8 @@ async def fs_write(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
 
 
 async def fs_move(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
-    src = ctx.path(req_str(a, "source"), must_exist=True)
-    dst = ctx.path(req_str(a, "destination"))
+    src = _mutable(ctx, req_str(a, "source"), must_exist=True)
+    dst = _mutable(ctx, req_str(a, "destination"))
     if dst.exists() and not dst.is_dir():
         raise ToolError("destination already exists")
     final = Path(shutil.move(str(src), str(dst)))
@@ -134,7 +155,7 @@ async def fs_delete(ctx: ToolContext, a: dict[str, Any]) -> dict[str, Any]:
         raw = [a["path"]]
     if not isinstance(raw, list) or not raw or not all(isinstance(p, str) for p in raw):
         raise ToolError("'paths' must be a non-empty list")
-    paths = [ctx.path(p, must_exist=True) for p in raw]
+    paths = [_mutable(ctx, p, must_exist=True) for p in raw]
     roots = ctx.permissions.roots()
     if any(p in roots for p in paths):
         raise Refused("refusing to delete a granted folder itself")

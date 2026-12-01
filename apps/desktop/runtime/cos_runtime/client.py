@@ -59,6 +59,11 @@ PASSWORD_ERRORS: dict[int, tuple[str, str]] = {
     ),
     429: ("rate_limited", "Too many sign-in attempts. Try again in 15 minutes."),
 }
+# 401 details from pair-password that mean something other than a wrong password.
+PASSWORD_401_DETAILS: dict[str, tuple[str, str]] = {
+    "mfa_required": ("mfa_required", "Enter the 6-digit code from your authenticator app"),
+    "wrong code": ("wrong_code", "That code is not right. Check your authenticator app."),
+}
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 _DOCUMENT_ID = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -164,16 +169,27 @@ class DeviceClient:
         )
 
     async def pair_password(
-        self, server_url: str, email: str, password: str, device_name: str
+        self,
+        server_url: str,
+        email: str,
+        password: str,
+        device_name: str,
+        *,
+        code: str | None = None,
     ) -> str:
-        """Sign in with the account's email and password; this also pairs the computer. The
-        password is only sent to the server, never logged or stored."""
+        """Sign in with the account's email and password (plus the authenticator code when the
+        account has two-step verification); this also pairs the computer. The password and code
+        are only sent to the server, never logged or stored."""
+        auth = {"email": email.strip(), "password": password}
+        if code and code.strip():
+            auth["code"] = code.strip()[:32]
         return await self._pair(
             server_url,
             "/api/v1/devices/pair-password",
-            {"email": email.strip(), "password": password},
+            auth,
             device_name,
             errors=PASSWORD_ERRORS,
+            details=PASSWORD_401_DETAILS,
         )
 
     async def _pair(
@@ -184,6 +200,7 @@ class DeviceClient:
         device_name: str,
         *,
         errors: dict[int, tuple[str, str]] | None = None,
+        details: dict[str, tuple[str, str]] | None = None,
     ) -> str:
         base = check_server_url(server_url)
         key = Ed25519PrivateKey.generate()
@@ -200,20 +217,43 @@ class DeviceClient:
         async with self._http() as http:
             r = await http.post(f"{base}{path}", json=body)
         if r.status_code != 201:
+            if details and r.status_code == 401 and _detail(r) in details:
+                reason, message = details[_detail(r)]
+                raise PairingError(message, reason=reason, status=r.status_code)
             if errors and r.status_code in errors:
                 reason, message = errors[r.status_code]
                 raise PairingError(message, reason=reason, status=r.status_code)
             raise PairingError(
                 f"pairing failed ({r.status_code}): {_detail(r)}", status=r.status_code
             )
-        device_id = str(r.json()["device_id"])
+        answer = r.json()
+        device_id = str(answer["device_id"])
         self.runtime.credentials.save_private_key(key)
+        self.runtime.approvals.forget()
+        self.runtime.credentials.wipe_approval_key()
+        approval_key = answer.get("approval_key")
+        if isinstance(approval_key, str) and approval_key:
+            self.runtime.approvals.pin(approval_key)
         self._access_token = None
         s = self.runtime.store.settings
         s.server_url, s.device_id, s.device_name = base, device_id, name
         self.runtime.store.save()
         self.start()
         return device_id
+
+    async def ensure_approval_key(self) -> None:
+        """Fetch the server's approval-signing key with the device token and pin it on first
+        use. A different key from an already pinned one is refused (and logged loudly)."""
+        r, _ = await self._device_request("GET", "/api/v1/devices/approval-key")
+        if r.status_code != 200:
+            log.warning("could not fetch the approval key (HTTP %s)", r.status_code)
+            return
+        try:
+            key = str(r.json()["approval_key"])
+        except (ValueError, KeyError, TypeError):
+            log.warning("the server sent an invalid approval key response")
+            return
+        self.runtime.approvals.pin(key)
 
     async def token(self) -> str:
         s = self.runtime.store.settings
@@ -275,9 +315,7 @@ class DeviceClient:
         """A one-time URL that signs the workspace window in with a session bound to this device.
         Always returned on the server origin the user signed in to."""
         s = self.runtime.store.settings
-        r, _ = await self._device_request(
-            "POST", f"/api/v1/devices/{s.device_id}/session-handoff"
-        )
+        r, _ = await self._device_request("POST", f"/api/v1/devices/{s.device_id}/session-handoff")
         if r.status_code == 404:
             raise ServerError(
                 "The server does not support the desktop workspace yet (update the server)."
@@ -359,6 +397,12 @@ class DeviceClient:
                     max_size=8 * 1024 * 1024,
                 ) as ws:
                     self._ws, self.connected, backoff = ws, True, 1.0
+                    try:
+                        await self.ensure_approval_key()
+                    except Revoked:
+                        raise
+                    except Exception as exc:
+                        log.warning("approval key check failed: %s", exc)
                     await self.send_hello()
                     await self._session(ws)
             except Revoked:

@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+import secrets
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from PIL import Image
 
 
@@ -93,4 +101,56 @@ async def rt(env: dict[str, Path], fake_input: FakeInput):
     await runtime.aclose()
 
 
-APPROVED = {"_approval_id": "11111111-2222-3333-4444-555555555555"}
+# --- signed approvals (what the server attaches to an approved device call) -----------------
+SERVER_KEY = Ed25519PrivateKey.generate()
+TEST_DEVICE_ID = "5f0c6a8e-0000-4000-8000-00000000d0d0"
+
+
+def server_public_b64(key: Ed25519PrivateKey = SERVER_KEY) -> str:
+    return base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+
+
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def sign_approval(
+    tool: str,
+    data: dict[str, Any],
+    *,
+    device_id: str = TEST_DEVICE_ID,
+    aid: str | None = None,
+    exp: float | None = None,
+    key: Ed25519PrivateKey = SERVER_KEY,
+) -> str:
+    clean = {k: v for k, v in data.items() if not k.startswith("_")}
+    canonical = json.dumps(clean, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    payload = {
+        "v": 1,
+        "aid": aid or str(uuid.uuid4()),
+        "dev": device_id,
+        "tool": tool,
+        "in": digest,
+        "iat": int(time.time()),
+        "exp": int(exp if exp is not None else time.time() + 300),
+        "n": secrets.token_urlsafe(12),
+    }
+    body = _b64u(json.dumps(payload, separators=(",", ":")).encode())
+    return body + "." + _b64u(key.sign(body.encode()))
+
+
+def trust_test_server(rt: Any) -> None:
+    """Pair-like state for approval tests: a device id and the test server key pinned."""
+    if not rt.store.settings.device_id:
+        rt.store.settings.device_id = TEST_DEVICE_ID
+    rt.approvals.pin(server_public_b64())
+
+
+def approve(rt: Any, tool: str, data: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    """`data` plus a valid signed approval for this runtime."""
+    trust_test_server(rt)
+    return {
+        **data,
+        "_approval": sign_approval(tool, data, device_id=rt.store.settings.device_id, **kw),
+    }

@@ -27,6 +27,10 @@ dependencies = [
   "openpyxl>=3.1",
   "fpdf2>=2.7",
   "python-pptx>=1.0",
+  # Image handling used by fpdf2/python-pptx; 13.0 fixes the 12.x security advisories.
+  "pillow>=13.0.0; python_version >= '3.11'",
+  # QR code for setting up two-step verification (pure Python, no dependencies).
+  "segno>=1.6",
 ]
 
 [project.optional-dependencies]

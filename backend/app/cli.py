@@ -7,6 +7,9 @@ rotate-token-keys     Re-encrypt every stored OAuth token cache with the current
 verify-audit-chain    Check the audit log hash chain; exit code 1 if it is broken.
 login-link --email X  Print a single-use sign-in link (10 minutes; needs LINK_LOGIN_ENABLED=true).
 set-password --email X  Set a sign-in password (typed hidden, or one line on stdin).
+encrypt-documents     Encrypt stored document files written before encryption at rest (and
+                      re-encrypt every file with --rotate, after changing the key).
+reset-mfa --email X   Remove a user's two-step verification (they set it up again at sign-in).
 """
 
 from __future__ import annotations
@@ -116,7 +119,7 @@ async def set_password(email: str, password: str) -> str:
 
     settings = get_settings()
     address = normalise(email)
-    hashed = hash_password(password)
+    hashed = hash_password(password, email=address)
     async with get_sessionmaker()() as db:
         grant = await db.scalar(select(AccessGrant).where(AccessGrant.email == address))
         if grant is None:
@@ -153,6 +156,47 @@ async def verify_audit_chain() -> tuple[int, int | None]:
     return len(rows), verify_chain(rows)
 
 
+async def encrypt_documents(*, rotate: bool = False) -> dict[str, int]:
+    from app.db.models import Document
+    from app.documents import service
+
+    stats = {"encrypted": 0, "skipped": 0, "missing": 0, "failed": 0}
+    async with get_sessionmaker()() as db:
+        docs = list(await db.scalars(select(Document)))
+    for doc in docs:
+        try:
+            path = service.file_path(doc)
+            raw = path.read_bytes()
+        except (OSError, service.DocumentError):
+            stats["missing"] += 1
+            continue
+        if service.is_sealed(raw) and not rotate:
+            stats["skipped"] += 1
+            continue
+        try:
+            data = service.unseal(doc.storage_key, raw)
+            await service.write_file(doc.storage_key, data)
+            stats["encrypted"] += 1
+        except Exception as exc:  # noqa: BLE001 - report and continue
+            print(f"failed: document {doc.id}: {type(exc).__name__}", file=sys.stderr)
+            stats["failed"] += 1
+    return stats
+
+
+async def reset_mfa(email: str) -> str:
+    from app.auth.access import normalise
+    from app.auth.mfa import disable_mfa
+    from app.db.models import AccessGrant
+
+    async with get_sessionmaker()() as db:
+        grant = await db.scalar(select(AccessGrant).where(AccessGrant.email == normalise(email)))
+        if grant is None:
+            raise SystemExit("no such user")
+        disable_mfa(grant)
+        await db.commit()
+    return "two-step verification removed"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -166,6 +210,10 @@ def main(argv: list[str] | None = None) -> int:
     link.add_argument("--email", required=True)
     setpw = sub.add_parser("set-password", help="set a sign-in password (prompted, hidden)")
     setpw.add_argument("--email", help="asked for when omitted")
+    enc = sub.add_parser("encrypt-documents", help="encrypt stored document files")
+    enc.add_argument("--rotate", action="store_true", help="also re-encrypt encrypted files")
+    rmfa = sub.add_parser("reset-mfa", help="remove a user's two-step verification")
+    rmfa.add_argument("--email", help="asked for when omitted")
     args = parser.parse_args(argv)
 
     if args.command == "generate-kek":
@@ -194,6 +242,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "login-link":
         print(asyncio.run(make_login_link(args.email)))
         print("Valid for 10 minutes, works once.", file=sys.stderr)
+        return 0
+    if args.command == "encrypt-documents":
+        stats = asyncio.run(encrypt_documents(rotate=args.rotate))
+        print(" ".join(f"{k}={v}" for k, v in stats.items()))
+        return 1 if stats["failed"] else 0
+    if args.command == "reset-mfa":
+        email = args.email or input("Email: ").strip()
+        print(asyncio.run(reset_mfa(email)))
         return 0
     return 2  # pragma: no cover
 

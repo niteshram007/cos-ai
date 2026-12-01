@@ -49,6 +49,7 @@ services:
       resources: { limits: { cpus: "2", memory: 4g } }
     shm_size: 256m
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     networks: [internal]
 
   redis:
@@ -71,6 +72,7 @@ services:
     deploy:
       resources: { limits: { cpus: "1", memory: 1g } }
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     networks: [internal]
 
   migrate:
@@ -162,6 +164,7 @@ services:
     deploy:
       resources: { limits: { cpus: "1", memory: 256m } }
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     networks: [internal, edge]
 
   backup:
@@ -183,6 +186,7 @@ services:
     deploy:
       resources: { limits: { cpus: "0.5", memory: 512m } }
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     networks: [internal]
 
 networks:

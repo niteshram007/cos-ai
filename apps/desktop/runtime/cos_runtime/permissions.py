@@ -3,8 +3,10 @@
 - Folder sandbox: every path is resolved with realpath (so symlinks are followed) and must land
   inside a granted folder.
 - Autonomy per tool: off | ask | ask_once | auto. `unhinged` turns every non-floor tool into
-  auto. Floor tools always need an approval from the CEO (`_approval_id`) and can't be set
-  below "ask".
+  auto. Floor tools always need an approval from the CEO (a server-signed `_approval`, verified
+  by the runtime before `check` is called) and can't be set below "ask".
+- ask_once is remembered per (task, tool, scope). Navigation tools scope it to the web origin
+  (and app_open to the exact target), so each new site needs its own approval.
 """
 
 from __future__ import annotations
@@ -31,7 +33,9 @@ class PermissionEngine:
     def __init__(self, store: SettingsStore, tools: dict[str, Tool]) -> None:
         self.store = store
         self.tools = tools
-        self._approved: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._approved: OrderedDict[tuple[str, str, str], None] = OrderedDict()
+        # Web origins the agent may interact with, per task (opened with approval, or auto).
+        self._origins: OrderedDict[tuple[str, str], None] = OrderedDict()
 
     # --- folders -------------------------------------------------------------------
     @property
@@ -78,7 +82,23 @@ class PermissionEngine:
     def autonomy_map(self) -> dict[str, str]:
         return {name: self.level(name) for name in self.tools}
 
-    def check(self, name: str, task_id: str | None, approved: bool) -> None:
+    def single_use(self, name: str) -> bool:
+        """Approvals for this tool are consumed by one call (floor / ask)."""
+        return self.tools[name].floor or self.effective(name) == "ask"
+
+    def needs_approval(self, name: str, task_id: str | None, scope: str | None = None) -> bool:
+        level = self.effective(name)
+        if level == "off":
+            return False  # check() refuses
+        if self.tools[name].floor or level == "ask":
+            return True
+        if level == "auto":
+            return False
+        return task_id is None or (task_id, name, scope or "") not in self._approved
+
+    def check(
+        self, name: str, task_id: str | None, approved: bool, scope: str | None = None
+    ) -> None:
         if name not in self.tools:
             raise Refused(f"unknown tool '{name}'")
         level = self.effective(name)
@@ -90,16 +110,31 @@ class PermissionEngine:
             return
         if level == "auto":
             return
-        # ask_once: one approval per task unlocks the tool for the rest of that task.
-        key = (task_id or "-", name)
+        # ask_once: one approval per task (and scope) unlocks it for the rest of that task.
+        key = (task_id or "-", name, scope or "")
         if approved:
-            self._approved[key] = None
-            self._approved.move_to_end(key)
-            while len(self._approved) > self.MAX_REMEMBERED:
-                self._approved.popitem(last=False)
+            self._remember(self._approved, key)
             return
         if key not in self._approved or task_id is None:
-            raise Refused(f"'{name}' needs the CEO's approval once for this task")
+            where = f" ({scope})" if scope else ""
+            raise Refused(f"'{name}'{where} needs the CEO's approval once for this task")
+
+    def _remember(self, store: OrderedDict, key: tuple) -> None:  # type: ignore[type-arg]
+        store[key] = None
+        store.move_to_end(key)
+        while len(store) > self.MAX_REMEMBERED:
+            store.popitem(last=False)
+
+    # --- web origins ------------------------------------------------------------------
+    def allow_origin(self, task_id: str | None, origin: str) -> None:
+        self._remember(self._origins, (task_id or "-", origin))
+
+    def origin_allowed(self, task_id: str | None, origin: str) -> bool:
+        """May the agent type into / click on a page from this origin in this task? Yes when
+        the CEO approved opening it (or set browser_open to auto)."""
+        if "browser_open" in self.tools and self.effective("browser_open") == "auto":
+            return True
+        return (task_id or "-", origin) in self._origins
 
     def validate_settings(self, autonomy: dict[str, str]) -> dict[str, str]:
         cleaned: dict[str, str] = {}
