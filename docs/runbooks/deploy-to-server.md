@@ -281,9 +281,13 @@ The landing page detects the visitor's OS and offers the matching installer from
    scripts/build_desktop.sh https://172.16.5.123
    ```
 
+   (Windows: `scripts\build_desktop.ps1 -Server https://172.16.5.123`.) Step-by-step setup for
+   the Mac and Windows build machines, signing and smoke tests:
+   [desktop-build-macos-windows.md](desktop-build-macos-windows.md).
+
    This builds the runtime and the app, signs update packages with `~/.tauri/cos-updater.key`
-   (created on the first run; back it up, since every later version must be signed with the same
-   key), and points in-app updates at the server. The output is in
+   (copy it, with `cos-updater.key.pub`, from the machine that built the previous release; only
+   the very first release creates it, with `--new-key`), and points in-app updates at the server. The output is in
    `apps/desktop/src-tauri/target/release/bundle/`. Bump `version` in
    `apps/desktop/src-tauri/tauri.conf.json` before each new release. If you set up the
    GitHub Actions workflow (`.github/workflows/desktop-release.yml`), you can download the

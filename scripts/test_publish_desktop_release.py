@@ -80,6 +80,40 @@ class PublishTests(unittest.TestCase):
         updater = json.loads((self.out / "desktop" / "latest.json").read_text())
         self.assertEqual(set(updater["platforms"]) >= {"linux-x86_64", "windows-x86_64"}, True)
 
+    def test_stale_installers_from_older_builds_are_not_published(self) -> None:
+        # Production 0.5.0 shipped a 0.4.0 .deb left over in target/release/bundle/deb.
+        bundle = self.tmp / "bundle"
+        write(bundle / "appimage" / "Chief of Staff_0.5.0_amd64.AppImage")
+        write(bundle / "deb" / "Chief of Staff_0.4.0_amd64.deb")
+        write(bundle / "deb" / "Chief of Staff_0.4.0_amd64.deb.sig", "OLD")
+        write(bundle / "rpm" / "Chief of Staff-0.5.0-1.x86_64.rpm")
+        self.assertEqual(pub.main(["--version", "0.5.0", "--from", str(bundle), "--public-url", URL, "--out", str(self.out)]), 0)
+
+        linux = json.loads((self.out / "latest.json").read_text())["platforms"]["linux"]
+        labels = [a["label"] for a in linux.get("alternates", [])]
+        self.assertNotIn("Debian/Ubuntu (.deb)", labels)
+        self.assertIn("Fedora/RHEL (.rpm)", labels)
+        self.assertFalse((self.out / "0.5.0" / "Chief of Staff_0.4.0_amd64.deb").exists())
+
+    def test_version_match_is_exact(self) -> None:
+        self.assertTrue(pub.built_for_other_version("Chief of Staff_0.5.10_x64-setup.exe", "0.5.1"))
+        self.assertFalse(pub.built_for_other_version("Chief of Staff_0.5.1_x64-setup.exe", "0.5.1"))
+        self.assertFalse(pub.built_for_other_version("Chief of Staff_0.6.0-beta.1_aarch64.dmg", "0.6.0-beta.1"))
+        self.assertTrue(pub.built_for_other_version("Chief of Staff_0.6.0_aarch64.dmg", "0.6.0-beta.1"))
+        self.assertFalse(pub.built_for_other_version("Chief of Staff.app.tar.gz", "0.5.1"))
+
+    def test_macos_build_with_arch_named_update_package(self) -> None:
+        mac = self.tmp / "mac"
+        write(mac / "dmg" / "Chief of Staff_0.5.1_aarch64.dmg")
+        write(mac / "macos" / "Chief of Staff_0.5.1_aarch64.app.tar.gz")
+        write(mac / "macos" / "Chief of Staff_0.5.1_aarch64.app.tar.gz.sig", "M")
+        pub.main(["--version", "0.5.1", "--from", str(mac), "--public-url", URL, "--out", str(self.out)])
+
+        macos = json.loads((self.out / "latest.json").read_text())["platforms"]["macos"]
+        self.assertEqual(macos["label"], "Apple silicon (.dmg)")
+        updater = json.loads((self.out / "desktop" / "latest.json").read_text())
+        self.assertEqual(updater["platforms"]["darwin-aarch64"]["signature"], "M")
+
     def test_nothing_to_publish(self) -> None:
         (self.tmp / "empty").mkdir()
         self.assertEqual(pub.main(["--version", "0.1.0", "--from", str(self.tmp / "empty"), "--public-url", URL, "--out", str(self.out)]), 1)

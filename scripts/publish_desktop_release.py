@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -39,7 +40,22 @@ from make_release_manifests import (  # noqa: E402
 )
 
 
-def collect(sources: list[Path]) -> tuple[list[Path], dict[str, Path]]:
+VERSION_TOKEN = re.compile(r"(?<![0-9.])\d+\.\d+\.\d+(?![0-9])")
+
+
+def built_for_other_version(name: str, version: str) -> bool:
+    """True when the file name carries a version and it isn't `version`.
+
+    Tauri never cleans target/release/bundle, so an older build's installer (e.g. a 0.4.0 .deb)
+    sits next to the new one and must not be published under the new version. Names without a
+    version (Tauri's macOS `Chief of Staff.app.tar.gz`) are kept.
+    """
+    if re.search(rf"(?<![0-9A-Za-z.]){re.escape(version)}(?![0-9A-Za-z])", name):
+        return False
+    return bool(VERSION_TOKEN.search(name))
+
+
+def collect(sources: list[Path], version: str) -> tuple[list[Path], dict[str, Path]]:
     installers: dict[str, Path] = {}
     sigs: dict[str, Path] = {}
     for src in sources:
@@ -47,6 +63,10 @@ def collect(sources: list[Path]) -> tuple[list[Path], dict[str, Path]]:
             raise SystemExit(f"--from {src}: no such directory")
         files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())
         for f in files:
+            if built_for_other_version(f.name.removesuffix(".sig"), version):
+                if not f.name.endswith(".sig"):
+                    print(f"  skipping {f.name}: not built for v{version}", file=sys.stderr)
+                continue
             if f.name.endswith(".sig"):
                 sigs[f.name] = f
             elif kind_of(f.name):
@@ -88,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     version = args.version.removeprefix("v")
-    installers, sig_files = collect(args.sources)
+    installers, sig_files = collect(args.sources, version)
     if not installers:
         print("No installers found. Build them with `make desktop-build` on each OS first.", file=sys.stderr)
         return 1

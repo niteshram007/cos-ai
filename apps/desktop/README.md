@@ -120,7 +120,9 @@ The first local `cargo` build writes `src-tauri/Cargo.lock` — commit it.
 
 ## Releases and signing
 
-See [docs/runbooks/desktop-release.md](../../docs/runbooks/desktop-release.md) and
+Self-hosted releases (macOS, Windows and Linux built by hand and published to the server):
+[docs/runbooks/desktop-build-macos-windows.md](../../docs/runbooks/desktop-build-macos-windows.md).
+GitHub Actions releases: see [docs/runbooks/desktop-release.md](../../docs/runbooks/desktop-release.md) and
 [docs/runbooks/code-signing.md](../../docs/runbooks/code-signing.md). The workflow is
 `.github/workflows/desktop-release.yml` (tag `desktop-v<semver>`).
 

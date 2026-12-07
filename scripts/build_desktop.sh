@@ -1,53 +1,124 @@
 #!/usr/bin/env bash
-# Build signed desktop installers for this OS (Linux or macOS; Windows: build_desktop.ps1),
+# Build desktop installers for this OS (Linux or macOS; Windows: build_desktop.ps1),
 # pointed at your server, ready for deploy.sh release.
 #
-#   scripts/build_desktop.sh https://172.16.5.123
-#   scripts/deploy.sh release --version 0.1.0 --from apps/desktop/src-tauri/target/release/bundle
+#   scripts/build_desktop.sh https://172.16.5.123 [--new-key]
+#   scripts/deploy.sh release --version 0.5.1 --from apps/desktop/src-tauri/target/release/bundle
 #
-# - Builds the Python runtime sidecar, then the Tauri app.
-# - Signs update packages with ~/.tauri/cos-updater.key (created on first run; keep it safe:
-#   later versions must be signed with the same key or installed apps will refuse the update).
+# Runbook: docs/runbooks/desktop-build-macos-windows.md
+#
+# - Builds the Python runtime sidecar, then the Tauri app, for this machine's CPU
+#   (an Apple silicon Mac builds the Apple silicon app; an Intel Mac builds the Intel app).
+# - Update packages are signed with ~/.tauri/cos-updater.key. Every platform must use the SAME key
+#   (copy it from the PC that built the previous release). If it is missing the build still works
+#   but in-app updates are off for it; pass --new-key only for the very first release ever.
 # - Points the in-app updater at <server>/releases/desktop/latest.json.
+# - macOS: signs with $APPLE_SIGNING_IDENTITY (Developer ID; notarizes when APPLE_ID,
+#   APPLE_PASSWORD and APPLE_TEAM_ID are set too). Without it the app is ad-hoc signed: it runs,
+#   but users must allow it once in System Settings > Privacy & Security ("Open Anyway").
 # Bump "version" in apps/desktop/src-tauri/tauri.conf.json before building a new release.
 set -euo pipefail
 
-SERVER="${1:?usage: scripts/build_desktop.sh <server URL, e.g. https://172.16.5.123>}"
+SERVER="${1:?usage: scripts/build_desktop.sh <server URL, e.g. https://172.16.5.123> [--new-key]}"
 SERVER="${SERVER%/}"
+NEW_KEY=0
+[[ "${2:-}" == "--new-key" ]] && NEW_KEY=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
 KEY="$HOME/.tauri/cos-updater.key"
+BUNDLE="apps/desktop/src-tauri/target/release/bundle"
+OS="$(uname -s)"
 
-command -v cargo >/dev/null || { echo "Rust is not installed (see apps/desktop/README.md)" >&2; exit 1; }
+die() { echo "error: $*" >&2; exit 1; }
 cd "$ROOT"
 
-if [[ ! -f "$KEY" ]]; then
+# ---- Prerequisites (checked up front so a long build doesn't fail halfway)
+command -v cargo >/dev/null || die "Rust is not installed: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+command -v node >/dev/null || die "Node.js 20+ is not installed (https://nodejs.org or: brew install node@20)"
+node_major="$(node -p 'process.versions.node.split(".")[0]')"
+(( node_major >= 20 )) || die "Node.js $node_major found; 20 or newer is needed"
+rust_minor="$(rustc --version | sed -E 's/^rustc 1\.([0-9]+).*/\1/')"
+(( rust_minor >= 90 )) || die "Rust 1.$rust_minor found; 1.90 or newer is needed (rustup update stable)"
+[[ "$OS" == Darwin ]] && { xcode-select -p >/dev/null 2>&1 || die "Xcode command line tools are missing: xcode-select --install"; }
+
+# The runtime needs Python 3.10+. macOS ships 3.9 as python3, so look for a newer one first.
+PY=""
+for cand in python3.13 python3.12 python3.11 python3.10 python3; do
+  if command -v "$cand" >/dev/null && "$cand" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    PY="$cand"; break
+  fi
+done
+[[ -n "$PY" ]] || die "Python 3.10+ is not installed (macOS: brew install python@3.12, or the python.org installer)"
+
+VERSION="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' apps/desktop/src-tauri/tauri.conf.json)"
+echo "==> Building COS AI desktop v$VERSION for $OS/$(uname -m) with $PY ($("$PY" -V 2>&1))"
+
+# ---- JavaScript dependencies and the runtime's venv
+[[ -d node_modules ]] || npm ci --no-audit --no-fund
+if [[ ! -f "$KEY" && $NEW_KEY == 1 ]]; then
   mkdir -p "$(dirname "$KEY")" && chmod 700 "$(dirname "$KEY")"
   npx -w @cos/desktop tauri signer generate --ci -p "" -w "$KEY" >/dev/null
   chmod 600 "$KEY"
-  echo "Created the update signing key at $KEY. Back it up somewhere safe."
+  echo "Created the update signing key at $KEY. Back it up and copy it to the other build machines."
+fi
+SIGNED=0
+if [[ -f "$KEY" && -f "$KEY.pub" ]]; then
+  SIGNED=1
+else
+  echo "warning: no update signing key at $KEY: building WITHOUT in-app updates." >&2
+  echo "         Copy cos-updater.key and cos-updater.key.pub from the previous build PC to ~/.tauri/" >&2
+  echo "         (or pass --new-key if this is the first release ever)." >&2
 fi
 
-case "$(uname -s)" in
+RUNTIME_VENV="apps/desktop/runtime/.venv"
+if [[ -x "$RUNTIME_VENV/bin/python" ]] && ! "$RUNTIME_VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+  echo "==> Recreating $RUNTIME_VENV (it was made with Python < 3.10)"
+  rm -rf "$RUNTIME_VENV"
+fi
+if [[ ! -x "$RUNTIME_VENV/bin/python" ]]; then
+  "$PY" -m venv "$RUNTIME_VENV"
+  "$RUNTIME_VENV/bin/pip" install --quiet --upgrade pip
+  "$RUNTIME_VENV/bin/pip" install --quiet -e "apps/desktop/runtime[build]"
+  if [[ "$OS" == Linux ]]; then
+    "$RUNTIME_VENV/bin/pip" install --quiet --no-deps "pynput>=1.7"
+  fi
+fi
+
+# ---- Tauri config override for this build
+case "$OS" in
   Linux) targets='["appimage", "deb"]' ;;
   Darwin) targets='["app", "dmg"]' ;;
-  *) targets='["nsis", "msi"]' ;;
+  *) die "unsupported OS $OS (Windows: scripts/build_desktop.ps1)" ;;
 esac
+# Developer ID signing when configured; otherwise ad-hoc ("-") so the bundle and the sidecar carry
+# a valid signature (unsigned arm64 apps downloaded from a browser are reported as "damaged").
+mac_identity="${APPLE_SIGNING_IDENTITY:--}"
+if [[ "$OS" == Darwin && "$mac_identity" == "-" ]]; then
+  echo "warning: APPLE_SIGNING_IDENTITY is not set: the app is ad-hoc signed, not notarized." >&2
+fi
 
-override="$(mktemp --suffix=.json 2>/dev/null || mktemp)"
-trap 'rm -f "$override"' EXIT
-python3 - "$override" "$SERVER" "$(cat "$KEY.pub")" "$targets" <<'EOF'
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+override="$work/override.json"
+pubkey=""
+[[ $SIGNED == 1 ]] && pubkey="$(cat "$KEY.pub")"
+"$PY" - "$override" "$SERVER" "$pubkey" "$targets" "$OS" "$mac_identity" <<'EOF'
 import json, sys
-path, server, pubkey, targets = sys.argv[1:]
-json.dump({
-    "bundle": {"createUpdaterArtifacts": True, "targets": json.loads(targets)},
-    "plugins": {"updater": {"pubkey": pubkey, "endpoints": [f"{server}/releases/desktop/latest.json"]}},
-}, open(path, "w"))
+path, server, pubkey, targets, os_name, identity = sys.argv[1:]
+cfg = {
+    "bundle": {"createUpdaterArtifacts": bool(pubkey), "targets": json.loads(targets)},
+    "plugins": {"updater": {"endpoints": [f"{server}/releases/desktop/latest.json"]}},
+}
+if pubkey:
+    cfg["plugins"]["updater"]["pubkey"] = pubkey
+if os_name == "Darwin":
+    cfg["bundle"]["macOS"] = {"signingIdentity": identity}
+json.dump(cfg, open(path, "w"))
 EOF
 
 # On Linux the AppImage bundler downloads helper tools from GitHub with a short timeout; fetch
 # them into Tauri's cache first so a slow connection doesn't fail the build.
-if [[ "$(uname -s)" == Linux ]]; then
+if [[ "$OS" == Linux ]]; then
   cache="$HOME/.cache/tauri"
   mkdir -p "$cache"
   fetch() { [[ -s "$cache/$1" ]] || { curl -fsSL --retry 3 -o "$cache/$1.part" "$2" && mv "$cache/$1.part" "$cache/$1" && chmod 770 "$cache/$1"; }; }
@@ -56,24 +127,34 @@ if [[ "$(uname -s)" == Linux ]]; then
   fetch linuxdeploy-plugin-appimage.AppImage https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
 fi
 
-# Fresh machine (e.g. a Mac building for the first time): dependencies and the runtime's venv.
-[[ -d node_modules ]] || npm ci --no-audit --no-fund
-RUNTIME_VENV="apps/desktop/runtime/.venv"
-if [[ ! -x "$RUNTIME_VENV/bin/python" ]]; then
-  python3 -m venv "$RUNTIME_VENV"
-  "$RUNTIME_VENV/bin/pip" install --quiet --upgrade pip
-  "$RUNTIME_VENV/bin/pip" install --quiet -e "apps/desktop/runtime[build]"
-  if [[ "$(uname -s)" == Linux ]]; then
-    "$RUNTIME_VENV/bin/pip" install --quiet --no-deps "pynput>=1.7"
-  fi
+# ---- Build. Old installers are removed first: Tauri never cleans the bundle folder, and a stale
+# installer from an earlier version must not end up in this release.
+rm -rf "$BUNDLE"
+make desktop-sidecar
+if [[ $SIGNED == 1 ]]; then
+  TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
+    npm run build -w @cos/desktop -- --config "$override"
+else
+  npm run build -w @cos/desktop -- --config "$override"
 fi
 
-make desktop-sidecar
-TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
-  npm run build -w @cos/desktop -- --config "$override"
+# Tauri names the macOS update package "Chief of Staff.app.tar.gz" (no version or CPU), so the
+# release tooling can't tell Apple silicon from Intel. Give it the same suffix as the .dmg.
+if [[ "$OS" == Darwin ]]; then
+  case "$(uname -m)" in arm64) arch=aarch64 ;; *) arch=x64 ;; esac
+  for f in "$BUNDLE"/macos/*.app.tar.gz "$BUNDLE"/macos/*.app.tar.gz.sig; do
+    [[ -e "$f" ]] || continue
+    base="$(basename "$f")"
+    mv "$f" "$BUNDLE/macos/${base/.app.tar.gz/_${VERSION}_${arch}.app.tar.gz}"
+  done
+  # Verify the signature the app ships with (catches a broken sidecar signature before release).
+  for app in "$BUNDLE"/macos/*.app; do
+    codesign --verify --deep --strict "$app" && echo "codesign: $app verified"
+  done
+fi
 
 echo
-echo "Installers:"
-find apps/desktop/src-tauri/target/release/bundle -maxdepth 2 -type f \
-  \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.app.tar.gz' \) -print
-echo "Publish: scripts/deploy.sh release --version <version> --from apps/desktop/src-tauri/target/release/bundle"
+echo "Installers (v$VERSION):"
+find "$BUNDLE" -maxdepth 2 -type f \
+  \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.sig' \) -print
+echo "Publish: scripts/deploy.sh release --version $VERSION --from $BUNDLE"
