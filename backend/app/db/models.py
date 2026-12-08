@@ -716,3 +716,79 @@ class Recording(UUIDPk, Timestamps, Base):
     )
     error: Mapped[str | None] = mapped_column(Text)
     audio_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MeetingShare(UUIDPk, Base):
+    """A meeting report the owner shared with a colleague who attended the meeting. The
+    grantee sees a read-only report (digest, and the transcript if included) under "Shared
+    with me"; never the audio or the owner's prep notes. Revoking keeps the row for audit."""
+
+    __tablename__ = "meeting_shares"
+    __table_args__ = (
+        UniqueConstraint("meeting_id", "grantee_email", name="uq_meeting_shares_grantee"),
+        Index("ix_meeting_shares_grantee", "grantee_email"),
+    )
+
+    meeting_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("meetings.id", ondelete="CASCADE"), nullable=False
+    )
+    owner_principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    grantee_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    include_transcript: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApiToken(UUIDPk, Base):
+    """A personal access token for the read-only external API and the MCP server. Only the
+    SHA-256 of the token is stored; the token itself is shown once, at creation."""
+
+    __tablename__ = "api_tokens"
+    __table_args__ = (Index("ix_api_tokens_principal", "principal_id"),)
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    # "read" (digests, commitments, search) and optionally "transcripts" (full transcript text)
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(String(32)), default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Webhook(UUIDPk, Base):
+    """An outbound webhook: COS AI posts an event (meeting notes ready, weekly digest) to the
+    URL, signed with HMAC-SHA256. Off unless OUTBOUND_WEBHOOKS_ENABLED (data leaves the
+    server). The signing secret is envelope-encrypted."""
+
+    __tablename__ = "webhooks"
+    __table_args__ = (Index("ix_webhooks_principal", "principal_id"),)
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # The URL is a credential for Slack (its path is the secret): stored sealed, cleared on
+    # delete; only the host is kept in clear for display and audit.
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    url_sealed: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # json (signed JSON event) | slack (Slack incoming-webhook message)
+    format: Mapped[str] = mapped_column(String(16), default="json", nullable=False)
+    events: Mapped[list[str]] = mapped_column(ARRAY(String(64)), default=list, nullable=False)
+    secret: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_status: Mapped[str | None] = mapped_column(String(64))

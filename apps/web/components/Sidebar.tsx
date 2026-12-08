@@ -32,6 +32,9 @@ import {
 type NavItem = { href: string; label: string; icon: (p: { className?: string }) => React.ReactNode };
 
 export const NAV: NavItem[] = [
+  // Meetings works without Microsoft 365 too: desktop recordings and uploads land there.
+  { href: "/app/meetings", label: "Meetings", icon: IconMeetings },
+  { href: "/app/shared", label: "Shared with me", icon: IconMeetings },
   { href: "/app/library", label: "Library", icon: IconLibrary },
   { href: "/app/memory", label: "Memory", icon: IconMemory },
   { href: "/app/reports", label: "Reports", icon: IconReport },
@@ -41,7 +44,6 @@ export const NAV: NavItem[] = [
 export const ADMIN: NavItem = { href: "/app/admin", label: "Admin", icon: IconAdmin };
 export const MICROSOFT: NavItem[] = [
   { href: "/app/today", label: "Today", icon: IconToday },
-  { href: "/app/meetings", label: "Meetings", icon: IconMeetings },
   { href: "/app/commitments", label: "Commitments", icon: IconCommitments },
 ];
 

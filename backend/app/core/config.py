@@ -138,6 +138,16 @@ class Settings(BaseSettings):
     # follow retention_days like every other item.
     recording_audio_retention_days: int = 30
 
+    # --- Integrations (master plan phase 5) -----------------------------------
+    # Personal API tokens: read-only external API (/api/v1/ext/*) and MCP server (/api/v1/mcp).
+    # Off until an administrator turns them on: like webhooks, they let data leave the server.
+    api_tokens_enabled: bool = False
+    api_token_rate_per_minute: int = 120
+    # Outbound webhooks send meeting notes off this server: off until an administrator turns
+    # them on. Private/loopback/link-local hosts are refused unless explicitly allowed.
+    outbound_webhooks_enabled: bool = False
+    webhook_allow_private_hosts: bool = False
+
     # --- Intelligence (Phase 3) -------------------------------------------------
     extraction_enabled: bool = True
     # Only items this recent are sent for LLM extraction (bounds backfill cost).

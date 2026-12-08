@@ -70,6 +70,9 @@ function install(): void {
       Object.defineProperty(rec, "elapsed_seconds", { enumerable: true, get: () => Math.floor((Date.now() - started) / 1000) });
       return ok((status.recording = rec));
     }
+    if (method === "POST" && path === "/recording/catch-up") return ok({ job_id: "demo-job" });
+    if (method === "GET" && path.startsWith("/recording/catch-up"))
+      return ok({ status: "done", summary: "- Discussing the Q1 plan\n- Ravi asked you about hiring timelines" });
     if (method === "POST" && (path === "/recording/stop" || path === "/recording/cancel"))
       return ok((status.recording = { recording: false, pending_chunks: 0, error: null }));
     if (method === "POST" && path === "/unpair") return ok((status.paired = false, { ok: true }));

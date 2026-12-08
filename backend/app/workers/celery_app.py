@@ -43,8 +43,12 @@ celery_app.conf.update(
         "tasks.run": {"queue": "agent"},
         # Speech-to-text runs only in the transcriber service (heavy, one at a time).
         "recordings.transcribe": {"queue": "transcribe"},
+        "recordings.catch_up": {"queue": "transcribe"},
         "recordings.sweep": {"queue": "maintenance"},
         "recordings.purge_audio": {"queue": "maintenance"},
+        "reports.weekly_due": {"queue": "agent"},
+        "followthrough.run": {"queue": "agent"},
+        "webhooks.dispatch": {"queue": "maintenance"},
     },
     task_acks_late=True,  # redeliver if a worker dies mid-task; tasks must be idempotent
     task_reject_on_worker_lost=True,
@@ -65,6 +69,8 @@ celery_app.conf.update(
         "meeting-digest-sweep": {"task": "intel.digest_sweep", "schedule": 15 * 60},
         "daily-briefs": {"task": "intel.daily_briefs", "schedule": 10 * 60},
         "daily-reports": {"task": "reports.due", "schedule": 10 * 60},
+        "weekly-digests": {"task": "reports.weekly_due", "schedule": 30 * 60},
+        "follow-through": {"task": "followthrough.run", "schedule": 30 * 60},
         "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
         "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
         "recordings-sweep": {"task": "recordings.sweep", "schedule": 10 * 60},

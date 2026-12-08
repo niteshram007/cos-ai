@@ -124,7 +124,61 @@ export type Citation = {
   subject: string | null;
   occurred_at: string;
   web_link: string | null;
+  /** Where it opens in this app, e.g. a meeting page at the cited moment ("…#t=750"). */
+  app_link?: string | null;
   author: string | null;
+};
+
+export type ApiTokenInfo = {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  created_at: string | null;
+  expires_at: string | null;
+  last_used_at: string | null;
+};
+
+export type WebhookInfo = {
+  id: string;
+  name: string;
+  /** Only the host: the full URL is a credential (Slack) and is never sent back. */
+  host: string;
+  format: "json" | "slack";
+  events: string[];
+  last_sent_at: string | null;
+  last_status: string | null;
+};
+
+export type Integrations = {
+  tokens: ApiTokenInfo[];
+  webhooks: WebhookInfo[];
+  api_tokens_enabled: boolean;
+  webhooks_enabled: boolean;
+  webhook_events: string[];
+  mcp_url: string;
+};
+
+export type MeetingShare = { id: string; email: string; include_transcript: boolean; created_at: string | null };
+
+export type SharedReportSummary = {
+  id: string;
+  subject: string | null;
+  start: string;
+  owner: string;
+  has_digest: boolean;
+  include_transcript: boolean;
+};
+
+export type SharedReport = {
+  id: string;
+  subject: string | null;
+  start: string;
+  end: string | null;
+  owner: string;
+  attendees: (string | null)[];
+  digest: Omit<MeetingDigest, "follow_up_email"> | null;
+  transcripts: { id: string; text: string }[];
 };
 
 export type ChatMessage = {
@@ -261,6 +315,10 @@ export type PrepPack = {
   open_items: { description: string; source_id: string | null }[];
   talking_points: string[];
   risks: string[];
+  /** Recurring meetings: the previous session in one or two sentences. */
+  last_time?: string | null;
+  /** Recurring meetings: action items and questions still open from last time. */
+  carried_over?: string[];
   sources?: Record<string, Citation>;
 };
 
@@ -270,6 +328,9 @@ export type MeetingDigest = {
   action_items: { owner_name: string | null; owner_is_ceo: boolean; description: string; due_date: string | null }[];
   open_questions: string[];
   follow_up_email: { subject: string; body: string };
+  /** Topics in order with the transcript timestamp where each starts (digests from 2026-12-08). */
+  chapters?: { start: string; title: string }[];
+  key_questions?: { question: string; answered: boolean; answer: string | null }[];
 };
 
 export type MeetingDetail = MeetingSummary & {
@@ -287,6 +348,9 @@ export type MeetingDetail = MeetingSummary & {
     recording_id?: string | null;
   }[];
   recordings?: Recording[];
+  /** Only for the meeting's owner, and only after they turned analytics on. */
+  analytics?: MeetingAnalytics | null;
+  analytics_enabled?: boolean;
   related: (Citation & { snippet: string })[];
 };
 
@@ -364,6 +428,42 @@ export type Preferences = {
   brief_time: string | null;
   vip_emails: string[];
   brief_email: boolean;
+  /** Meeting analytics + private speaking coach (off until turned on). */
+  meeting_analytics?: boolean;
+  /** Cost of one attendee-hour for "meeting cost"; 0 hides it. */
+  meeting_hourly_cost?: number;
+};
+
+export type MeetingAnalytics = {
+  speakers: {
+    speaker: string;
+    talk_seconds: number;
+    talk_share: number;
+    words: number;
+    words_per_minute: number | null;
+    turns: number;
+    questions: number;
+    longest_turn_seconds: number;
+  }[];
+  meeting: {
+    duration_minutes: number;
+    speakers: number;
+    questions: number;
+    longest_monologue: { speaker: string; seconds: number };
+    late_start_minutes?: number;
+    cost?: number;
+    cost_people?: number;
+  };
+  coach: {
+    speaker: string;
+    talk_share: number;
+    words_per_minute: number | null;
+    fillers_per_100_words: number;
+    fillers: Record<string, number>;
+    questions_asked: number;
+    longest_turn_seconds: number;
+    tips: string[];
+  } | null;
 };
 
 export type TeamsListing = {
@@ -451,7 +551,7 @@ export type Device = {
 };
 
 // --- Reports and usage ------------------------------------------------------------------
-export type ReportKind = "morning" | "afternoon" | "manual";
+export type ReportKind = "morning" | "afternoon" | "manual" | "weekly";
 
 export type ReportStats = {
   completed_tasks: number;
@@ -460,6 +560,11 @@ export type ReportStats = {
   conversations: number;
   documents_created: number;
   memories_added: number;
+  // Weekly meetings digest
+  meetings?: number;
+  decisions?: number;
+  open_actions?: number;
+  overdue?: number;
 };
 
 export type Report = {
@@ -749,6 +854,46 @@ export const api = {
   meetings: (when: "upcoming" | "past", days = 7) =>
     request<{ meetings: MeetingSummary[] }>(`/api/v1/meetings?when=${when}&days=${days}`),
   meeting: (id: string) => request<MeetingDetail>(`/api/v1/meetings/${id}`),
+  integrations: () => request<Integrations>("/api/v1/integrations"),
+  createToken: (name: string, scopes: string[], days = 90) =>
+    request<ApiTokenInfo & { token: string }>("/api/v1/integrations/tokens", {
+      method: "POST",
+      body: JSON.stringify({ name, scopes, days }),
+    }),
+  revokeToken: (id: string) => request<{ revoked: boolean }>(`/api/v1/integrations/tokens/${id}`, { method: "DELETE" }),
+  createWebhook: (w: { name: string; url: string; format: "json" | "slack"; events: string[] }) =>
+    request<WebhookInfo & { secret: string }>("/api/v1/integrations/webhooks", { method: "POST", body: JSON.stringify(w) }),
+  deleteWebhook: (id: string) => request<{ deleted: boolean }>(`/api/v1/integrations/webhooks/${id}`, { method: "DELETE" }),
+  testWebhook: (id: string) =>
+    request<{ status: number | null; result: string }>(`/api/v1/integrations/webhooks/${id}/test`, { method: "POST" }),
+  /** 409 with detail "confirm_address:<email>" means: ask the user to type the address, then call again with it. */
+  remindCommitment: (id: string, confirmEmail?: string) =>
+    request<{ approval_id: string; to: string[] }>(`/api/v1/commitments/${id}/remind`, {
+      method: "POST",
+      body: JSON.stringify(confirmEmail ? { confirm_email: confirmEmail } : {}),
+    }),
+  followThrough: (id: string, opts: { recap?: boolean; next_meeting?: boolean; start?: string; end?: string } = {}) =>
+    request<{
+      queued: { kind: "recap" | "next_meeting"; approval_id: string; to: string[]; start?: string }[];
+      skipped: { kind: string; reason: string }[];
+    }>(`/api/v1/meetings/${id}/follow-through`, { method: "POST", body: JSON.stringify(opts) }),
+  meetingShares: (id: string) =>
+    request<{ shares: MeetingShare[]; can_share_with: string[] }>(`/api/v1/meetings/${id}/shares`),
+  shareMeeting: (id: string, opts: { emails?: string[]; include_transcript?: boolean } = {}) =>
+    request<{ shared_with: string[]; shares: MeetingShare[] }>(`/api/v1/meetings/${id}/shares`, {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
+  revokeShare: (id: string, shareId: string) =>
+    request<{ revoked: boolean }>(`/api/v1/meetings/${id}/shares/${shareId}`, { method: "DELETE" }),
+  sharedWithMe: () => request<{ shared: SharedReportSummary[] }>("/api/v1/shared"),
+  sharedReport: (shareId: string) => request<SharedReport>(`/api/v1/shared/${shareId}`),
+  /** Queue the digest's follow-up email to internal attendees; it waits in Approvals. */
+  proposeRecap: (id: string, opts: { subject?: string; body?: string; to?: string[] } = {}) =>
+    request<{ approval_id: string; to: string[]; warnings: string[] }>(`/api/v1/meetings/${id}/recap`, {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
   generatePrep: (id: string) =>
     request<{ prep: PrepPack }>(`/api/v1/meetings/${id}/prep`, { method: "POST" }),
   teamsChannels: () => request<TeamsListing>("/api/v1/teams/channels"),
@@ -821,6 +966,8 @@ export const api = {
   reports: (limit = 30) => request<{ reports: Report[] }>(`/api/v1/reports?limit=${limit}`),
   report: (id: string) => request<Report>(`/api/v1/reports/${encodeURIComponent(id)}`),
   generateReport: () => request<Report>("/api/v1/reports/generate", { method: "POST" }),
+  /** This week's meetings digest, now (one per week; replaces an earlier one). */
+  generateWeekly: () => request<Report>("/api/v1/reports/weekly", { method: "POST" }),
 
   // Admin
   adminUsers: () => request<{ users: AccessUser[]; me: string }>("/api/v1/admin/users"),

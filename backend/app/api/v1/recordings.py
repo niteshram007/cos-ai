@@ -29,6 +29,7 @@ from app.workers.celery_app import celery_app
 log = logging.getLogger(__name__)
 
 TASK_TRANSCRIBE = "recordings.transcribe"
+TASK_CATCH_UP = "recordings.catch_up"
 # Multipart uploads are spooled to the API container's /tmp (tmpfs, i.e. memory) first.
 UPLOAD_MAX_BYTES = 200 * 1024 * 1024
 UPLOAD_PART_BYTES = 4 * 1024 * 1024
@@ -159,6 +160,78 @@ async def complete(
     return service.view(rec)
 
 
+async def _forget_catch_up(redis: Any, recording_id: uuid.UUID) -> None:
+    """A discarded recording leaves no catch-up transcript behind in Redis."""
+    job = await redis.get(f"catchup-active:{recording_id}")
+    keys = [f"catchup-active:{recording_id}"] + ([f"catchup:{job}"] if job else [])
+    await redis.delete(*keys)
+
+
+class CatchUpIn(BaseModel):
+    minutes: int = Field(default=5, ge=1, le=15)
+
+
+@device_router.post("/{recording_id}/catch-up", status_code=status.HTTP_202_ACCEPTED)
+async def catch_up(
+    recording_id: uuid.UUID, body: CatchUpIn, request: Request, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    """ "What did I miss?" during a recording: transcribe and summarise the last few minutes
+    uploaded so far. Runs on the transcription queue; poll GET /catch-up/{job_id}."""
+    import json
+
+    device = await _device(request, db, redis)
+    rec = await _device_recording(db, device, recording_id)
+    if rec.status != "recording" or not rec.chunks:
+        raise HTTPException(status.HTTP_409_CONFLICT, "nothing recorded yet")
+    job_id = str(uuid.uuid4())
+    # One at a time per recording: each request is minutes of speech-to-text on the single
+    # transcription worker. The worker clears this key when it finishes.
+    if not await redis.set(f"catchup-active:{rec.id}", job_id, nx=True, ex=15 * 60):
+        raise HTTPException(status.HTTP_409_CONFLICT, "already catching you up; one moment")
+    await redis.set(
+        f"catchup:{job_id}",
+        json.dumps(
+            {
+                "status": "queued",
+                "principal_id": str(device.principal_id),
+                "recording_id": str(rec.id),
+            }
+        ),
+        ex=60 * 60,
+    )
+    import anyio
+
+    try:
+        await anyio.to_thread.run_sync(
+            lambda: celery_app.send_task(
+                TASK_CATCH_UP,
+                kwargs={"recording_id": str(rec.id), "job_id": job_id, "minutes": body.minutes},
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        await redis.delete(f"catchup-active:{rec.id}", f"catchup:{job_id}")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "the server is busy; try again"
+        ) from exc
+    return {"job_id": job_id}
+
+
+@device_router.get("/catch-up/{job_id}")
+async def catch_up_result(
+    job_id: uuid.UUID, request: Request, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    import json
+
+    device = await _device(request, db, redis)
+    raw = await redis.get(f"catchup:{job_id}")
+    data = json.loads(raw) if raw else None
+    if not data or data.get("principal_id") != str(device.principal_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    data.pop("principal_id", None)
+    data.pop("recording_id", None)
+    return data
+
+
 @device_router.delete("/{recording_id}")
 async def device_delete(
     recording_id: uuid.UUID, request: Request, db: DbDep, redis: RedisDep
@@ -166,6 +239,7 @@ async def device_delete(
     """Discard a recording from the desktop (the user cancelled it)."""
     device = await _device(request, db, redis)
     rec = await _device_recording(db, device, recording_id)
+    await _forget_catch_up(redis, rec.id)
     if rec.status != "deleted":
         await service.delete_recording(
             db, rec, actor_type="user", actor_id=str(device.principal_id), via=f"device:{device.id}"
@@ -195,7 +269,9 @@ async def list_recordings(session: CurrentSession, db: DbDep) -> dict[str, Any]:
 
 
 @router.get("/{recording_id}")
-async def get_recording(recording_id: uuid.UUID, session: CurrentSession, db: DbDep) -> dict[str, Any]:
+async def get_recording(
+    recording_id: uuid.UUID, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
     return service.view(await _own(db, session, recording_id))
 
 
@@ -248,7 +324,9 @@ async def audio(
     }
     if partial:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    media = "audio/wav" if rec.origin == "desktop" else (rec.media_type or "application/octet-stream")
+    media = (
+        "audio/wav" if rec.origin == "desktop" else (rec.media_type or "application/octet-stream")
+    )
     return StreamingResponse(
         service.iter_audio(rec, start, end),
         status_code=206 if partial else 200,
@@ -258,8 +336,11 @@ async def audio(
 
 
 @router.delete("/{recording_id}")
-async def delete(recording_id: uuid.UUID, session: CurrentSession, db: DbDep) -> dict[str, Any]:
+async def delete(
+    recording_id: uuid.UUID, session: CurrentSession, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
     rec = await _own(db, session, recording_id)
+    await _forget_catch_up(redis, rec.id)
     await service.delete_recording(db, rec, actor_type="user", actor_id=session.principal_id)
     return {"deleted": True}
 

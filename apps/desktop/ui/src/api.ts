@@ -19,6 +19,14 @@ export type Status = {
   recording?: RecordingStatus;
 };
 
+export type CatchUpResult = {
+  status: "queued" | "working" | "done" | "failed";
+  summary?: string | null;
+  transcript?: string;
+  minutes?: number;
+  error?: string;
+};
+
 export type RecordingStatus = {
   recording: boolean;
   recording_id?: string;
@@ -129,6 +137,10 @@ export const runtime = {
     call<RecordingStatus>("POST", "/recording/start", { title: title ?? null }),
   recordingStop: () => call<RecordingStatus>("POST", "/recording/stop"),
   recordingCancel: () => call<RecordingStatus>("POST", "/recording/cancel"),
+  /** "Catch me up": the server transcribes and summarises the last few minutes. Poll the job. */
+  recordingCatchUp: (minutes = 5) => call<{ job_id: string }>("POST", "/recording/catch-up", { minutes }),
+  recordingCatchUpResult: (job: string) =>
+    call<CatchUpResult>("GET", `/recording/catch-up?job=${encodeURIComponent(job)}`),
   stop: () => call<unknown>("POST", "/stop"),
   resume: () => call<unknown>("POST", "/resume"),
   thumbnail: (id: string) => invoke<string>("runtime_thumbnail", { id }),

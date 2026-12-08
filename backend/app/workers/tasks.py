@@ -388,6 +388,15 @@ async def _digest(meeting_id: str) -> bool:
         assert principal is not None
         done = await generate_digest(db, llm, principal, meeting) is not None
         await db.commit()
+        if done and meeting.digest:
+            from app.db.models import SourceItem
+            from app.integrations.webhooks import meeting_payload
+
+            event = await db.get(SourceItem, meeting.calendar_item_id)
+            if event is not None:
+                await queue_webhooks(
+                    db, principal.id, "meeting.notes_ready", meeting_payload(event, meeting.digest)
+                )
         return done
 
 
@@ -695,6 +704,147 @@ def reports_due() -> int:
     return run_async(_reports_due())
 
 
+# --- weekly meetings digest (Friday 17:00 local; master plan phase 4) -------------------
+async def _weekly_due() -> int:
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.reports import due_principals
+    from app.intelligence.weekly import generate_weekly, is_due, week_start, zone
+
+    now = datetime.now(timezone.utc)
+    made = 0
+    async with worker_session() as db, worker_redis() as redis:
+        for principal in await due_principals(db):
+            if not await is_due(db, principal, now):
+                continue
+            monday = week_start(now.astimezone(zone(principal)).date())
+            if not await redis.set(f"weeklylock:{principal.id}:{monday}", "1", nx=True, ex=60 * 60):
+                continue
+            try:
+                if get_settings().anthropic_api_key:
+                    async with worker_llm() as llm:
+                        report = await generate_weekly(
+                            db, principal, client=llm, now=now, scheduled=True
+                        )
+                else:
+                    report = await generate_weekly(
+                        db, principal, client=None, now=now, scheduled=True
+                    )
+                await queue_webhooks(
+                    db,
+                    principal.id,
+                    "weekly.digest_ready",
+                    {"title": report.title, "markdown": report.markdown, "stats": report.stats},
+                )
+                made += 1
+            except Exception:
+                await db.rollback()
+                log.exception("weekly digest failed", extra={"principal_id": str(principal.id)})
+    return made
+
+
+@celery_app.task(name="reports.weekly_due")
+def weekly_due() -> int:
+    return run_async(_weekly_due())
+
+
+# --- follow-through: daily nudges and "looks done?" checks (master plan phase 5) ---------
+async def _followthrough() -> dict[str, int]:
+    from app.intelligence.followthrough import nudge_commitments, suggest_done
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.reports import due_principals, zone
+
+    now = datetime.now(timezone.utc)
+    nudged = suggested = 0
+    async with worker_session() as db, worker_redis() as redis:
+        for principal in await due_principals(db):
+            try:
+                nudged += await nudge_commitments(db, principal, now)  # deduplicated per day
+                day = now.astimezone(zone(principal)).date()
+                if (
+                    get_settings().anthropic_api_key
+                    and now.astimezone(zone(principal)).hour >= 8
+                    and await redis.set(
+                        f"donecheck:{principal.id}:{day}", "1", nx=True, ex=26 * 3600
+                    )
+                ):
+                    async with worker_llm() as llm:
+                        suggested += await suggest_done(db, llm, principal, now)
+            except Exception:
+                await db.rollback()
+                log.exception("follow-through failed", extra={"principal_id": str(principal.id)})
+    return {"nudged": nudged, "suggested": suggested}
+
+
+@celery_app.task(name="followthrough.run")
+def followthrough() -> dict[str, int]:
+    return run_async(_followthrough())
+
+
+# --- outbound webhooks (master plan phase 5) ------------------------------------------------
+TASK_WEBHOOKS = "webhooks.dispatch"
+
+
+async def queue_webhooks(db: Any, principal_id: uuid.UUID, event: str, data: dict[str, Any]) -> int:
+    """One delivery task per subscribed webhook (a slow endpoint only holds up itself)."""
+    from app.db.models import Webhook
+
+    if not get_settings().outbound_webhooks_enabled:
+        return 0
+    ids = list(
+        await db.scalars(
+            select(Webhook.id).where(
+                Webhook.principal_id == principal_id,
+                Webhook.disabled_at.is_(None),
+                Webhook.events.any(event),  # type: ignore[arg-type]
+            )
+        )
+    )
+    for wid in ids:
+        celery_app.send_task(
+            TASK_WEBHOOKS, kwargs={"webhook_id": str(wid), "event": event, "data": data}
+        )
+    return len(ids)
+
+
+async def _dispatch_webhook(webhook_id: str, event: str, data: dict[str, Any]) -> dict[str, Any]:
+    from app.db.models import Webhook
+    from app.integrations import webhooks
+
+    if not get_settings().outbound_webhooks_enabled:
+        return {"skipped": "disabled"}
+    async with worker_session() as db:
+        hook = await db.get(Webhook, uuid.UUID(webhook_id))
+        if (
+            hook is None
+            or hook.disabled_at is not None
+            or not hook.url_sealed
+            or event not in hook.events
+        ):
+            return {"skipped": "gone"}
+        url = webhooks.open_url(hook.url_sealed, hook.id)
+        secret = webhooks.open_secret(hook.secret, hook.id)
+        result = "error"
+        for attempt in range(3):
+            try:
+                code = await asyncio.to_thread(
+                    webhooks.deliver, url, hook.format, secret, event, data
+                )
+                result = str(code)
+                if 200 <= code < 300:
+                    break
+            except webhooks.WebhookError as exc:
+                result = str(exc)
+            await asyncio.sleep(2**attempt)
+        hook.last_sent_at, hook.last_status = datetime.now(timezone.utc), result[:64]
+        await db.commit()
+        return {"status": result}
+
+
+@celery_app.task(name=TASK_WEBHOOKS, time_limit=90, soft_time_limit=80)
+def dispatch_webhook(webhook_id: str, event: str, data: dict[str, Any]) -> dict[str, Any]:
+    return run_async(_dispatch_webhook(webhook_id, event, data))
+
+
 # --- meeting recordings (master plan phase 1) -------------------------------------------
 TASK_TRANSCRIBE = "recordings.transcribe"
 # Long recordings: "small" needs ~9 minutes per audio hour on 2 vCPUs; allow 4 h of audio.
@@ -741,6 +891,43 @@ def transcribe_recording(self: Any, recording_id: str) -> dict[str, Any]:
         return run_async(_transcribe(recording_id, retry=self.request.retries > 0))
     except Exception as exc:
         raise self.retry(exc=exc, countdown=300) from exc
+
+
+TASK_CATCH_UP = "recordings.catch_up"
+
+
+async def _catch_up(recording_id: str, job_id: str, minutes: int) -> dict[str, Any]:
+    import json
+
+    from app.intelligence.llm import worker_llm
+    from app.recordings.service import catch_up
+
+    key = f"catchup:{job_id}"
+    async with worker_redis() as redis:
+        raw = await redis.get(key)
+        if not raw:
+            return {"skipped": "expired"}
+        owner = json.loads(raw).get("principal_id")
+        await redis.set(key, json.dumps({"status": "working", "principal_id": owner}), ex=60 * 60)
+        try:
+            async with worker_session() as db:
+                if get_settings().anthropic_api_key:
+                    async with worker_llm() as llm:
+                        result = await catch_up(db, uuid.UUID(recording_id), minutes, llm)
+                else:
+                    result = await catch_up(db, uuid.UUID(recording_id), minutes, None)
+        except Exception as exc:
+            log.warning("catch-up failed", exc_info=True)
+            result = {"status": "failed", "error": type(exc).__name__}
+        await redis.delete(f"catchup-active:{recording_id}")
+        if await redis.exists(key):  # still wanted (the recording wasn't discarded meanwhile)
+            await redis.set(key, json.dumps({**result, "principal_id": owner}), ex=60 * 60)
+        return {"status": result.get("status")}
+
+
+@celery_app.task(name=TASK_CATCH_UP, time_limit=10 * 60, soft_time_limit=9 * 60)
+def catch_up_recording(recording_id: str, job_id: str, minutes: int) -> dict[str, Any]:
+    return run_async(_catch_up(recording_id, job_id, minutes))
 
 
 async def _recordings_sweep() -> dict[str, int]:

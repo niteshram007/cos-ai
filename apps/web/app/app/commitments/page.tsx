@@ -3,12 +3,33 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card } from "@/components/Authed";
 import { Badge, ErrorBox, btn, btnPrimary, dueTone, input, localToday } from "@cos/ui";
-import { api, errorText, type Commitment } from "@cos/api-client";
+import { api, ApiError, errorText, type Commitment } from "@cos/api-client";
 
 type Lists = Record<"i_owe" | "owed_to_me", Commitment[]>;
 
 function Row({ c, today, onChange }: { c: Commitment; today: string; onChange: (id: string, status: Commitment["status"]) => void }) {
   const tone = c.status === "open" ? dueTone(c.due_date, today) : "neutral";
+  const [reminder, setReminder] = useState<string | null>(null);
+  const remind = async () => {
+    try {
+      let r;
+      try {
+        r = await api.remindCommitment(c.id);
+      } catch (e) {
+        const detail = e instanceof ApiError ? String(e.detail ?? "") : "";
+        if (!detail.startsWith("confirm_address:")) throw e;
+        // The address came from someone else's message: the user types it to confirm.
+        const typed = window.prompt(
+          `To send a reminder to ${c.counterparty ?? "this person"}, type their email address to confirm it (expected: ${detail.slice(16)}).`,
+        );
+        if (!typed) return;
+        r = await api.remindCommitment(c.id, typed.trim());
+      }
+      setReminder(`Reminder to ${r.to.join(", ")} is waiting in Approvals.`);
+    } catch (e) {
+      setReminder(errorText(e));
+    }
+  };
   return (
     <li className="flex gap-3 py-3">
       <div className="min-w-0 flex-1">
@@ -21,6 +42,7 @@ function Row({ c, today, onChange }: { c: Commitment; today: string; onChange: (
             </Badge>
           )}
           {c.origin === "meeting" && <Badge tone="info">Meeting</Badge>}
+          {reminder && <span className="text-slate-600">{reminder}</span>}
           {c.source && (
             <a href={c.source.web_link ?? undefined} target="_blank" rel="noreferrer" className="truncate hover:underline">
               {c.source.subject ?? c.source.source}
@@ -30,6 +52,11 @@ function Row({ c, today, onChange }: { c: Commitment; today: string; onChange: (
       </div>
       {c.status === "open" ? (
         <div className="flex shrink-0 flex-col gap-1 self-start sm:flex-row">
+          {c.direction === "owed_to_me" && (
+            <button className={btn} onClick={() => void remind()} title="Queue a polite reminder email for your approval">
+              Remind
+            </button>
+          )}
           <button className={btn} onClick={() => onChange(c.id, "done")}>
             Done
           </button>

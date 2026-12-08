@@ -15,6 +15,7 @@ from app.db.models import SourceItem
 from app.memory.queries import (
     ItemSummary,
     SearchFilters,
+    app_link,
     events_between,
     find_people,
     get_item,
@@ -46,14 +47,24 @@ def _local(ctx: ToolContext, dt: datetime | None) -> str | None:
     return dt.astimezone(_zone(ctx)).strftime("%a %d %b %Y %H:%M") if dt else None
 
 
-def _cite(ctx: ToolContext, item: SourceItem | ItemSummary, author: str | None = None) -> str:
+def _cite(
+    ctx: ToolContext,
+    item: SourceItem | ItemSummary,
+    author: str | None = None,
+    snippet: str | None = None,
+) -> str:
     key = str(item.id)
+    link = app_link(item.source, item.id, item.extra, snippet)
+    previous = ctx.citations.get(key)
+    if previous and previous.get("app_link") and (link is None or "#t=" not in link):
+        link = previous["app_link"]  # keep the more precise moment from an earlier search
     ctx.citations[key] = {
         "id": key,
         "source": item.source,
         "subject": item.subject,
         "occurred_at": item.occurred_at.isoformat(),
         "web_link": item.web_link,
+        "app_link": link,
         "author": author if author is not None else getattr(item, "author", None),
     }
     return key
@@ -120,7 +131,7 @@ async def search_memory(ctx: ToolContext, args: SearchMemoryInput) -> dict[str, 
         "matched_people": matched_people or None,
         "results": [
             {
-                "id": _cite(ctx, h.item),
+                "id": _cite(ctx, h.item, snippet=h.snippet),
                 "source": h.item.source,
                 "subject": h.item.subject,
                 "when": _local(ctx, h.item.occurred_at),

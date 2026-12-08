@@ -6,6 +6,7 @@ dashboard API and the agent's tools.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,6 +31,33 @@ class SearchFilters:
     person_ids: list[uuid.UUID] | None = None
 
 
+_STAMP = re.compile(r"\[((?:\d+:)?\d{1,2}:\d{2})\]")
+
+
+def transcript_moment(text: str | None) -> int | None:
+    """Seconds of the first "[mm:ss]" / "[h:mm:ss]" timestamp in a transcript excerpt."""
+    m = _STAMP.search(text or "")
+    if not m:
+        return None
+    total = 0
+    for part in m.group(1).split(":"):
+        total = total * 60 + int(part)
+    return total
+
+
+def app_link(
+    source: str, item_id: uuid.UUID, extra: dict[str, Any] | None, snippet: str | None = None
+) -> str | None:
+    """Where an item opens inside the app: a meeting page, at the cited moment for transcripts."""
+    if source == "transcript" and (extra or {}).get("calendar_item_id"):
+        link = f"/app/meetings/{extra['calendar_item_id']}"  # type: ignore[index]
+        moment = transcript_moment(snippet)
+        return f"{link}#t={moment}" if moment is not None else link
+    if source in ("calendar", "adhoc_meeting"):
+        return f"/app/meetings/{item_id}"
+    return None
+
+
 @dataclass
 class ItemSummary:
     id: uuid.UUID
@@ -50,6 +78,7 @@ class ItemSummary:
             "occurred_at": self.occurred_at.isoformat(),
             "ends_at": self.ends_at.isoformat() if self.ends_at else None,
             "web_link": self.web_link,
+            "app_link": app_link(self.source, self.id, self.extra),
             "author": self.author,
             "author_email": self.author_email,
         }

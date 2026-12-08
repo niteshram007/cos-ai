@@ -243,7 +243,9 @@ async def test_transcribe_links_calendar_meeting_and_labels_speakers(
 ):
     _d, _k, token, _ = await _pair(client, login)
     now = datetime.now(timezone.utc)
-    event_id = await _calendar_event(principal.id, now - timedelta(minutes=70), now - timedelta(minutes=10))
+    event_id = await _calendar_event(
+        principal.id, now - timedelta(minutes=70), now - timedelta(minutes=10)
+    )
     rid = await _record(client, token, started_at=now - timedelta(minutes=60))
     assert (await _complete(client, token, rid)).status_code == 200
 
@@ -261,7 +263,9 @@ async def test_transcribe_links_calendar_meeting_and_labels_speakers(
         assert meeting.calendar_item_id == event_id
         assert meeting.transcript_status == "available"
         assert rec.transcript_item_id in meeting.transcript_item_ids
-        actions = [a.action for a in await db.scalars(select(AuditLog).where(AuditLog.target == rid))]
+        actions = [
+            a.action for a in await db.scalars(select(AuditLog).where(AuditLog.target == rid))
+        ]
         assert {"recording.started", "recording.transcribed"} <= set(actions)
     # Hand-off to embeddings / extraction / digest happened after commit.
     assert changed.calls and rec.transcript_item_id in changed.calls[0][1]
@@ -318,7 +322,9 @@ async def test_failed_transcription_is_recorded(client, login, queued, storage):
 async def test_audio_playback_is_wav(client, login, queued):
     _d, _k, token, _ = await _pair(client, login)
     rid = await _record(client, token, started_at=datetime.now(timezone.utc))
-    assert (await client.get(f"/api/v1/recordings/{rid}/audio")).status_code == 404  # still recording
+    assert (
+        await client.get(f"/api/v1/recordings/{rid}/audio")
+    ).status_code == 404  # still recording
     await _complete(client, token, rid)
     r = await client.get(f"/api/v1/recordings/{rid}/audio")
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
@@ -352,7 +358,9 @@ async def test_delete_removes_audio_transcript_and_extracted_items(client, login
     async with get_sessionmaker()() as db:
         assert await db.get(SourceItem, item_id) is None
         assert await db.get(Meeting, meeting_id) is None  # its stand-in event is gone too
-        assert not list(await db.scalars(select(Commitment).where(Commitment.source_item_id == item_id)))
+        assert not list(
+            await db.scalars(select(Commitment).where(Commitment.source_item_id == item_id))
+        )
         rec = await db.get(Recording, uuid.UUID(rid))
         assert rec.status == "deleted" and rec.title is None
         assert await db.scalar(
@@ -378,7 +386,11 @@ async def test_old_audio_is_purged_but_transcript_kept(client, login, queued, tm
 
 
 async def test_upload_a_file(client, login, queued, monkeypatch):
-    monkeypatch.setattr(service, "decode_upload", lambda data, max_seconds: (np.zeros(4 * RATE, dtype=np.float32), False))
+    monkeypatch.setattr(
+        service,
+        "decode_upload",
+        lambda data, max_seconds: (np.zeros(4 * RATE, dtype=np.float32), False),
+    )
     r = await client.post(
         "/api/v1/recordings/upload",
         files={"file": ("interview.m4a", b"fake-audio-bytes" * 100, "audio/mp4")},
@@ -391,7 +403,9 @@ async def test_upload_a_file(client, login, queued, monkeypatch):
     result, _ = await _transcribe(rid)
     assert result["turns"] == 1  # no speaker labels on single-channel audio: turns merge
     audio = await client.get(f"/api/v1/recordings/{rid}/audio")
-    assert audio.headers["content-type"] == "audio/mp4" and audio.content == b"fake-audio-bytes" * 100
+    assert (
+        audio.headers["content-type"] == "audio/mp4" and audio.content == b"fake-audio-bytes" * 100
+    )
     bad = await client.post(
         "/api/v1/recordings/upload",
         files={"file": ("notes.pdf", b"%PDF-1.4", "application/pdf")},
@@ -420,11 +434,15 @@ def test_label_segments_and_turns():
     labelled = stt.label_segments(segs, pcm, RATE, me="Me", others="Them")
     assert [s for s, _ in labelled] == ["Me", "Me", "Them"]
     turns = service.to_turns(labelled)
-    assert [(t.speaker, t.start_seconds, t.text) for t in turns] == [("Me", 0, "a b"), ("Them", 2, "c")]
+    assert [(t.speaker, t.start_seconds, t.text) for t in turns] == [
+        ("Me", 0, "a b"),
+        ("Them", 2, "c"),
+    ]
     # Single-channel audio: no speakers; a long pause still starts a new turn.
-    mono = stt.label_segments([Segment(0, 1, "x"), Segment(5, 6, "y")], None, RATE, me="Me", others="Them")
+    mono = stt.label_segments(
+        [Segment(0, 1, "x"), Segment(5, 6, "y")], None, RATE, me="Me", others="Them"
+    )
     assert [(t.speaker, t.text) for t in service.to_turns(mono)] == [(None, "x"), (None, "y")]
-
 
 
 # --- review fixes: races, retries, playback, Teams, calendar ---------------------------------
@@ -532,7 +550,9 @@ async def test_all_day_and_free_entries_are_not_matched(client, login, queued, p
                 )
             )
         await db.commit()
-    rid = await _record(client, token, started_at=now - timedelta(minutes=30), title="Walk and talk")
+    rid = await _record(
+        client, token, started_at=now - timedelta(minutes=30), title="Walk and talk"
+    )
     await _complete(client, token, rid)
     await _transcribe(rid)
     async with get_sessionmaker()() as db:
@@ -542,14 +562,18 @@ async def test_all_day_and_free_entries_are_not_matched(client, login, queued, p
         assert event.source == "adhoc_meeting"
 
 
-async def test_teams_fetcher_still_looks_for_a_recorded_teams_meeting(client, login, queued, principal):
+async def test_teams_fetcher_still_looks_for_a_recorded_teams_meeting(
+    client, login, queued, principal
+):
     from types import SimpleNamespace
 
     from app.connectors.microsoft.transcripts import TranscriptConnector
 
     _d, _k, token, _ = await _pair(client, login)
     now = datetime.now(timezone.utc)
-    event_id = await _calendar_event(principal.id, now - timedelta(minutes=70), now - timedelta(minutes=10))
+    event_id = await _calendar_event(
+        principal.id, now - timedelta(minutes=70), now - timedelta(minutes=10)
+    )
     rid = await _record(client, token, started_at=now - timedelta(minutes=60))
     await _complete(client, token, rid)
     await _transcribe(rid)
@@ -596,7 +620,9 @@ async def test_delete_removes_digest_notification(client, login, queued, princip
     await client.delete(f"/api/v1/recordings/{rid}", headers={"x-csrf-token": login})
     async with get_sessionmaker()() as db:
         key = f"digest:{meeting_id}:%"
-        assert not list(await db.scalars(select(Notification).where(Notification.dedupe_key.like(key))))
+        assert not list(
+            await db.scalars(select(Notification).where(Notification.dedupe_key.like(key)))
+        )
 
 
 async def test_abandoned_uploads_expire_and_their_audio_is_purged(client, login, queued, tmp_path):

@@ -60,3 +60,26 @@ async def generate_now(
         )
     report = await generate(db, redis, principal, kind="manual", client=llm)
     return report_view(report)
+
+
+@router.post("/weekly", status_code=status.HTTP_201_CREATED)
+async def weekly_now(
+    session: CurrentSession,
+    db: DbDep,
+    redis: RedisDep,
+    llm: LLMClient | None = Depends(_optional_llm),
+) -> dict[str, Any]:
+    """This week's meetings digest, now (replaces an earlier one of this week)."""
+    from app.intelligence.weekly import generate_weekly
+
+    principal = await db.get(Principal, session.principal_uuid)
+    if principal is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not_authenticated")
+    if not await redis.set(
+        f"weeklymanual:{principal.id}", "1", nx=True, ex=MANUAL_COOLDOWN_SECONDS
+    ):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS, "please wait a few minutes between digests"
+        )
+    report = await generate_weekly(db, principal, client=llm)
+    return report_view(report)

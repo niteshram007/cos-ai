@@ -241,7 +241,11 @@ async def generate(
 ) -> Report:
     now = now or datetime.now(timezone.utc)
     last_end = await db.scalar(
-        select(func.max(Report.period_end)).where(Report.principal_id == principal.id)
+        select(func.max(Report.period_end)).where(
+            Report.principal_id == principal.id,
+            # Only daily reports set the window: a weekly digest must not shrink it.
+            Report.kind.in_(("morning", "afternoon", "manual")),
+        )
     )
     start = max(last_end or now - timedelta(hours=24), now - MAX_WINDOW)
     facts = await gather(db, principal.id, start, now)

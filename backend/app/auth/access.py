@@ -109,6 +109,9 @@ async def suspend_access(
         paused = await TaskService(db, redis, None).stop_all(
             principal.id, reason="access suspended"
         )
+        from app.integrations.tokens import revoke_all
+
+        await revoke_all(db, principal.id)  # API tokens and webhooks stop at once
     await write_audit(
         db,
         action="admin.access_suspended",

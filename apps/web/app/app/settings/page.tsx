@@ -9,6 +9,7 @@ import {
   ApiError,
   desktopAction,
   errorText,
+  type Integrations,
   type MfaStatus,
   type Preferences,
   type SourceName,
@@ -731,6 +732,212 @@ function SecurityCard() {
   );
 }
 
+/** Meeting analytics opt-in (works with recordings alone, so not tied to Microsoft 365). */
+function MeetingsCard() {
+  const [loaded, setLoaded] = useState(false);
+  const [analytics, setAnalytics] = useState(false);
+  const [hourlyCost, setHourlyCost] = useState("0");
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .preferences()
+      .then((p) => {
+        setAnalytics(Boolean(p.meeting_analytics));
+        setHourlyCost(String(p.meeting_hourly_cost ?? 0));
+        setLoaded(true);
+      })
+      .catch((err) => setError(errorText(err)));
+  }, []);
+  const save = async () => {
+    setError(null);
+    setStatus(null);
+    try {
+      await api.updatePreferences({
+        meeting_analytics: analytics,
+        meeting_hourly_cost: Math.max(0, Math.round(Number(hourlyCost) || 0)),
+      });
+      setStatus("Saved");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+  return (
+    <Card title="Meetings">
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {!loaded && !error ? (
+        <p className="text-sm text-slate-500">Loading…</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={analytics} onChange={(e) => setAnalytics(e.target.checked)} className="mt-1" />
+            <span>
+              <span className="font-medium">Meeting analytics and speaking coach</span>
+              <span className="block text-xs text-slate-500">Talk time, questions and pace on your own meeting pages. Private to you; never shared.</span>
+            </span>
+          </label>
+          <label className="text-sm">
+            <span className="font-medium">Cost of an attendee-hour</span>
+            <input type="number" min={0} step={100} value={hourlyCost} onChange={(e) => setHourlyCost(e.target.value)} className={`${input} mt-1`} />
+            <span className="mt-1 block text-xs text-slate-500">Shows an estimated meeting cost. 0 hides it.</span>
+          </label>
+          <div className="flex items-center gap-2 sm:col-span-2">
+            <button onClick={save} className={btn}>
+              Save
+            </button>
+            {status && <span className="text-xs text-emerald-700">{status}</span>}
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** Personal API tokens (external API + MCP server) and outbound webhooks. */
+function IntegrationsCard() {
+  const [data, setData] = useState<Integrations | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [name, setName] = useState("Claude");
+  const [withTranscripts, setWithTranscripts] = useState(false);
+  const [shown, setShown] = useState<{ label: string; value: string } | null>(null);
+  const [hook, setHook] = useState({ name: "Slack", url: "", format: "slack" as "slack" | "json" });
+  const reload = useCallback(() => {
+    api
+      .integrations()
+      .then(setData)
+      .catch((e) => setError(errorText(e)));
+  }, []);
+  useEffect(() => {
+    let live = true;
+    api
+      .integrations()
+      .then((d) => live && setData(d))
+      .catch((e) => live && setError(errorText(e)));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    reload();
+  };
+  if (!data) return error ? <ErrorBox>{error}</ErrorBox> : null;
+  return (
+    <Card title="Integrations">
+      <div className="space-y-5 text-sm">
+        {error && <ErrorBox>{error}</ErrorBox>}
+        {shown && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900">
+            <p className="font-medium">{shown.label}: copy it now, it won&apos;t be shown again.</p>
+            <code className="mt-1 block break-all text-xs">{shown.value}</code>
+          </div>
+        )}
+        <section>
+          <h3 className="font-medium">API tokens and MCP</h3>
+          <p className="text-xs text-slate-500">
+            Read-only access to your meetings, notes, commitments and search for tools such as Claude. MCP server:{" "}
+            <code className="break-all">{data.mcp_url}</code> (send the token as a Bearer header).
+          </p>
+          {data.api_tokens_enabled ? (
+            <>
+              <ul className="my-2 space-y-1">
+                {data.tokens.map((t) => (
+                  <li key={t.id} className="flex flex-wrap items-center gap-2">
+                    <code>{t.prefix}…</code>
+                    <span>{t.name}</span>
+                    <span className="text-xs text-slate-500">
+                      {t.scopes.join(", ")}
+                      {t.expires_at ? ` · expires ${new Date(t.expires_at).toLocaleDateString()}` : ""}
+                      {t.last_used_at ? ` · used ${new Date(t.last_used_at).toLocaleDateString()}` : " · never used"}
+                    </span>
+                    <button className="ml-auto text-xs text-red-700 hover:underline" onClick={() => void run(() => api.revokeToken(t.id))}>
+                      Revoke
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center gap-2">
+                <input value={name} onChange={(e) => setName(e.target.value)} className={`${input} w-48`} aria-label="Token name" />
+                <label className="flex items-center gap-1 text-xs">
+                  <input type="checkbox" checked={withTranscripts} onChange={(e) => setWithTranscripts(e.target.checked)} />
+                  include full transcripts
+                </label>
+                <button
+                  className={btn}
+                  onClick={() =>
+                    void run(async () => {
+                      const t = await api.createToken(name, withTranscripts ? ["read", "transcripts"] : ["read"]);
+                      setShown({ label: "Your new token", value: t.token });
+                    })
+                  }
+                >
+                  Create token
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-slate-500">Turned off on this server.</p>
+          )}
+        </section>
+        <section>
+          <h3 className="font-medium">Webhooks</h3>
+          {!data.webhooks_enabled ? (
+            <p className="text-xs text-slate-500">
+              Turned off on this server: webhooks send meeting notes outside it. An administrator can enable them (OUTBOUND_WEBHOOKS_ENABLED).
+            </p>
+          ) : (
+            <>
+              <p className="text-xs text-slate-500">Posts meeting notes and the weekly digest to Slack or any https endpoint (signed JSON).</p>
+              <ul className="my-2 space-y-1">
+                {data.webhooks.map((w) => (
+                  <li key={w.id} className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{w.name}</span>
+                    <span className="truncate text-xs text-slate-500">
+                      {w.host} · {w.format} · {w.events.join(", ")}
+                      {w.last_status ? ` · last: ${w.last_status}` : ""}
+                    </span>
+                    <button className="ml-auto text-xs hover:underline" onClick={() => void run(() => api.testWebhook(w.id))}>
+                      Send test
+                    </button>
+                    <button className="text-xs text-red-700 hover:underline" onClick={() => void run(() => api.deleteWebhook(w.id))}>
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center gap-2">
+                <input value={hook.name} onChange={(e) => setHook({ ...hook, name: e.target.value })} className={`${input} w-32`} aria-label="Webhook name" />
+                <input value={hook.url} onChange={(e) => setHook({ ...hook, url: e.target.value })} placeholder="https://hooks.slack.com/services/…" className={`${input} min-w-0 flex-1`} aria-label="Webhook URL" />
+                <select value={hook.format} onChange={(e) => setHook({ ...hook, format: e.target.value as "slack" | "json" })} className={`${input} w-28`} aria-label="Format">
+                  <option value="slack">Slack</option>
+                  <option value="json">JSON</option>
+                </select>
+                <button
+                  className={btn}
+                  onClick={() =>
+                    void run(async () => {
+                      const w = await api.createWebhook({ ...hook, events: data.webhook_events });
+                      setShown({ label: "Signing secret", value: w.secret });
+                      setHook({ ...hook, url: "" });
+                    })
+                  }
+                >
+                  Add webhook
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+    </Card>
+  );
+}
+
 export default function SettingsPage() {
   const me = useMe();
   return (
@@ -741,6 +948,8 @@ export default function SettingsPage() {
         <SecurityCard />
         {me.has_password && <PasswordCard />}
         <AutoApprovalRules />
+        <MeetingsCard />
+        <IntegrationsCard />
         <Sources />
         {me.microsoft_connected && <PreferencesCard />}
         {me.microsoft_connected && <TeamsChannelsCard />}

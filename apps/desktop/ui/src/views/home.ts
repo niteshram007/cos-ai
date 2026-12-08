@@ -134,6 +134,40 @@ export function homeView(ctx: Ctx): View {
     },
     "Discard",
   );
+  // "Catch me up": summary of the last 5 minutes, done on the server; polled until ready.
+  const catchUpOut = h("div", { class: "catch-up", role: "status", hidden: true });
+  const recCatchUp = h(
+    "button",
+    {
+      class: "btn",
+      type: "button",
+      hidden: true,
+      onclick: async () => {
+        recCatchUp.disabled = true;
+        catchUpOut.hidden = false;
+        catchUpOut.textContent = "Listening back over the last 5 minutes…";
+        try {
+          const { job_id } = await runtime.recordingCatchUp(5);
+          const started = Date.now();
+          for (;;) {
+            await new Promise((r) => window.setTimeout(r, 3000));
+            const r = await runtime.recordingCatchUpResult(job_id);
+            if (r.status === "done") {
+              catchUpOut.textContent = r.summary || r.transcript || "Nothing was said in the last few minutes.";
+              break;
+            }
+            if (r.status === "failed") throw new Error(r.error || "it didn't work");
+            if (Date.now() - started > 5 * 60_000) throw new Error("the server is busy; try again in a minute");
+          }
+        } catch (err) {
+          catchUpOut.textContent = `Couldn't catch you up: ${err instanceof Error ? err.message : String(err)}`;
+        } finally {
+          recCatchUp.disabled = false;
+        }
+      },
+    },
+    "Catch me up",
+  );
   const clock = (seconds: number) => {
     const m = Math.floor(seconds / 60);
     const hh = Math.floor(m / 60);
@@ -144,7 +178,8 @@ export function homeView(ctx: Ctx): View {
     const active = Boolean(r?.recording);
     recStart.hidden = active;
     recTitle.hidden = active;
-    recStop.hidden = recDiscard.hidden = !active;
+    recStop.hidden = recDiscard.hidden = recCatchUp.hidden = !active;
+    if (!active) catchUpOut.hidden = true;
     recStart.disabled = !paired || !r;
     if (!r) {
       recState.textContent = "Update the app to record meetings.";
@@ -162,7 +197,8 @@ export function homeView(ctx: Ctx): View {
     { class: "card record-card", "aria-labelledby": "record-title" },
     h("h2", { id: "record-title" }, "Meeting notes"),
     recState,
-    h("div", { class: "row" }, recTitle, recStart, recStop, recDiscard),
+    h("div", { class: "row" }, recTitle, recStart, recStop, recCatchUp, recDiscard),
+    catchUpOut,
     h(
       "p",
       { class: "hint" },

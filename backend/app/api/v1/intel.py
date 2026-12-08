@@ -338,3 +338,29 @@ async def mark_read(
     result = await db.execute(stmt.values(read_at=datetime.now(timezone.utc)))
     await db.commit()
     return {"updated": result.rowcount}  # type: ignore[attr-defined]
+
+
+class RemindIn(BaseModel):
+    # The address, typed by the user, when the server asked to confirm it (409 confirm_address).
+    confirm_email: str | None = Field(default=None, max_length=320)
+
+
+@router.post("/commitments/{commitment_id}/remind", status_code=status.HTTP_201_CREATED)
+async def remind(
+    commitment_id: uuid.UUID, session: CurrentSession, db: DbDep, body: RemindIn | None = None
+) -> dict[str, Any]:
+    """Queue a polite reminder email to the person who owes this (approval needed)."""
+    from app.intelligence.followthrough import FollowThroughError, propose_reminder
+
+    c = await db.get(Commitment, commitment_id)
+    if c is None or c.principal_id != session.principal_uuid:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    principal = await db.get(Principal, session.principal_uuid)
+    assert principal is not None
+    try:
+        approval = await propose_reminder(
+            db, principal, c, confirmed_email=body.confirm_email if body else None
+        )
+    except FollowThroughError as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+    return {"approval_id": str(approval.id), "to": approval.payload["to"]}

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import contextlib
 import os
-import threading
 import sys
+import threading
 from pathlib import Path
 
 POSIX = not sys.platform.startswith("win")
@@ -32,7 +32,8 @@ def chmod_private(path: Path) -> None:
 def write_private(path: Path, data: bytes) -> None:
     """Atomically write `data` to `path` as a 0600 file."""
     # Unique per write: two threads of one process may write the same file at once.
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.{os.urandom(4).hex()}.tmp")
+    unique = f"{os.getpid()}.{threading.get_ident()}.{os.urandom(4).hex()}"
+    tmp = path.with_name(f".{path.name}.{unique}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
     fd = os.open(tmp, flags, 0o600)
     try:

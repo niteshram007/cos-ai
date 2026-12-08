@@ -38,6 +38,10 @@ class RecordingBody(BaseModel):
     title: str | None = Field(default=None, max_length=200)
 
 
+class CatchUpBody(BaseModel):
+    minutes: int = Field(default=5, ge=1, le=15)
+
+
 class SettingsBody(BaseModel):
     granted_folders: list[str] | None = None
     autonomy: dict[str, str] | None = None
@@ -209,6 +213,34 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
             return await runtime.recorder.stop()
         except RecorderError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+    @app.post("/recording/catch-up")
+    async def recording_catch_up(body: CatchUpBody) -> dict[str, Any]:
+        from cos_runtime.recorder import RecorderError
+
+        try:
+            return {"job_id": await runtime.recorder.catch_up(body.minutes)}
+        except RecorderError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY, f"Could not reach the server: {exc}"
+            ) from exc
+
+    @app.get("/recording/catch-up")
+    async def recording_catch_up_result(job: str) -> dict[str, Any]:
+        from cos_runtime.recorder import RecorderError
+
+        try:
+            return await runtime.recorder.catch_up_result(job)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid job id") from exc
+        except RecorderError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY, f"Could not reach the server: {exc}"
+            ) from exc
 
     @app.post("/recording/cancel")
     async def recording_cancel() -> dict[str, Any]:

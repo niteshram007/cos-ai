@@ -17,6 +17,7 @@ from app.db.models import GraphSubscription, Principal, SourceItem, SyncState
 from app.ingestion.embeddings import get_embedder
 from app.memory.queries import (
     SearchFilters,
+    app_link,
     events_between,
     find_people,
     hybrid_search,
@@ -140,7 +141,17 @@ async def search(
         filters=SearchFilters(since=since, until=until, sources=source),
         limit=limit,
     )
-    return {"results": [{**h.item.as_dict(), "snippet": h.snippet, "score": h.score} for h in hits]}
+    return {
+        "results": [
+            {
+                **h.item.as_dict(),
+                "app_link": app_link(h.item.source, h.item.id, h.item.extra, h.snippet),
+                "snippet": h.snippet,
+                "score": h.score,
+            }
+            for h in hits
+        ]
+    }
 
 
 @router.get("/people")
@@ -237,6 +248,10 @@ class Preferences(BaseModel):
     brief_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     vip_emails: list[str] | None = Field(default=None, max_length=200)
     brief_email: bool | None = None
+    # Meeting analytics and the private speaking coach (off until the person turns them on).
+    meeting_analytics: bool | None = None
+    # Average cost of one attendee-hour, for "meeting cost" (0 = don't show).
+    meeting_hourly_cost: int | None = Field(default=None, ge=0, le=1_000_000)
 
 
 @router.get("/me/preferences")
@@ -248,6 +263,8 @@ async def get_preferences(session: CurrentSession, db: DbDep) -> dict[str, Any]:
         "brief_time": prefs.get("brief_time"),
         "vip_emails": prefs.get("vip_emails", []),
         "brief_email": prefs.get("brief_email", False),
+        "meeting_analytics": prefs.get("meeting_analytics", False),
+        "meeting_hourly_cost": prefs.get("meeting_hourly_cost", 0),
     }
 
 
@@ -269,6 +286,10 @@ async def update_preferences(
         prefs["vip_emails"] = sorted({e.strip().lower() for e in body.vip_emails if "@" in e})
     if body.brief_email is not None:
         prefs["brief_email"] = body.brief_email
+    if body.meeting_analytics is not None:
+        prefs["meeting_analytics"] = body.meeting_analytics
+    if body.meeting_hourly_cost is not None:
+        prefs["meeting_hourly_cost"] = body.meeting_hourly_cost
     principal.preferences = prefs
     await db.commit()
     return {"timezone": principal.timezone, **prefs}

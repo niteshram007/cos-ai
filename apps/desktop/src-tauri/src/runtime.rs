@@ -42,6 +42,7 @@ const ALLOWED_PATHS: &[&str] = &[
     "/recording/start",
     "/recording/stop",
     "/recording/cancel",
+    "/recording/catch-up",
 ];
 
 pub struct RuntimeState {
@@ -389,6 +390,7 @@ mod tests {
         assert!(is_allowed_path("/pair-password"));
         assert!(is_allowed_path("/workspace-link"));
         assert!(is_allowed_path("/recording/start"));
+        assert!(is_allowed_path("/recording/catch-up?job=0b0e5f52-9a1c-4c8e-a1f0-0000000000aa"));
         assert!(!is_allowed_path("/recording/start/../x"));
         assert!(!is_allowed_path("/activity/thumbnail/x"));
         assert!(!is_allowed_path("/admin"));

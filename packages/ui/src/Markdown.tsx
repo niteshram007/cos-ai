@@ -44,8 +44,8 @@ function Inline({
           return (
             <a
               key={i}
-              href={c?.web_link ?? undefined}
-              target="_blank"
+              href={c?.app_link ?? c?.web_link ?? undefined}
+              target={c?.app_link ? undefined : "_blank"}
               rel="noreferrer"
               title={title}
               className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded bg-brand-50 px-1 align-super text-[10px] font-medium text-brand-700 no-underline ring-1 ring-brand-200 hover:bg-brand-600 hover:text-white"
@@ -150,8 +150,14 @@ export function Markdown({ text, citations }: { text: string; citations: Record<
           {sources.map((c, i) => (
             <div key={c.id} className="truncate">
               {i + 1}.{" "}
-              <a href={c.web_link ?? undefined} target="_blank" rel="noreferrer" className="hover:underline">
-                {c.source === "calendar" ? "📅" : "✉️"} {c.subject ?? "(no subject)"}
+              <a
+                href={c.app_link ?? c.web_link ?? undefined}
+                target={c.app_link ? undefined : "_blank"}
+                rel="noreferrer"
+                className="hover:underline"
+              >
+                {c.source === "transcript" ? "🎙️" : c.source === "calendar" || c.source === "adhoc_meeting" ? "📅" : "✉️"}{" "}
+                {c.subject ?? "(no subject)"}
               </a>
               {c.author ? ` — ${c.author}` : ""} · {new Date(c.occurred_at).toLocaleDateString()}
             </div>

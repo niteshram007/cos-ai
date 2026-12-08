@@ -85,6 +85,11 @@ class FakeServer:
             if missing:
                 return httpx.Response(409, json={"detail": f"missing chunks: {missing}"})
             return httpx.Response(200, json={"status": "uploaded"})
+        if method == "POST" and path == f"{base}/{RID}/catch-up":
+            assert json.loads(request.content) == {"minutes": 5}
+            return httpx.Response(202, json={"job_id": "11111111-2222-3333-4444-555555555555"})
+        if method == "GET" and path == f"{base}/catch-up/11111111-2222-3333-4444-555555555555":
+            return httpx.Response(200, json={"status": "done", "summary": "- You were asked about hiring"})
         if method == "DELETE" and path == f"{base}/{RID}":
             self.deleted = True
             return httpx.Response(200, json={"deleted": True})
@@ -270,3 +275,22 @@ async def test_capture_failure_ends_recording_state(rt, server):
     rt.recorder._source_factory = lambda: FakeSource(10)
     assert (await rt.recorder.start(None))["recording"] is True
     await rt.recorder.cancel()
+
+
+
+async def test_catch_up_routes(rt, server):
+    from cos_runtime.api import create_app
+
+    rt.recorder._source_factory = lambda: FakeSource(R.CHUNK_FRAMES * 10)
+    app = create_app(rt, "s3cret")
+    headers = {"authorization": "Bearer s3cret"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
+        assert (await c.post("/recording/catch-up", json={}, headers=headers)).status_code == 409  # not recording
+        await c.post("/recording/start", json={}, headers=headers)
+        r = await c.post("/recording/catch-up", json={"minutes": 5}, headers=headers)
+        assert r.status_code == 200
+        job = r.json()["job_id"]
+        r = await c.get(f"/recording/catch-up?job={job}", headers=headers)
+        assert r.json() == {"status": "done", "summary": "- You were asked about hiring"}
+        assert (await c.get("/recording/catch-up?job=../../x", headers=headers)).status_code == 422
+        await c.post("/recording/cancel", headers=headers)

@@ -80,7 +80,9 @@ class SoundcardSource:
             loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
             mic = sc.default_microphone()
             self._mic = mic.recorder(samplerate=SAMPLE_RATE, channels=1, blocksize=READ_FRAMES)
-            self._loop = loopback.recorder(samplerate=SAMPLE_RATE, channels=1, blocksize=READ_FRAMES)
+            self._loop = loopback.recorder(
+                samplerate=SAMPLE_RATE, channels=1, blocksize=READ_FRAMES
+            )
             self._mic.__enter__()
             self._loop.__enter__()
         except Exception as exc:
@@ -358,6 +360,31 @@ class Recorder:
             await self._discard_on_server(rid)
         shutil.rmtree(self._root, ignore_errors=True)
         shutil.rmtree(self._failed, ignore_errors=True)
+
+    # --- "catch me up" ---------------------------------------------------------------
+    async def catch_up(self, minutes: int) -> str:
+        """Ask the server to transcribe and summarise the last `minutes` of this recording.
+        Returns a job id to poll with catch_up_result()."""
+        if self._active is None or not self._capturing():
+            raise RecorderError("not recording")
+        rid = self._active["id"]
+        r, _ = await self.runtime.client._device_request(
+            "POST", f"/api/v1/devices/recordings/{rid}/catch-up", json={"minutes": minutes}
+        )
+        if r.status_code != 202:
+            raise RecorderError(f"the server couldn't catch you up ({r.status_code})")
+        return str(r.json()["job_id"])
+
+    async def catch_up_result(self, job_id: str) -> dict[str, Any]:
+        import uuid as _uuid
+
+        _uuid.UUID(job_id)  # only ids we were given; raises ValueError otherwise
+        r, _ = await self.runtime.client._device_request(
+            "GET", f"/api/v1/devices/recordings/catch-up/{job_id}"
+        )
+        if r.status_code != 200:
+            raise RecorderError(f"no such catch-up ({r.status_code})")
+        return dict(r.json())
 
     async def _discard_on_server(self, rid: str) -> None:
         try:

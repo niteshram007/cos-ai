@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api, ApiError, errorText, type Report, type ReportKind, type ReportStats } from "@cos/api-client";
-import { ErrorBox, Markdown, btnPrimary } from "@cos/ui";
+import { ErrorBox, Markdown, btn, btnPrimary } from "@cos/ui";
 import { useWorkspace } from "@/components/Workspace";
 import { IconChevronLeft, IconRefresh, IconReport } from "@/components/icons";
 
@@ -11,11 +11,13 @@ const KIND_LABEL: Record<ReportKind, string> = {
   morning: "Morning · 9 AM",
   afternoon: "Afternoon · 4 PM",
   manual: "On demand",
+  weekly: "Weekly meetings digest",
 };
 const KIND_DOT: Record<ReportKind, string> = {
   morning: "bg-amber-400",
   afternoon: "bg-brand-500",
   manual: "bg-slate-400",
+  weekly: "bg-emerald-500",
 };
 
 const STATS: { key: keyof ReportStats; label: (n: number) => string }[] = [
@@ -25,6 +27,13 @@ const STATS: { key: keyof ReportStats; label: (n: number) => string }[] = [
   { key: "conversations", label: (n) => `${n} conversation${n === 1 ? "" : "s"}` },
   { key: "documents_created", label: (n) => `${n} document${n === 1 ? "" : "s"} created` },
   { key: "memories_added", label: (n) => `${n} new memor${n === 1 ? "y" : "ies"}` },
+];
+
+const WEEKLY_STATS: { key: keyof ReportStats; label: (n: number) => string }[] = [
+  { key: "meetings", label: (n) => `${n} meeting${n === 1 ? "" : "s"}` },
+  { key: "decisions", label: (n) => `${n} decision${n === 1 ? "" : "s"}` },
+  { key: "open_actions", label: (n) => `${n} open action${n === 1 ? "" : "s"}` },
+  { key: "overdue", label: (n) => `${n} overdue` },
 ];
 
 const fmtDay = (iso: string) => new Date(iso).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
@@ -39,9 +48,9 @@ const fmtPeriod = (r: Report) => {
 function StatChips({ stats }: { stats: ReportStats }) {
   return (
     <ul className="flex flex-wrap gap-1.5" aria-label="Report statistics">
-      {STATS.filter((s) => s.key !== "memories_added" || stats.memories_added > 0).map((s) => {
+      {(stats.meetings !== undefined ? WEEKLY_STATS : STATS).filter((s) => s.key !== "memories_added" || stats.memories_added > 0).map((s) => {
         const n = stats[s.key] ?? 0;
-        const warn = s.key === "approvals_pending" && n > 0;
+        const warn = (s.key === "approvals_pending" || s.key === "overdue") && n > 0;
         return (
           <li
             key={s.key}
@@ -91,6 +100,22 @@ function ReportsView() {
 
   const select = (id: string | null) => router.replace(id ? `/app/reports?id=${encodeURIComponent(id)}` : "/app/reports", { scroll: false });
 
+  const weekly = async () => {
+    setGenerating(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const r = await api.generateWeekly();
+      setReports((all) => [r, ...(all ?? []).filter((x) => x.id !== r.id && !(x.kind === "weekly" && x.title === r.title))]);
+      select(r.id);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) setNotice("Please wait a few minutes before making another digest.");
+      else setError(errorText(err, "Could not make the weekly digest."));
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const generate = async () => {
     setGenerating(true);
     setNotice(null);
@@ -114,10 +139,15 @@ function ReportsView() {
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Reports</h1>
           <p className="mt-1 max-w-xl text-sm text-slate-500">What COS AI got done, what’s still open and what needs you. A report arrives every morning at 9 AM and afternoon at 4 PM.</p>
         </div>
+        <span className="flex gap-2">
+        <button onClick={weekly} disabled={generating} className={btn} title="Decisions, risks and next week, from this week's meetings. Also arrives every Friday at 5 PM.">
+          Weekly meetings digest
+        </button>
         <button onClick={generate} disabled={generating} className={`${btnPrimary} inline-flex items-center gap-2`}>
           {generating ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" aria-hidden="true" /> : <IconRefresh className="h-4 w-4" />}
           {generating ? "Generating…" : "Generate now"}
         </button>
+        </span>
       </div>
 
       {notice && (
