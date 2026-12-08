@@ -10,7 +10,8 @@
 name: chief-of-staff-prod
 
 x-backend: &backend
-  build: ../backend
+  # target is explicit: the Dockerfile also has a transcriber stage (speech-to-text).
+  build: { context: ../backend, target: runtime }
   image: cos-backend:${COS_VERSION:-latest}
   env_file: ${COS_ENV_FILE:-../.env.prod}
   environment:
