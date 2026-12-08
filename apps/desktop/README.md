@@ -47,7 +47,10 @@ attempt. Errors come back as `{"detail", "reason"}` with `reason` one of `wrong_
 **Workspace window.** After sign-in, and at every launch on a signed-in computer, the shell opens
 the `workspace` window (1200×820): the server's web app (Command chat, Memory, Tasks, documents).
 The main window starts hidden and stays reachable from the tray (**Agent controls**); on an
-unpaired computer the main window (sign-in screen) is shown instead. Closing either window hides
+unpaired computer the main window (sign-in screen) is shown instead. Whenever the workspace opens
+(after sign-in, from **Open workspace**, or at launch) the main window hides itself, so only the
+workspace is on screen. If the runtime is slow to start (over 12 s), the main window appears
+meanwhile and is hidden again once the workspace opens. Closing either window hides
 it; the app keeps running in the tray.
 
 1. The shell asks the runtime for `POST /workspace-link` (through the `runtime_call` allowlist).

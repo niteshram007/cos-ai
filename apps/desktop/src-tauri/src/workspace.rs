@@ -511,9 +511,14 @@ pub fn on_runtime_ready(app: &AppHandle) {
             return;
         }
         if paired == Some(true) {
-            if let Err(err) = open(&app).await {
-                log::warn!("could not open the workspace at launch: {err}");
-                crate::show_main(&app); // shows the connection state and "Open workspace"
+            match open(&app).await {
+                // Only the workspace at launch, even if the slow-start fallback showed the
+                // controls window meanwhile.
+                Ok(()) => crate::hide_main(&app),
+                Err(err) => {
+                    log::warn!("could not open the workspace at launch: {err}");
+                    crate::show_main(&app); // shows the connection state and "Open workspace"
+                }
             }
         } else {
             crate::show_main(&app);
@@ -521,12 +526,15 @@ pub fn on_runtime_ready(app: &AppHandle) {
     });
 }
 
-/// Shows the main window if the runtime has not reported in shortly after launch.
+/// Shows the main window if the runtime has not reported in shortly after launch, so the app is
+/// never invisible. It does not take the launch decision: when the runtime reports in later, a
+/// signed-in computer still opens the workspace (and the main window is hidden again). A slow
+/// start is common: the AppImage and the PyInstaller sidecar both unpack themselves first.
 pub fn launch_fallback(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(LAUNCH_FALLBACK).await;
-        if !app.state::<WorkspaceState>().launch_decided.swap(true, Ordering::SeqCst) {
+        if !app.state::<WorkspaceState>().launch_decided.load(Ordering::SeqCst) {
             crate::show_main(&app);
         }
     });

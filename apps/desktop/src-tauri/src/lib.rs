@@ -130,10 +130,20 @@ fn take_pending_pair(window: WebviewWindow, pending: State<'_, PendingPair>) -> 
 }
 
 /// Opens (or shows) the workspace window; called by the local UI after sign-in and from Home.
+/// The workspace is the app: once it is open, the local controls window steps aside (it stays
+/// reachable from the tray's "Agent controls" and the workspace's `/__desktop/controls`).
 #[tauri::command]
 async fn open_workspace(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     ensure_main(&window)?;
-    workspace::open(&app).await
+    workspace::open(&app).await?;
+    let _ = window.hide();
+    Ok(())
+}
+
+pub(crate) fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.hide();
+    }
 }
 
 #[tauri::command]
