@@ -158,7 +158,9 @@ services:
       api: { condition: service_healthy }
       web: { condition: service_started }
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "--no-check-certificate", "https://localhost/healthz"]
+      # 127.0.0.1, not localhost: in this Alpine image localhost resolves to ::1 first, and nginx
+      # only listens on IPv4, so a "localhost" check fails forever while the site works.
+      test: ["CMD", "wget", "-q", "--spider", "--no-check-certificate", "https://127.0.0.1/healthz"]
       interval: 30s
       retries: 3
     deploy:
