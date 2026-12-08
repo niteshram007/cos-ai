@@ -4,7 +4,7 @@
 #   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh                 # whole suite
 #   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh -k recordings   # extra pytest args
 #   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh --runtime       # desktop runtime tests
-#   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh --ui            # desktop UI + web typecheck/build
+#   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh --ui            # desktop UI build, desktop+web typecheck, web lint
 #   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh --rust          # desktop shell cargo check/test (heavy)
 #   COS_SERVER=user@172.16.5.123 scripts/ci_on_server.sh --clean         # remove CI images + files
 #
@@ -39,6 +39,7 @@ if [[ "${1:-}" == "--ui" ]]; then
       echo \"==> desktop: typecheck\"; npm run -s typecheck -w @cos/desktop
       echo \"==> desktop: build UI\"; npm run -s build:ui -w @cos/desktop >/dev/null
       echo \"==> web: typecheck\"; (cd apps/web && npx tsc --noEmit)
+      echo \"==> web: lint\"; npm run -s lint -w @cos/web
       echo UI_CHECKS_OK'"
   exit 0
 fi
