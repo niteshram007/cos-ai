@@ -1,6 +1,7 @@
 //! The "COS AI is controlling your computer" banner: a small always-on-top window at the
 //! top of the primary screen, click-through and never focused, shown only while the runtime
-//! reports `computer_control_active`. It loads a static local page and has no IPC permissions.
+//! reports `computer_control_active`, or (with other text) while a meeting is being recorded.
+//! It loads a static local page and has no IPC permissions.
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -28,6 +29,17 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     }
     builder.build()?;
     Ok(())
+}
+
+/// Switches the banner's text: "control" (the agent drives the computer) or "recording".
+/// The page has no IPC; the shell sets a data attribute that its CSS keys on.
+pub fn set_mode(app: &AppHandle, mode: &str) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let mode = if mode == "recording" { "recording" } else { "control" };
+        if let Err(err) = window.eval(&format!("document.body.dataset.mode = '{mode}';")) {
+            log::warn!("banner mode change failed: {err}");
+        }
+    }
 }
 
 pub fn set_visible(app: &AppHandle, visible: bool) {

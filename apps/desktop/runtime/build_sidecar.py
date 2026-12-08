@@ -81,6 +81,9 @@ def main() -> int:
         "keyring.backends",
         "--collect-data",
         "fpdf",
+        # soundcard loads its C declarations (*.h) at import time.
+        "--collect-data",
+        "soundcard",
         str(HERE / "cos_runtime" / "__main__.py"),
     ]
     print(" ".join(cmd))

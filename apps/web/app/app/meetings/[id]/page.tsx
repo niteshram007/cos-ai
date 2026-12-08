@@ -2,10 +2,122 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, fmtTime } from "@/components/Authed";
 import { Badge, ErrorBox, btn } from "@cos/ui";
-import { api, ApiError, errorText, type MeetingDetail } from "@cos/api-client";
+import { api, ApiError, errorText, type MeetingDetail, type Recording } from "@cos/api-client";
+
+const LINE = /^\[((?:\d+:)?\d{2}:\d{2})\] ([^:]{1,120}): (.*)$/;
+
+function seconds(stamp: string): number {
+  return stamp.split(":").reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+function duration(s: number | null): string {
+  if (s == null) return "";
+  const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : m > 0 ? `${m} min` : `${s} s`;
+}
+
+const STATUS_TEXT: Record<Recording["status"], string> = {
+  recording: "Recording…",
+  uploaded: "Waiting to be transcribed",
+  transcribing: "Transcribing…",
+  done: "Transcribed",
+  failed: "Transcription failed",
+  deleted: "Deleted",
+};
+
+/** Transcript lines with clickable timestamps that seek the recording's audio player. */
+function Transcript({ text, onSeek }: { text: string; onSeek?: (s: number) => void }) {
+  return (
+    <div className="max-h-[32rem] space-y-1.5 overflow-y-auto rounded-md bg-slate-50 p-3 text-sm dark:bg-slate-950">
+      {text.split("\n").map((line, i) => {
+        const m = LINE.exec(line);
+        if (!m) return <p key={i} className="whitespace-pre-wrap">{line}</p>;
+        return (
+          <p key={i}>
+            {onSeek ? (
+              <button type="button" onClick={() => onSeek(seconds(m[1]))} className="mr-2 font-mono text-xs text-brand-700 hover:underline dark:text-brand-100" title="Play from here">
+                {m[1]}
+              </button>
+            ) : (
+              <span className="mr-2 font-mono text-xs text-slate-500">{m[1]}</span>
+            )}
+            <span className="font-medium">{m[2]}:</span> {m[3]}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function Recordings({ m, onDeleted }: { m: MeetingDetail; onDeleted: () => void }) {
+  const players = useRef<Record<string, HTMLAudioElement | null>>({});
+  const [error, setError] = useState<string | null>(null);
+  const recordings = m.recordings ?? [];
+  const byRecording = new Map(m.transcripts.filter((t) => t.recording_id).map((t) => [t.recording_id as string, t]));
+  const others = m.transcripts.filter((t) => !t.recording_id);
+
+  const remove = async (r: Recording) => {
+    if (!window.confirm("Delete this recording? Its audio, transcript and the notes made from it are deleted. This can't be undone.")) return;
+    setError(null);
+    try {
+      await api.deleteRecording(r.id);
+      onDeleted();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  return (
+    <>
+      {recordings.map((r) => {
+        const t = byRecording.get(r.id);
+        const seek = (s: number) => {
+          const el = players.current[r.id];
+          if (!el) return;
+          el.currentTime = s;
+          void el.play();
+        };
+        return (
+          <Card key={r.id} title={r.origin === "upload" ? "Uploaded recording" : "Recording"}>
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+              <Badge tone={r.status === "failed" ? "bad" : r.status === "done" ? "good" : "neutral"}>{STATUS_TEXT[r.status]}</Badge>
+              <span>{duration(r.duration_seconds)}</span>
+              {r.error && <span className="text-xs text-slate-500">· {r.error}</span>}
+              <button type="button" className="ml-auto text-xs text-red-700 hover:underline dark:text-red-300" onClick={() => void remove(r)}>
+                Delete recording
+              </button>
+            </div>
+            {r.has_audio ? (
+              <audio
+                ref={(el) => {
+                  players.current[r.id] = el;
+                }}
+                controls
+                preload="none"
+                src={api.recordingAudioUrl(r.id)}
+                className="mb-3 w-full"
+              />
+            ) : (
+              <p className="mb-3 text-xs text-slate-500">The audio is no longer kept; the transcript stays.</p>
+            )}
+            {t?.text ? <Transcript text={t.text} onSeek={r.has_audio ? seek : undefined} /> : null}
+          </Card>
+        );
+      })}
+      {others.length > 0 && (
+        <Card title="Transcript">
+          {others.map((t) => (
+            <Transcript key={t.id} text={t.text ?? t.excerpt} />
+          ))}
+        </Card>
+      )}
+      {error && <ErrorBox>{error}</ErrorBox>}
+    </>
+  );
+}
 
 function List({ items }: { items: string[] }) {
   return (
@@ -234,15 +346,7 @@ function Meeting() {
         <div className="space-y-6 lg:col-span-2">
           <Prep m={m} onGenerated={setM} />
           <Digest m={m} />
-          {m.transcripts.length > 0 && (
-            <Card title="Transcript excerpt">
-              {m.transcripts.map((t) => (
-                <pre key={t.id} className="max-h-80 overflow-y-auto rounded-md bg-slate-50 p-3 text-xs whitespace-pre-wrap dark:bg-slate-950">
-                  {t.excerpt}
-                </pre>
-              ))}
-            </Card>
-          )}
+          <Recordings m={m} onDeleted={() => void api.meeting(m.id).then(setM).catch(() => undefined)} />
         </div>
         <div className="space-y-6">
           <Card title={`Attendees (${m.attendees.length})`}>

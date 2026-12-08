@@ -8,3 +8,8 @@ kbd { background: rgba(255,255,255,.2); border-radius: 4px; padding: 3px 6px; fo
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: #fff; margin-right: 6px; animation: p 1.2s infinite; }
 @keyframes p { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+
+/* The shell sets body[data-mode] to "control" or "recording" (banner.rs set_mode). */
+.msg-recording { display: none; }
+body[data-mode="recording"] .msg-control { display: none; }
+body[data-mode="recording"] .msg-recording { display: inline; }

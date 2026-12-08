@@ -224,3 +224,8 @@ select option { background: #ffffff; }
   .brand-text { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+
+/* Meeting recording card (Home) */
+.record-card h2 { margin: 0 0 4px; font-size: 1rem; }
+.record-card .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0 4px; }
+.record-card .row input { flex: 1 1 200px; min-width: 0; }

@@ -181,13 +181,18 @@ async def hybrid_search(
 
 
 async def events_between(
-    db: AsyncSession, principal_id: uuid.UUID, start: datetime, end: datetime
+    db: AsyncSession,
+    principal_id: uuid.UUID,
+    start: datetime,
+    end: datetime,
+    *,
+    sources: tuple[str, ...] = ("calendar",),
 ) -> list[SourceItem]:
     rows = await db.scalars(
         select(SourceItem)
         .where(
             SourceItem.principal_id == principal_id,
-            SourceItem.source == "calendar",
+            SourceItem.source.in_(sources),
             SourceItem.is_deleted.is_(False),
             SourceItem.occurred_at < end,
             func.coalesce(SourceItem.ends_at, SourceItem.occurred_at) > start,

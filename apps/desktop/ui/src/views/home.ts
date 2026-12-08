@@ -1,4 +1,4 @@
-import { runtime, shell, type Status } from "../api";
+import { runtime, shell, type RecordingStatus, type Status } from "../api";
 import { confirmDialog, h, orb, setOrbState } from "../dom";
 import { stopShortcutLabel, type Ctx, type View } from "../shared";
 
@@ -76,6 +76,101 @@ export function homeView(ctx: Ctx): View {
     "Open workspace",
   );
 
+  // --- meeting recording -------------------------------------------------------------
+  const recTitle = h("input", {
+    type: "text",
+    maxlength: 200,
+    placeholder: "Meeting name (optional)",
+    "aria-label": "Meeting name",
+  });
+  const recState = h("p", { class: "muted", role: "status" });
+  const recError = h("p", { class: "error", role: "alert", hidden: true });
+  const recAction = async (fn: () => Promise<unknown>) => {
+    recStart.disabled = recStop.disabled = recDiscard.disabled = true;
+    recError.hidden = true;
+    try {
+      await fn();
+    } catch (err) {
+      recError.textContent = err instanceof Error ? err.message : String(err);
+      recError.hidden = false;
+    } finally {
+      recStart.disabled = recStop.disabled = recDiscard.disabled = false;
+      await ctx.refresh();
+    }
+  };
+  const recStart = h(
+    "button",
+    {
+      class: "btn btn-primary",
+      type: "button",
+      onclick: () =>
+        recAction(async () => {
+          await runtime.recordingStart(recTitle.value.trim() || undefined);
+          recTitle.value = "";
+        }),
+    },
+    "Record meeting",
+  );
+  const recStop = h(
+    "button",
+    { class: "btn btn-primary", type: "button", hidden: true, onclick: () => recAction(runtime.recordingStop) },
+    "Stop and save",
+  );
+  const recDiscard = h(
+    "button",
+    {
+      class: "btn btn-link",
+      type: "button",
+      hidden: true,
+      onclick: async () => {
+        const ok = await confirmDialog({
+          title: "Discard this recording?",
+          body: ["The audio recorded so far is deleted here and on the server."],
+          confirmLabel: "Discard",
+          danger: true,
+        });
+        if (ok) await recAction(runtime.recordingCancel);
+      },
+    },
+    "Discard",
+  );
+  const clock = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const hh = Math.floor(m / 60);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return hh ? `${hh}:${pad(m % 60)}:${pad(seconds % 60)}` : `${pad(m)}:${pad(seconds % 60)}`;
+  };
+  const updateRecording = (r: RecordingStatus | undefined, paired: boolean) => {
+    const active = Boolean(r?.recording);
+    recStart.hidden = active;
+    recTitle.hidden = active;
+    recStop.hidden = recDiscard.hidden = !active;
+    recStart.disabled = !paired || !r;
+    if (!r) {
+      recState.textContent = "Update the app to record meetings.";
+    } else if (active) {
+      recState.textContent = `Recording${r.title ? ` “${r.title}”` : ""} · ${clock(r.elapsed_seconds ?? 0)}`;
+    } else if (r.pending_chunks > 0) {
+      recState.textContent = `Uploading the last recording (${r.pending_chunks} part${r.pending_chunks === 1 ? "" : "s"} left)…`;
+    } else {
+      recState.textContent = "Records your microphone and the meeting audio. No bot joins the call.";
+    }
+    if (r?.error) recState.textContent += ` · ${r.error}`;
+  };
+  const recordCard = h(
+    "div",
+    { class: "card record-card", "aria-labelledby": "record-title" },
+    h("h2", { id: "record-title" }, "Meeting notes"),
+    recState,
+    h("div", { class: "row" }, recTitle, recStart, recStop, recDiscard),
+    h(
+      "p",
+      { class: "hint" },
+      "Tell everyone on the call that you are recording. The transcript and notes appear in your workspace under Meetings.",
+    ),
+    recError,
+  );
+
   const unpair = h(
     "button",
     {
@@ -106,6 +201,7 @@ export function homeView(ctx: Ctx): View {
       : "";
     haltedBanner.hidden = !s?.halted;
     driving.hidden = !s?.computer_control_active;
+    updateRecording(s?.recording, Boolean(s?.paired));
     setOrbState(presence, s?.halted ? "stopped" : s?.computer_control_active ? "live" : connected ? "idle" : "offline");
   };
   update(ctx.status());
@@ -131,6 +227,7 @@ export function homeView(ctx: Ctx): View {
         h("p", { class: "hint" }, "Command, Memory, Tasks and your documents, in their own window."),
         workspaceMessage,
       ),
+      recordCard,
       h(
         "div",
         { class: "card stop-card" },

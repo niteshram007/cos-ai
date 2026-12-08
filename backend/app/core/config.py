@@ -121,6 +121,23 @@ class Settings(BaseSettings):
     transcript_give_up_hours: int = 48
     call_records_lookback_days: int = 14
 
+    # --- Meeting recordings (master plan phase 1) -----------------------------
+    # The desktop app records system audio + microphone and uploads it in chunks; a dedicated
+    # worker (queue "transcribe") turns it into a transcript on this server. Audio never leaves it.
+    recordings_enabled: bool = True
+    # faster-whisper model and CPU settings. "small" transcribes a 60-minute meeting in about
+    # 9 minutes on 2 vCPUs (spikes/stt/results/2026-12-08-server.json).
+    stt_model: str = "small"
+    stt_compute_type: str = "int8"
+    stt_threads: int = 2
+    stt_language: str | None = None  # None = detect
+    # Upload limits: one chunk is ~30 s of 16 kHz 16-bit audio (~1-2 MB).
+    recording_chunk_max_bytes: int = 4 * 1024 * 1024
+    recording_max_seconds: int = 4 * 60 * 60
+    # Raw audio is deleted this many days after recording (0 = keep); transcripts and reports
+    # follow retention_days like every other item.
+    recording_audio_retention_days: int = 30
+
     # --- Intelligence (Phase 3) -------------------------------------------------
     extraction_enabled: bool = True
     # Only items this recent are sent for LLM extraction (bounds backfill cost).

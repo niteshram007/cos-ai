@@ -675,3 +675,44 @@ class Report(UUIDPk, Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class Recording(UUIDPk, Timestamps, Base):
+    """A conversation recorded by the desktop app (or uploaded as a file). The audio is stored as
+    sealed chunks under DOCUMENTS_DIR/recordings/<id>/ (see app.recordings.service); the
+    transcription worker turns it into a `transcript` item linked to a Meeting: the calendar event
+    it overlaps, or an `adhoc_meeting` item it creates for an unscheduled conversation."""
+
+    __tablename__ = "recordings"
+    __table_args__ = (Index("ix_recordings_principal", "principal_id", "started_at"),)
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("devices.id", ondelete="SET NULL")
+    )
+    # desktop | upload
+    origin: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str | None] = mapped_column(Text)
+    # Uploads: the original file's media type (for playback). Desktop: audio/wav when served.
+    media_type: Mapped[str | None] = mapped_column(String(127))
+    # recording | uploaded | transcribing | done | failed | deleted
+    status: Mapped[str] = mapped_column(String(16), default="recording", nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 16-bit little-endian PCM. Desktop recordings have 2 channels: 0 = this computer's microphone
+    # (the person recording), 1 = system audio (everyone else on the call).
+    sample_rate: Mapped[int] = mapped_column(Integer, default=16_000, nullable=False)
+    channels: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    chunks: Mapped[list[int]] = mapped_column(ARRAY(Integer), default=list, nullable=False)
+    expected_chunks: Mapped[int | None] = mapped_column(Integer)
+    bytes_received: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    meeting_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("meetings.id", ondelete="SET NULL")
+    )
+    transcript_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("source_items.id", ondelete="SET NULL")
+    )
+    error: Mapped[str | None] = mapped_column(Text)
+    audio_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

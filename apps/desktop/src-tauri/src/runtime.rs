@@ -38,6 +38,10 @@ const ALLOWED_PATHS: &[&str] = &[
     "/activity",
     "/stop",
     "/resume",
+    "/recording",
+    "/recording/start",
+    "/recording/stop",
+    "/recording/cancel",
 ];
 
 pub struct RuntimeState {
@@ -282,12 +286,57 @@ pub fn post_async(app: &AppHandle, path: &'static str, notify: Option<(&'static 
     });
 }
 
-/// Polls `/status` and shows the "agent is driving" banner while computer control is active.
+/// Starts or stops a meeting recording (tray) and says how it went in a notification.
+pub fn recording_async(app: &AppHandle, start: bool) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        use tauri_plugin_notification::NotificationExt;
+        let (path, body) = if start {
+            ("/recording/start", Some(json!({})))
+        } else {
+            ("/recording/stop", None)
+        };
+        let (title, message) = match call(&app.state::<RuntimeState>(), "POST", path, body).await {
+            Ok(v) if v["status"].as_u64().is_some_and(|s| (200..300).contains(&s)) => {
+                if start {
+                    (
+                        "Recording this meeting",
+                        "Let everyone on the call know you are recording. Stop it from the tray."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "Recording saved",
+                        "The transcript and notes appear in your workspace under Meetings in a few minutes."
+                            .to_string(),
+                    )
+                }
+            }
+            Ok(v) => (
+                "Recording",
+                v["body"]["detail"]
+                    .as_str()
+                    .unwrap_or("The recorder refused the request.")
+                    .to_string(),
+            ),
+            Err(err) => {
+                log::error!("runtime {path} failed: {err}");
+                ("Recording", "The agent runtime did not respond.".to_string())
+            }
+        };
+        let _ = app.notification().builder().title(title).body(message).show();
+    });
+}
+
+/// Polls `/status` and shows the banner while computer control is active or a meeting is being
+/// recorded.
 /// Also notices when the computer stops being paired (unpaired or revoked) and closes the
 /// workspace window.
 pub fn watch_computer_control(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut shown = false;
+        // "" (hidden), "control" (the agent drives the computer) or "recording" (a meeting is
+        // being recorded). Computer control wins: its banner carries the stop shortcut.
+        let mut mode: &'static str = "";
         let mut was_paired: Option<bool> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -295,16 +344,29 @@ pub fn watch_computer_control(app: AppHandle) {
             if state.quitting.load(Ordering::SeqCst) {
                 break;
             }
-            let (active, paired) = match call(&state, "GET", "/status", None).await {
+            let (active, recording, paired) = match call(&state, "GET", "/status", None).await {
                 Ok(v) => (
                     v["body"]["computer_control_active"].as_bool().unwrap_or(false),
+                    v["body"]["recording"]["recording"].as_bool().unwrap_or(false),
                     v["body"]["paired"].as_bool(),
                 ),
-                Err(_) => (false, None),
+                Err(_) => (false, false, None),
             };
-            if active != shown {
-                shown = active;
-                crate::banner::set_visible(&app, active);
+            let next = if active {
+                "control"
+            } else if recording {
+                "recording"
+            } else {
+                ""
+            };
+            if next != mode {
+                if !next.is_empty() {
+                    crate::banner::set_mode(&app, next);
+                }
+                if next.is_empty() != mode.is_empty() {
+                    crate::banner::set_visible(&app, !next.is_empty());
+                }
+                mode = next;
             }
             if let Some(paired) = paired {
                 if was_paired == Some(true) && !paired {
@@ -326,6 +388,8 @@ mod tests {
         assert!(is_allowed_path("/activity?limit=50"));
         assert!(is_allowed_path("/pair-password"));
         assert!(is_allowed_path("/workspace-link"));
+        assert!(is_allowed_path("/recording/start"));
+        assert!(!is_allowed_path("/recording/start/../x"));
         assert!(!is_allowed_path("/activity/thumbnail/x"));
         assert!(!is_allowed_path("/admin"));
         assert!(!is_allowed_path("/status/../admin"));

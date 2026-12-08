@@ -285,6 +285,9 @@ class DeviceClient:
         method: str,
         path: str,
         read: Callable[[httpx.Response], Awaitable[Any]] | None = None,
+        *,
+        json: Any = None,
+        content: bytes | None = None,
     ) -> tuple[httpx.Response, Any]:
         """A request authenticated with the device access token. A cached token is reused; on
         401 the device re-authenticates (challenge → token) and retries once. Raises Revoked on
@@ -298,7 +301,9 @@ class DeviceClient:
         async with self._http() as http:
             while True:
                 headers = {"Authorization": f"Bearer {token}"}
-                async with http.stream(method, f"{s.server_url}{path}", headers=headers) as r:
+                async with http.stream(
+                    method, f"{s.server_url}{path}", headers=headers, json=json, content=content
+                ) as r:
                     if r.status_code == 401 and not fresh:
                         fresh = True
                         token = await self.token()

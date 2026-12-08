@@ -1,10 +1,48 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fmtTime } from "@/components/Authed";
-import { Badge } from "@cos/ui";
-import { api, type MeetingSummary } from "@cos/api-client";
+import { Badge, btn } from "@cos/ui";
+import { api, errorText, type MeetingSummary } from "@cos/api-client";
+
+/** Upload an audio/video file of a conversation; it is transcribed on the server. */
+function UploadRecording() {
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const upload = async (file: File) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await api.uploadRecording(file, file.name.replace(/\.[^.]+$/, ""));
+      setNote("Uploaded. It is being transcribed and appears under Past meetings in a few minutes.");
+    } catch (e) {
+      setNote(errorText(e));
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+  };
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <input
+        ref={input}
+        type="file"
+        accept="audio/*,video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void upload(f);
+        }}
+      />
+      <button type="button" className={btn} disabled={busy} onClick={() => input.current?.click()}>
+        {busy ? "Uploading…" : "Upload a recording"}
+      </button>
+      {note && <p className="max-w-xs text-right text-xs text-slate-500" role="status">{note}</p>}
+    </div>
+  );
+}
 
 const TRANSCRIPT_LABEL: Record<string, string> = {
   available: "Transcript",
@@ -45,6 +83,7 @@ function Meetings() {
     <>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Meetings</h1>
+        <UploadRecording />
         <div className="flex rounded-lg border border-slate-300 p-0.5 text-sm dark:border-slate-700" role="tablist">
           {(["upcoming", "past"] as const).map((w) => (
             <button
@@ -91,6 +130,7 @@ function Meetings() {
                         </span>
                       </span>
                       <span className="flex flex-wrap gap-1">
+                        {m.source === "adhoc_meeting" && <Badge tone="info">Recorded</Badge>}
                         {m.has_prep && <Badge tone="info">Prep</Badge>}
                         {m.has_digest && <Badge tone="good">Digest</Badge>}
                         {when === "past" && m.transcript_status && (

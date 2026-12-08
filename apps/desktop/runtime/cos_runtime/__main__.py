@@ -66,6 +66,7 @@ async def serve() -> int:
     if os.environ.get("COS_EXIT_ON_STDIN_EOF") == "1":
         background.append(asyncio.create_task(_watch_stdin(server)))
     runtime.client.start()
+    runtime.recorder.resume_pending()
     try:
         await serving
     finally:

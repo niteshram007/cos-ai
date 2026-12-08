@@ -237,6 +237,8 @@ export type Triage = Record<"needs_reply" | "important" | "fyi" | "low", TriageI
 
 export type MeetingSummary = {
   id: string;
+  /** "calendar", or "adhoc_meeting" for a conversation recorded without a calendar event. */
+  source?: string;
   subject: string | null;
   start: string;
   end: string | null;
@@ -276,8 +278,31 @@ export type MeetingDetail = MeetingSummary & {
   prep_generated_at: string | null;
   digest: MeetingDigest | null;
   digest_generated_at: string | null;
-  transcripts: { id: string; subject: string | null; excerpt: string }[];
+  transcripts: {
+    id: string;
+    subject: string | null;
+    excerpt: string;
+    /** The whole transcript ("[mm:ss] Speaker: text" lines), on servers with recordings. */
+    text?: string;
+    recording_id?: string | null;
+  }[];
+  recordings?: Recording[];
   related: (Citation & { snippet: string })[];
+};
+
+/** A meeting recorded by the desktop app or uploaded as a file; transcribed on the server. */
+export type Recording = {
+  id: string;
+  origin: "desktop" | "upload";
+  title: string | null;
+  status: "recording" | "uploaded" | "transcribing" | "done" | "failed" | "deleted";
+  started_at: string;
+  ended_at: string | null;
+  duration_seconds: number | null;
+  has_audio: boolean;
+  meeting_id: string | null;
+  transcript_item_id: string | null;
+  error: string | null;
 };
 
 export type Commitment = {
@@ -697,6 +722,17 @@ export const api = {
 
   // Document library
   documents: (q = "") => request<{ documents: LibraryDocument[] }>(`/api/v1/documents${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  recordings: () => request<{ recordings: Recording[] }>("/api/v1/recordings"),
+  /** Audio of a recording (same-origin, cookie-authenticated): use as an <audio> src. */
+  recordingAudioUrl: (id: string) => `/api/v1/recordings/${id}/audio`,
+  deleteRecording: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/recordings/${id}`, { method: "DELETE" }),
+  uploadRecording: (file: File, title?: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    if (title) form.append("title", title);
+    return request<Recording>("/api/v1/recordings/upload", { method: "POST", body: form });
+  },
   uploadDocument: (file: File, conversationId?: string | null) => {
     const form = new FormData();
     form.append("file", file);

@@ -41,6 +41,10 @@ celery_app.conf.update(
         "actions.expire_approvals": {"queue": "maintenance"},
         "maintenance.retention": {"queue": "maintenance"},
         "tasks.run": {"queue": "agent"},
+        # Speech-to-text runs only in the transcriber service (heavy, one at a time).
+        "recordings.transcribe": {"queue": "transcribe"},
+        "recordings.sweep": {"queue": "maintenance"},
+        "recordings.purge_audio": {"queue": "maintenance"},
     },
     task_acks_late=True,  # redeliver if a worker dies mid-task; tasks must be idempotent
     task_reject_on_worker_lost=True,
@@ -63,6 +67,8 @@ celery_app.conf.update(
         "daily-reports": {"task": "reports.due", "schedule": 10 * 60},
         "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
         "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
+        "recordings-sweep": {"task": "recordings.sweep", "schedule": 10 * 60},
+        "recordings-purge-audio": {"task": "recordings.purge_audio", "schedule": 6 * 60 * 60},
     },
 )
 

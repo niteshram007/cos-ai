@@ -15,6 +15,19 @@ export type Status = {
   computer_control_active: boolean;
   version: string | null;
   platform: string | null;
+  /** Meeting recorder state (absent on runtimes older than 0.5.1). */
+  recording?: RecordingStatus;
+};
+
+export type RecordingStatus = {
+  recording: boolean;
+  recording_id?: string;
+  title?: string | null;
+  started_at?: string;
+  elapsed_seconds?: number;
+  /** 30-second chunks recorded but not yet uploaded (any recording). */
+  pending_chunks: number;
+  error: string | null;
 };
 
 export type Settings = {
@@ -112,6 +125,10 @@ export const runtime = {
         []);
     return (list as Record<string, unknown>[]).map(normaliseActivity);
   },
+  recordingStart: (title?: string) =>
+    call<RecordingStatus>("POST", "/recording/start", { title: title ?? null }),
+  recordingStop: () => call<RecordingStatus>("POST", "/recording/stop"),
+  recordingCancel: () => call<RecordingStatus>("POST", "/recording/cancel"),
   stop: () => call<unknown>("POST", "/stop"),
   resume: () => call<unknown>("POST", "/resume"),
   thumbnail: (id: string) => invoke<string>("runtime_thumbnail", { id }),

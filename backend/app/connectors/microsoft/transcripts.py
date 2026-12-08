@@ -145,8 +145,16 @@ class TranscriptConnector:
         )
         out = []
         for event, meeting in rows:
-            if meeting and meeting.transcript_status in ("available", "none", "not_online"):
+            if meeting and meeting.transcript_status in ("none", "not_online"):
                 continue
+            if meeting and meeting.transcript_status == "available":
+                # "available" may come from a desktop recording only: keep looking for the Teams
+                # transcript (it has real speaker names) until it arrives or we give up.
+                ended = event.ends_at or event.occurred_at
+                if await self._has_teams_transcript(ctx, meeting) or now - ended > timedelta(
+                    hours=settings.transcript_give_up_hours
+                ):
+                    continue
             if (
                 meeting
                 and meeting.last_checked_at
@@ -155,6 +163,27 @@ class TranscriptConnector:
                 continue
             out.append((event, meeting))
         return out
+
+    @staticmethod
+    async def _has_teams_transcript(ctx: SyncContext, meeting: Meeting) -> bool:
+        if not meeting.transcript_item_ids:
+            return False
+        found = await ctx.db.scalar(
+            select(func.count())
+            .select_from(SourceItem)
+            .where(
+                SourceItem.id.in_(meeting.transcript_item_ids),
+                ~SourceItem.external_id.startswith("recording:"),
+            )
+        )
+        return bool(found)
+
+    @staticmethod
+    def _set_status(meeting: Meeting, status: str) -> None:
+        """Never downgrade a meeting that already has a transcript (e.g. a desktop recording)."""
+        if meeting.transcript_item_ids and meeting.transcript_status == "available":
+            return
+        meeting.transcript_status = status
 
     async def _online_meeting_id(self, ctx: SyncContext, join_url: str) -> str | None:
         escaped = join_url.replace("'", "''")
@@ -201,7 +230,7 @@ class TranscriptConnector:
                         ctx, str(event.extra.get("join_url"))
                     )
                     if not meeting.online_meeting_id:
-                        meeting.transcript_status = "not_online"
+                        self._set_status(meeting, "not_online")
                         await ctx.db.commit()
                         continue
                 listing = await ctx.graph.get_json(
@@ -209,7 +238,7 @@ class TranscriptConnector:
                 )
             except GraphError as exc:
                 log.info("transcript lookup failed", extra={"status": exc.status, "code": exc.code})
-                meeting.transcript_status = "error" if exc.status not in (403, 404) else "pending"
+                self._set_status(meeting, "error" if exc.status not in (403, 404) else "pending")
                 await ctx.db.commit()
                 continue
 
@@ -217,7 +246,7 @@ class TranscriptConnector:
             if not transcripts:
                 ended = event.ends_at or event.occurred_at
                 if now - ended > timedelta(hours=settings.transcript_give_up_hours):
-                    meeting.transcript_status = "none"
+                    self._set_status(meeting, "none")
                 await ctx.db.commit()
                 continue
 

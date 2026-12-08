@@ -44,6 +44,9 @@ class Runtime:
 
         self.client = DeviceClient(self)
         documents.configure(self.client.fetch_document)
+        from cos_runtime.recorder import Recorder
+
+        self.recorder = Recorder(self)
 
     # --- state ----------------------------------------------------------------------
     @property
@@ -85,6 +88,7 @@ class Runtime:
             "connected": self.client.connected,
             "halted": self.halted,
             "computer_control_active": bool(self.executor and self.executor.active),
+            "recording": self.recorder.status(),
             "version": __version__,
             "platform": platform_name(),
         }
@@ -202,10 +206,12 @@ class Runtime:
 
     async def on_revoked(self) -> None:
         self.halt()
+        await self.recorder.forget()
         self.forget_pairing()
         self.activity.record(tool="revoke", summary="device revoked from the dashboard", ok=True)
 
     async def aclose(self) -> None:
+        await self.recorder.shutdown()
         await self.client.stop()
         try:
             await browser.manager().close()

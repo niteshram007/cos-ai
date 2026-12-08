@@ -31,9 +31,15 @@ dependencies = [
   "pillow>=13.0.0; python_version >= '3.11'",
   # QR code for setting up two-step verification (pure Python, no dependencies).
   "segno>=1.6",
+  # Audio handling for meeting recordings (also required by pgvector).
+  "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
+# Speech-to-text for meeting recordings; installed only in the transcriber image.
+stt = [
+  "faster-whisper>=1.1",
+]
 otel = [
   "opentelemetry-sdk>=1.25",
   "opentelemetry-exporter-otlp-proto-http>=1.25",

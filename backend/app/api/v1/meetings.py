@@ -10,9 +10,11 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import select
 
 from app.api.deps import CurrentSession, DbDep
-from app.db.models import Meeting, SourceItem
+from app.db.models import Meeting, Recording, SourceItem
 from app.ingestion.embeddings import get_embedder
 from app.memory.queries import SearchFilters, events_between, hybrid_search, people_by_ids
+from app.recordings import service as recordings
+from app.recordings.service import MEETING_SOURCES
 
 router = APIRouter(prefix="/meetings", tags=["meetings"])
 
@@ -21,6 +23,8 @@ def _event_summary(e: SourceItem, m: Meeting | None, names: dict[uuid.UUID, Any]
     x = e.extra
     return {
         "id": str(e.id),
+        # "calendar", or "adhoc_meeting" for a conversation recorded without a calendar event
+        "source": e.source,
         "subject": e.subject,
         "start": e.occurred_at.isoformat(),
         "end": e.ends_at.isoformat() if e.ends_at else None,
@@ -54,7 +58,7 @@ async def list_meetings(
         if when == "upcoming"
         else (now - timedelta(days=days), now)
     )
-    events = await events_between(db, session.principal_uuid, start, end)
+    events = await events_between(db, session.principal_uuid, start, end, sources=MEETING_SOURCES)
     if when == "past":
         events = [e for e in events if (e.ends_at or e.occurred_at) <= now]
         events.reverse()
@@ -74,7 +78,7 @@ async def meeting_detail(item_id: uuid.UUID, session: CurrentSession, db: DbDep)
         select(SourceItem).where(
             SourceItem.id == item_id,
             SourceItem.principal_id == session.principal_uuid,
-            SourceItem.source == "calendar",
+            SourceItem.source.in_(MEETING_SOURCES),
         )
     )
     if event is None:
@@ -87,8 +91,25 @@ async def meeting_detail(item_id: uuid.UUID, session: CurrentSession, db: DbDep)
             select(SourceItem).where(SourceItem.id.in_(meeting.transcript_item_ids))
         ):
             transcripts.append(
-                {"id": str(t.id), "subject": t.subject, "excerpt": (t.body_text or "")[:2_000]}
+                {
+                    "id": str(t.id),
+                    "subject": t.subject,
+                    "excerpt": (t.body_text or "")[:2_000],
+                    # Whole transcript for the meeting page (capped like the digest input).
+                    "text": (t.body_text or "")[:200_000],
+                    "recording_id": t.extra.get("recording_id"),
+                }
             )
+    recorded = []
+    if meeting is not None:
+        recorded = [
+            recordings.view(r)
+            for r in await db.scalars(
+                select(Recording)
+                .where(Recording.meeting_id == meeting.id, Recording.status != "deleted")
+                .order_by(Recording.started_at)
+            )
+        ]
     related = []
     if event.subject:
         hits = await hybrid_search(
@@ -115,5 +136,6 @@ async def meeting_detail(item_id: uuid.UUID, session: CurrentSession, db: DbDep)
         if meeting and meeting.digest_generated_at
         else None,
         "transcripts": transcripts,
+        "recordings": recorded,
         "related": related,
     }

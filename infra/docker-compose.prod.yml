@@ -117,6 +117,30 @@ services:
     deploy:
       resources: { limits: { cpus: "2", memory: 3g } }
 
+  # Meeting recordings -> transcripts (speech-to-text on this server; audio never leaves it).
+  # One recording at a time, capped so the live app keeps its CPU: on 2 vCPUs the "small" model
+  # needs ~9 minutes per hour of audio (spikes/stt/results/2026-12-08-server.json).
+  transcriber:
+    <<: *backend
+    build: { context: ../backend, target: transcriber }
+    image: cos-transcriber:${COS_VERSION:-latest}
+    environment:
+      APP_ENV: production
+      HF_HOME: /models
+    command:
+      [
+        "celery", "-A", "app.workers.celery_app", "worker", "-Q", "transcribe",
+        "--concurrency", "1", "--loglevel", "INFO", "--max-tasks-per-child", "20",
+        "-n", "transcriber@%h",
+      ]
+    volumes:
+      - documents:/data/documents
+      - stt-models:/models
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy:
+      resources: { limits: { cpus: "1.5", memory: 3g } }
+
   beat:
     <<: *backend
     # Exactly ONE beat per deployment, or scheduled jobs (renewals, briefs) run twice.
@@ -202,3 +226,4 @@ volumes:
   redisdata:
   backups:
   documents:
+  stt-models:

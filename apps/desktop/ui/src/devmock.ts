@@ -20,6 +20,7 @@ function install(): void {
     connected: true,
     halted: state === "stopped",
     computer_control_active: state === "live",
+    recording: { recording: false, pending_chunks: 0, error: null },
     version: "dev",
     platform: navigator.platform.toLowerCase().includes("mac") ? "macos" : navigator.platform.toLowerCase().includes("win") ? "windows" : "linux",
   };
@@ -62,6 +63,15 @@ function install(): void {
     if (method === "GET" && path === "/activity") return ok({ activity });
     if (method === "POST" && path === "/stop") return ok((status.halted = true, { ok: true }));
     if (method === "POST" && path === "/resume") return ok((status.halted = false, { ok: true }));
+    if (method === "POST" && path === "/recording/start") {
+      const started = Date.now();
+      const title = body?.title ?? null;
+      const rec = { recording: true, recording_id: "demo-rec", title, started_at: new Date(started).toISOString(), pending_chunks: 0, error: null };
+      Object.defineProperty(rec, "elapsed_seconds", { enumerable: true, get: () => Math.floor((Date.now() - started) / 1000) });
+      return ok((status.recording = rec));
+    }
+    if (method === "POST" && (path === "/recording/stop" || path === "/recording/cancel"))
+      return ok((status.recording = { recording: false, pending_chunks: 0, error: null }));
     if (method === "POST" && path === "/unpair") return ok((status.paired = false, { ok: true }));
     if (method === "POST" && (path === "/pair-password" || path === "/pair")) {
       await delay(500);

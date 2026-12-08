@@ -28,6 +28,10 @@ dependencies = [
   "send2trash>=1.8",
   # Verify TLS with the OS trust store, so a private/company CA trusted on the machine works.
   "truststore>=0.9",
+  # Meeting recorder: microphone + system audio (WASAPI loopback / PulseAudio monitor).
+  # macOS uses a ScreenCaptureKit helper instead (not yet built).
+  "numpy>=1.26",
+  "soundcard>=0.4.3; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]

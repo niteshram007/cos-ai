@@ -693,3 +693,103 @@ async def _reports_due() -> int:
 @celery_app.task(name="reports.due")
 def reports_due() -> int:
     return run_async(_reports_due())
+
+
+# --- meeting recordings (master plan phase 1) -------------------------------------------
+TASK_TRANSCRIBE = "recordings.transcribe"
+# Long recordings: "small" needs ~9 minutes per audio hour on 2 vCPUs; allow 4 h of audio.
+TRANSCRIBE_TIME_LIMIT = 2 * 60 * 60
+# acks_late + reject_on_worker_lost redeliver a task whose worker process died (e.g. killed
+# for memory), bypassing max_retries. Count deliveries so one bad recording can't block the
+# single transcriber forever.
+MAX_DELIVERIES = 3
+
+
+async def _transcribe(recording_id: str, retry: bool) -> dict[str, Any]:
+    from app.recordings.service import transcribe
+
+    rid = uuid.UUID(recording_id)
+    async with worker_redis() as redis:
+        key = f"rec-deliveries:{recording_id}"
+        deliveries = int(await redis.incr(key))
+        await redis.expire(key, 24 * 60 * 60)
+    async with worker_session() as db:
+        if deliveries > MAX_DELIVERIES:
+            from sqlalchemy import update as sa_update
+
+            from app.db.models import Recording
+
+            await db.execute(
+                sa_update(Recording)
+                .where(Recording.id == rid, Recording.status.in_(("uploaded", "transcribing")))
+                .values(status="failed", error=f"gave up after {MAX_DELIVERIES} attempts")
+            )
+            await db.commit()
+            return {"skipped": "too many attempts"}
+        return await transcribe(db, rid, on_items_changed, retry=retry)
+
+
+@celery_app.task(
+    name=TASK_TRANSCRIBE,
+    bind=True,
+    max_retries=2,
+    time_limit=TRANSCRIBE_TIME_LIMIT,
+    soft_time_limit=TRANSCRIBE_TIME_LIMIT - 60,
+)
+def transcribe_recording(self: Any, recording_id: str) -> dict[str, Any]:
+    try:
+        return run_async(_transcribe(recording_id, retry=self.request.retries > 0))
+    except Exception as exc:
+        raise self.retry(exc=exc, countdown=300) from exc
+
+
+async def _recordings_sweep() -> dict[str, int]:
+    """Re-queue recordings whose upload finished but whose transcription never started (the
+    broker was down) or stalled (a worker died mid-run), once per hour each; close uploads
+    that never finished."""
+    from datetime import timedelta
+
+    from app.db.models import Recording
+    from app.recordings.service import STALE_TRANSCRIBING, expire_abandoned
+
+    now = datetime.now(timezone.utc)
+    async with worker_session() as db:
+        expired = await expire_abandoned(db, now)
+        stuck = list(
+            await db.scalars(
+                select(Recording.id).where(
+                    (
+                        (Recording.status == "uploaded")
+                        & (Recording.updated_at < now - timedelta(minutes=10))
+                    )
+                    | (
+                        (Recording.status == "transcribing")
+                        & (Recording.updated_at < now - STALE_TRANSCRIBING)
+                    )
+                )
+            )
+        )
+    queued = 0
+    async with worker_redis() as redis:
+        for rid in stuck:
+            if await redis.set(f"rec-sweep:{rid}", "1", nx=True, ex=60 * 60):
+                celery_app.send_task(TASK_TRANSCRIBE, kwargs={"recording_id": str(rid)})
+                queued += 1
+    return {"queued": queued, "expired": expired}
+
+
+@celery_app.task(name="recordings.sweep")
+def recordings_sweep() -> dict[str, int]:
+    return run_async(_recordings_sweep())
+
+
+async def _purge_recording_audio() -> int:
+    from app.recordings.service import purge_old_audio
+
+    async with worker_session() as db:
+        return await purge_old_audio(db)
+
+
+@celery_app.task(name="recordings.purge_audio")
+def purge_recording_audio() -> int:
+    return run_async(_purge_recording_audio())

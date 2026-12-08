@@ -34,6 +34,10 @@ class PairPasswordBody(BaseModel):
     device_name: str = Field(min_length=1, max_length=128)
 
 
+class RecordingBody(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+
+
 class SettingsBody(BaseModel):
     granted_folders: list[str] | None = None
     autonomy: dict[str, str] | None = None
@@ -132,6 +136,7 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
 
     @app.post("/unpair")
     async def unpair() -> dict[str, bool]:
+        await runtime.recorder.forget()
         await runtime.client.stop()
         runtime.forget_pairing()
         return {"paired": False}
@@ -174,6 +179,45 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
         if png is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "no thumbnail")
         return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    # --- meeting recording --------------------------------------------------------------
+    @app.get("/recording")
+    async def recording_status() -> dict[str, Any]:
+        return runtime.recorder.status()
+
+    @app.post("/recording/start")
+    async def recording_start(body: RecordingBody) -> dict[str, Any]:
+        from cos_runtime.recorder import RecorderError
+
+        try:
+            return await runtime.recorder.start((body.title or "").strip() or None)
+        except Revoked as exc:
+            await runtime.on_revoked()
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This computer was removed.") from exc
+        except RecorderError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY, f"Could not reach the server: {exc}"
+            ) from exc
+
+    @app.post("/recording/stop")
+    async def recording_stop() -> dict[str, Any]:
+        from cos_runtime.recorder import RecorderError
+
+        try:
+            return await runtime.recorder.stop()
+        except RecorderError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+    @app.post("/recording/cancel")
+    async def recording_cancel() -> dict[str, Any]:
+        from cos_runtime.recorder import RecorderError
+
+        try:
+            return await runtime.recorder.cancel()
+        except RecorderError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
     @app.post("/stop")
     async def stop() -> dict[str, Any]:
