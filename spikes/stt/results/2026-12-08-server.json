@@ -1,0 +1,42 @@
+{
+  "date": "2026-12-08",
+  "machine": "production server 172.16.5.123: 2 vCPU Xeon Gold 5317, 7 GB RAM, no GPU",
+  "container_limits": "--cpus=1.5 --memory=3g --cpu-shares=128, nice 19",
+  "audio": "LibriSpeech dev-clean, 73 clips joined, 8.7 min, 1150 words (read speech)",
+  "results": [
+    {
+      "model": "small",
+      "compute_type": "int8",
+      "threads": 2,
+      "beam": 1,
+      "vad": true,
+      "audio_s": 524.8,
+      "language": "en",
+      "load_s": 1.9,
+      "transcribe_s": 75.8,
+      "rtf": 0.144,
+      "peak_mb": 998,
+      "min_per_60min_meeting": 8.6,
+      "wer": 0.067
+    },
+    {
+      "model": "medium",
+      "error": ""
+    },
+    {
+      "model": "large-v3-turbo",
+      "compute_type": "int8",
+      "threads": 2,
+      "beam": 1,
+      "vad": true,
+      "audio_s": 524.8,
+      "language": "en",
+      "load_s": 5.7,
+      "transcribe_s": 289.2,
+      "rtf": 0.551,
+      "peak_mb": 2228,
+      "min_per_60min_meeting": 33.1,
+      "wer": 0.035
+    }
+  ]
+}
