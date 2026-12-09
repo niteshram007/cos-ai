@@ -11,7 +11,8 @@
 #   (an Apple silicon Mac builds the Apple silicon app; an Intel Mac builds the Intel app).
 # - Update packages are signed with ~/.tauri/cos-updater.key. Every platform must use the SAME key
 #   (copy it from the PC that built the previous release). If it is missing the build still works
-#   but in-app updates are off for it; pass --new-key only for the very first release ever.
+#   but in-app updates are off for it. Pass --new-key only to start a new key, made once on one
+#   machine (the 0.5.0 key was lost, so 0.5.1 starts one on the Mac; see the runbook).
 # - Points the in-app updater at <server>/releases/desktop/latest.json.
 # - macOS: signs with $APPLE_SIGNING_IDENTITY (Developer ID; notarizes when APPLE_ID,
 #   APPLE_PASSWORD and APPLE_TEAM_ID are set too). Without it the app is ad-hoc signed: it runs,

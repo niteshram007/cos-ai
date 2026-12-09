@@ -23,14 +23,23 @@ only, and Intel Mac users have no installer.
    `src-tauri/Cargo.lock` and `runtime/cos_runtime/__init__.py`. Build all platforms from the
    **same commit**.
 2. **Update signing key.** In-app updates are signed with `~/.tauri/cos-updater.key` (+ `.pub`).
-   It lives on the PC that built the previous Linux release. Copy **both files** to each build
-   machine over a private channel (USB stick or `scp`; never e-mail or chat):
-   - macOS: `~/.tauri/cos-updater.key`, `~/.tauri/cos-updater.key.pub`, then `chmod 600 ~/.tauri/cos-updater.key`
-   - Windows: `%USERPROFILE%\.tauri\cos-updater.key`, `%USERPROFILE%\.tauri\cos-updater.key.pub`
+   The key that signed Linux 0.5.0 was lost (2026-12-09), so **0.5.1 starts a new key**:
+   - Make it **once**, on the Mac, with its first 0.5.1 build:
+     `scripts/build_desktop.sh https://172.16.5.123 --new-key`. It writes `~/.tauri/cos-updater.key`
+     and `.pub` (no password).
+   - Back up both files right away somewhere private (a password manager or an encrypted USB
+     stick). Never commit, e-mail or chat them. Losing them again means every user reinstalls.
+   - Copy **both files** to each other build machine over a private channel (USB stick or `scp`)
+     **before** building there, and never pass `--new-key` again:
+     - macOS/Linux: `~/.tauri/cos-updater.key`, `~/.tauri/cos-updater.key.pub`, then
+       `chmod 600 ~/.tauri/cos-updater.key`
+     - Windows: `%USERPROFILE%\.tauri\cos-updater.key`, `%USERPROFILE%\.tauri\cos-updater.key.pub`
 
-   Without the key the installers still work, but those apps never update themselves. Do **not**
-   create a new key (`--new-key`) unless no release has ever shipped: apps already installed only
-   accept updates signed with the key they were built with.
+   Apps only accept updates signed with the key they were built with. **0.5.0 apps** (Linux)
+   will offer 0.5.1 but fail to install it: those users reinstall once from the download page,
+   and the 0.5.1 release notes (`apps/desktop/release-notes/0.5.1.md`, shown in that prompt) say
+   so. From 0.5.1 on, updates install in the app again. Without the key a build still works,
+   but that app never updates itself.
 3. **Server access** (Linux PC, once): `ssh-copy-id user@172.16.5.123`, then `make deploy-check`
    with `export COS_SERVER=user@172.16.5.123`.
 
@@ -136,8 +145,11 @@ all:
 export COS_SERVER=user@172.16.5.123
 scripts/deploy.sh release --version 0.5.1 \
   --from apps/desktop/src-tauri/target/release/bundle \
-  --from ~/builds/mac-0.5.1 --from ~/builds/win-0.5.1
+  --from ~/builds/mac-0.5.1 --from ~/builds/win-0.5.1 \
+  --notes-file apps/desktop/release-notes/0.5.1.md
 ```
+
+The notes appear in the in-app update prompt and on the download page.
 
 `deploy.sh release` keeps the server's earlier downloads for any platform you leave out, labelled
 with their old version. Installers from another version found in a `--from` folder are skipped and
