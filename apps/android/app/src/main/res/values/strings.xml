@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">COS AI</string>
+    <string name="sign_in_title">Sign in to COS AI</string>
+    <string name="sign_in_subtitle">This phone pairs with your account. You can see and revoke it under Devices.</string>
+    <string name="email">Work email</string>
+    <string name="password">Password</string>
+    <string name="mfa_code">Two-step code</string>
+    <string name="mfa_hint">Enter the code from your authenticator app, or a recovery code.</string>
+    <string name="pairing_code">Pairing code</string>
+    <string name="pairing_hint">On the COS AI website or desktop app, open Devices → Pair a device and type the code shown there.</string>
+    <string name="sign_in">Sign in</string>
+    <string name="pair">Pair</string>
+    <string name="use_pairing_code">Use a pairing code instead</string>
+    <string name="use_password">Sign in with email and password instead</string>
+    <string name="server_label">Server: %1$s</string>
+    <string name="opening_workspace">Opening your workspace…</string>
+    <string name="retry">Try again</string>
+    <string name="sign_out">Sign out of this phone</string>
+</resources>

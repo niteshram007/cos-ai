@@ -1,0 +1,14 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+captures/
+.kotlin/
+# Environment-specific CA certificate (public, but rotates with the server): passed at build time.
+certs/
+# Signing material never lives in the repo.
+*.jks
+*.keystore
+signing.properties

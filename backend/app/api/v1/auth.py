@@ -377,6 +377,10 @@ async def link_sign_in(
     return _session_redirect(settings, session_id, "/app")
 
 
+# User-agent markers of the COS apps' own web views (desktop workspace.rs, android Cos.kt).
+APP_USER_AGENT_TOKENS = ("ChiefOfStaffDesktop/", "ChiefOfStaffMobile/")
+
+
 @router.get("/desktop")
 async def desktop_sign_in(
     request: Request,
@@ -386,11 +390,13 @@ async def desktop_sign_in(
     sessions: SessionStoreDep,
     code: str = "",
 ) -> RedirectResponse:
-    """Redeem a one-time handoff from a paired desktop app: opens a device-bound session."""
+    """Redeem a one-time handoff from a paired app (desktop or phone): device-bound session."""
     base = settings.public_base_url.rstrip("/")
-    if "ChiefOfStaffDesktop/" not in request.headers.get("user-agent", ""):
-        # Handoff links are opened only by the desktop app's own window; a link forwarded to
-        # someone's normal browser must not sign that browser into the sender's account.
+    user_agent = request.headers.get("user-agent", "")
+    if not any(token in user_agent for token in APP_USER_AGENT_TOKENS):
+        # Handoff links are opened only by the COS apps' own windows (desktop workspace window,
+        # Android WebView); a link forwarded to someone's normal browser must not sign that
+        # browser into the sender's account.
         return RedirectResponse(f"{base}/login?error=desktop_link_invalid", status_code=302)
     record = await redeem_handoff(redis, code)
     device = await db.get(Device, uuid.UUID(record["device_id"])) if record else None
@@ -409,7 +415,11 @@ async def desktop_sign_in(
         actor_type="user",
         actor_id=str(principal.id),
         principal_id=principal.id,
-        details={"method": "desktop_handoff", "device_id": str(device.id), "device": device.name},
+        details={
+            "method": "mobile_handoff" if device.kind == "mobile" else "desktop_handoff",
+            "device_id": str(device.id),
+            "device": device.name,
+        },
     )
     await db.commit()
     # The device proved possession of its private key; it was paired with the account's

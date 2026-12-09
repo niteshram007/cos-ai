@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The shield and dot from apps/desktop/src-tauri/icons/source.svg, scaled into the 72dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:pivotX="512"
+        android:pivotY="532"
+        android:scaleX="0.62"
+        android:scaleY="0.62">
+        <path
+            android:pathData="M512,232 L736,360 V600 C736,712 640,792 512,832 C384,792 288,712 288,600 V360 Z"
+            android:strokeWidth="56"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M512,464 a76,76 0 1,0 0.1,0 Z"
+            android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>
