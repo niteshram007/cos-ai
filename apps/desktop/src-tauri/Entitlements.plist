@@ -5,7 +5,9 @@
   - automation.apple-events: scripted app control (each target app still asks the user once).
   - cs.allow-unsigned-executable-memory + cs.disable-library-validation: required by the
     PyInstaller-built runtime sidecar, which unpacks and loads Python extension libraries.
-  Accessibility and Screen Recording are not entitlements: the user grants them in
+  - device.audio-input: the hardened runtime blocks the microphone without it (meeting
+    recordings, through the cos-audio-mac helper).
+  Accessibility, Screen Recording (also needed to record the Mac's sound) are not entitlements: the user grants them in
   System Settings > Privacy & Security (the app shows a checklist with direct links).
 -->
 <plist version="1.0">
@@ -15,6 +17,8 @@
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
   <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.device.audio-input</key>
   <true/>
 </dict>
 </plist>

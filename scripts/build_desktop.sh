@@ -131,6 +131,15 @@ fi
 # installer from an earlier version must not end up in this release.
 rm -rf "$BUNDLE"
 make desktop-sidecar
+# macOS: the meeting-audio helper (ScreenCaptureKit + microphone), bundled next to the runtime
+# (src-tauri/tauri.macos.conf.json). It needs Xcode 15+ (the macOS 14 SDK) and runs on macOS 13+.
+if [[ "$OS" == Darwin ]]; then
+  case "$(uname -m)" in arm64) swift_arch=arm64 triple=aarch64-apple-darwin ;; *) swift_arch=x86_64 triple=x86_64-apple-darwin ;; esac
+  echo "==> Building the macOS audio helper (cos-audio-mac, $swift_arch)"
+  xcrun swiftc -O -target "$swift_arch-apple-macos13.0" \
+    -o "apps/desktop/src-tauri/binaries/cos-audio-mac-$triple" apps/desktop/mac-audio/main.swift \
+    || die "the macOS audio helper didn't compile (Xcode 15 or newer is needed: xcode-select -p, softwareupdate)"
+fi
 if [[ $SIGNED == 1 ]]; then
   TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
     npm run build -w @cos/desktop -- --config "$override"
@@ -150,6 +159,13 @@ if [[ "$OS" == Darwin ]]; then
   # Verify the signature the app ships with (catches a broken sidecar signature before release).
   for app in "$BUNDLE"/macos/*.app; do
     codesign --verify --deep --strict "$app" && echo "codesign: $app verified"
+    helper="$app/Contents/MacOS/cos-audio-mac"
+    [[ -x "$helper" ]] || die "the audio helper is missing from $app (meeting recording won't work)"
+    # Under the hardened runtime the helper may use the microphone only with this entitlement.
+    if ! codesign -d --entitlements - "$helper" 2>/dev/null | grep -q device.audio-input; then
+      echo "warning: $helper is signed without com.apple.security.device.audio-input:" >&2
+      echo "         the microphone channel of meeting recordings may be silent. See the runbook." >&2
+    fi
   done
 fi
 

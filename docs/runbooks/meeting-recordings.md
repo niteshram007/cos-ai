@@ -14,9 +14,12 @@ never sent to a third party. Only the redacted transcript text goes to the LLM, 
    with backoff, and an unfinished upload resumes the next time the app starts. A red banner
    shows while recording.
    - Windows: WASAPI loopback. Linux: PulseAudio/PipeWire monitor (`soundcard` library).
-   - **macOS: not yet.** It needs a ScreenCaptureKit helper, which is built after the
-     capture probe passes (`spikes/capture/capture_macos.swift`). Until then the Mac app says
-     recording isn't available.
+   - **macOS 13+**: the bundled helper `cos-audio-mac` (`apps/desktop/mac-audio/main.swift`):
+     ScreenCaptureKit for the Mac's sound, AVAudioEngine for the microphone, streamed to the
+     runtime in the same 16 kHz two-channel format (`cos_runtime/macaudio.py`). The first
+     recording asks for **Microphone** and **Screen & System Audio Recording** permission; after
+     granting the second, quit and reopen the app. **Written on Linux and not yet compiled or
+     run on a Mac**: the first Mac build is its first test (see "Mac check" below).
 2. **Server API** (`backend/app/api/v1/recordings.py`):
    - Device (bearer token): `POST /api/v1/devices/recordings`,
      `PUT …/{id}/chunks/{seq}`, `POST …/{id}/complete`, `DELETE …/{id}`.
@@ -77,9 +80,25 @@ default) or *Record it automatically*.
   ("HR" skips "HR sync", not "Three-way review"). People can add their own skip words.
 - **Check a computer before release**: `spikes/capture/probe_call_detection.py` runs the same
   detector every 2 s and prints which programs use the microphone (records nothing).
-- **Not yet**: macOS (no recorder there yet). Microphone detection on Windows still has to be
-  confirmed on a real PC with Teams and Zoom (new Teams is a packaged app, listed as
-  `MSTeams_8wekyb3d8bbwe`).
+- **macOS**: call detection needs macOS 14+ (Core Audio's per-process input state, through
+  `cos-audio-mac mic-users`); on macOS 13 recording works but auto-record can't tell when a
+  call starts.
+- **Not yet verified**: microphone detection on a real Windows PC with Teams and Zoom (new Teams
+  is a packaged app, listed as `MSTeams_8wekyb3d8bbwe`), and everything on macOS.
+
+### Mac check (first macOS build)
+
+After `scripts/build_desktop.sh` on the Mac (it compiles the helper; a compile error stops the
+build: send it back verbatim):
+
+```bash
+"apps/desktop/src-tauri/target/release/bundle/macos/Chief of Staff.app/Contents/MacOS/cos-audio-mac" check
+```
+
+It prints the macOS version, both permissions and the apps using a microphone. Then install the
+app, record a 1-minute test call from the tray, and check the meeting page has both voices
+("You" and the others). If your own voice is missing, the helper was signed without the
+`com.apple.security.device.audio-input` entitlement (the build prints a warning).
 
 Capacity on the current server (2 vCPU, no GPU): about 9 minutes of CPU per hour of audio,
 one recording at a time. That's fine for a ~5-person pilot. A 20-person pilot needs a separate

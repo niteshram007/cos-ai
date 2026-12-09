@@ -114,4 +114,5 @@ except outbound webhooks, which are off unless an administrator enables them.
 - **Native connectors** (Google Workspace, Jira, Salesforce/HubSpot, Notion). They need
   accounts, OAuth apps and test tenants. Until then, webhooks (Slack, Zapier, Jira Automation)
   and the API and MCP server cover the common cases.
-- **macOS recording.** Needs the ScreenCaptureKit helper (after the Mac capture probe).
+- **macOS recording** is written (`cos-audio-mac` helper, desktop 0.5.1) but not yet compiled
+  or tested on a Mac; see the "Mac check" in meeting-recordings.md.

@@ -59,6 +59,11 @@ Build from the repository root:
 scripts/build_desktop.sh https://172.16.5.123
 ```
 
+The script also compiles the meeting-audio helper (`apps/desktop/mac-audio/main.swift` →
+`cos-audio-mac`, bundled next to the runtime). It needs **Xcode 15 or newer** (the macOS 14 SDK);
+the command line tools from `xcode-select --install` are enough if they are current. After the
+build, run the "Mac check" in [meeting-recordings.md](meeting-recordings.md).
+
 The first build takes 10–20 minutes. Output is in `apps/desktop/src-tauri/target/release/bundle/`:
 `dmg/Chief of Staff_<version>_aarch64.dmg` and `macos/Chief of Staff_<version>_aarch64.app.tar.gz`
 (+ `.sig`). The script renames Tauri's arch-less `Chief of Staff.app.tar.gz` so the release tooling

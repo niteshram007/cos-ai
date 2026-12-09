@@ -11,7 +11,8 @@ order with retries. A network drop loses nothing; a recording whose upload didn'
 resumed the next time the runtime starts (`resume_pending`).
 
 Audio sources are pluggable (`AudioSource`): `SoundcardSource` covers Windows (WASAPI loopback)
-and Linux (PulseAudio/PipeWire monitor). macOS needs a ScreenCaptureKit helper (not yet built).
+and Linux (PulseAudio/PipeWire monitor); `macaudio.MacHelperSource` covers macOS 13+ through the
+bundled ScreenCaptureKit helper `cos-audio-mac`.
 """
 
 from __future__ import annotations
@@ -110,9 +111,12 @@ class SoundcardSource:
 
 def default_source() -> AudioSource:
     if sys.platform == "darwin":
-        raise RecorderError(
-            "recording on macOS needs the ScreenCaptureKit helper, which is not in this version yet"
-        )
+        from cos_runtime.macaudio import MacHelperSource, helper_path
+
+        helper = helper_path()
+        if helper is None:
+            raise RecorderError("this version of the app can't record on macOS; update it")
+        return MacHelperSource(helper)
     return SoundcardSource()
 
 

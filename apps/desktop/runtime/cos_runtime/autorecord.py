@@ -16,7 +16,8 @@ you started yourself is left alone. Declining (or stopping a recording) is remem
 meeting, so it isn't offered again.
 
 Microphone use is read from the operating system: PulseAudio/PipeWire source outputs on Linux,
-the privacy "microphone in use" registry entries on Windows. macOS has no recorder yet.
+the privacy "microphone in use" registry entries on Windows, Core Audio's per-process input
+state on macOS 14+ (through the bundled helper, see macaudio.py).
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ RETRY_SECONDS = 60.0
 RETRY_FAILED_SECONDS = 5 * 60  # a recording that couldn't start is tried again
 FORGET_SECONDS = 24 * 3600
 
-# Matched against the lower-case program name using the microphone.
+# Matched against the lower-case program name (Windows, Linux) or bundle id (macOS) using the
+# microphone.
 MEETING_APPS = (
     "teams",
     "zoom",
@@ -58,6 +60,7 @@ MEETING_APPS = (
     "ringcentral",
     "bluejeans",
     "chime",
+    "cisco",  # Webex on macOS: Cisco-Systems.Spark
 )
 BROWSERS = (
     "chrome",
@@ -68,7 +71,8 @@ BROWSERS = (
     "opera",
     "vivaldi",
     "safari",
-    "arc",
+    "edgemac",  # Edge on macOS: com.microsoft.edgemac
+    "thebrowser",  # Arc: company.thebrowser.browser
 )
 OWN = "cos-runtime"
 
@@ -279,7 +283,13 @@ def default_detector() -> MicDetector:
         return PulseDetector()
     if sys.platform == "win32":
         return WindowsDetector()
-    return Unsupported()  # macOS: no recorder yet (ScreenCaptureKit helper)
+    if sys.platform == "darwin":
+        from cos_runtime.macaudio import MacDetector, helper_path
+
+        helper = helper_path()
+        if helper is not None:
+            return MacDetector(helper)  # macOS 14+; on 13 it reports "can't tell"
+    return Unsupported()
 
 
 def classify(users: list[str]) -> tuple[str | None, str | None]:

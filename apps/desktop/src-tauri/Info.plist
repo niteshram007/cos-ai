@@ -12,6 +12,6 @@
   <key>NSDownloadsFolderUsageDescription</key>
   <string>Chief of Staff reads and writes files only in folders you grant it.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Chief of Staff listens only while you hold the voice command button.</string>
+  <string>Chief of Staff uses the microphone only while you record a meeting or hold the voice command button.</string>
 </dict>
 </plist>

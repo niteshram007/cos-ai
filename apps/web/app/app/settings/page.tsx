@@ -793,7 +793,7 @@ function MeetingsCard() {
             <span className="mt-1 block text-xs text-slate-500">
               Starts when your call app (Teams, Zoom, Webex…) is using the microphone during a calendar meeting, and stops when the call ends.
               {policy?.external_ask !== false && " Meetings with people from outside your organisation are always asked about first."} Calls that aren&apos;t on your calendar are only
-              ever asked about. Windows and Linux for now.
+              ever asked about. Windows, Linux and macOS 14 or newer.
             </span>
           </label>
           <label className="text-sm">
