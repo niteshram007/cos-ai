@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio
@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import CurrentSession, DbDep
 from app.audit.writer import write_audit
+from app.core.config import get_settings
 from app.db.models import GraphSubscription, Principal, SourceItem, SyncState
 from app.ingestion.embeddings import get_embedder
 from app.memory.queries import (
@@ -24,6 +25,7 @@ from app.memory.queries import (
     people_by_ids,
     recent_mail,
 )
+from app.recordings import autorecord
 
 router = APIRouter(tags=["memory"])
 
@@ -252,6 +254,12 @@ class Preferences(BaseModel):
     meeting_analytics: bool | None = None
     # Average cost of one attendee-hour, for "meeting cost" (0 = don't show).
     meeting_hourly_cost: int | None = Field(default=None, ge=0, le=1_000_000)
+    # When a meeting starts, the desktop app: does nothing, asks to record, or records.
+    auto_record: Literal["off", "ask", "auto"] | None = None
+    # Meetings whose title contains one of these are never offered for recording.
+    auto_record_skip: list[Annotated[str, Field(max_length=60)]] | None = Field(
+        default=None, max_length=50
+    )
 
 
 @router.get("/me/preferences")
@@ -265,6 +273,10 @@ async def get_preferences(session: CurrentSession, db: DbDep) -> dict[str, Any]:
         "brief_email": prefs.get("brief_email", False),
         "meeting_analytics": prefs.get("meeting_analytics", False),
         "meeting_hourly_cost": prefs.get("meeting_hourly_cost", 0),
+        # What applies now: an earlier "auto" shows as "ask" once the organisation forbids it.
+        "auto_record": autorecord.mode_for(principal),
+        "auto_record_skip": prefs.get("auto_record_skip", []),
+        "auto_record_policy": autorecord.policy(),
     }
 
 
@@ -290,6 +302,15 @@ async def update_preferences(
         prefs["meeting_analytics"] = body.meeting_analytics
     if body.meeting_hourly_cost is not None:
         prefs["meeting_hourly_cost"] = body.meeting_hourly_cost
+    if body.auto_record is not None:
+        if body.auto_record == "auto" and not get_settings().auto_record_allow_auto:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Your organisation doesn't allow recording automatically; choose Ask instead.",
+            )
+        prefs["auto_record"] = body.auto_record
+    if body.auto_record_skip is not None:
+        prefs["auto_record_skip"] = sorted({w.strip() for w in body.auto_record_skip if w.strip()})
     principal.preferences = prefs
     await db.commit()
     return {"timezone": principal.timezone, **prefs}

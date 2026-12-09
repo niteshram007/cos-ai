@@ -15,6 +15,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let record = MenuItem::with_id(app, "record_start", "Record meeting", true, None::<&str>)?;
     let record_stop =
         MenuItem::with_id(app, "record_stop", "Stop recording", true, None::<&str>)?;
+    let record_discard =
+        MenuItem::with_id(app, "record_discard", "Discard recording", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let separator3 = PredefinedMenuItem::separator(app)?;
@@ -22,8 +24,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &workspace, &open, &separator, &record, &record_stop, &separator2, &stop, &resume,
-            &separator3, &quit,
+            &workspace, &open, &separator, &record, &record_stop, &record_discard, &separator2,
+            &stop, &resume, &separator3, &quit,
         ],
     )?;
 
@@ -41,6 +43,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "resume" => runtime::post_async(app, "/resume", None),
             "record_start" => runtime::recording_async(app, true),
             "record_stop" => runtime::recording_async(app, false),
+            "record_discard" => runtime::discard_recording(app),
             "quit" => {
                 runtime::shutdown(app);
                 app.exit(0);

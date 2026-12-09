@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "record-prompt",
+  "description": "The local \"record this meeting?\" prompt window: it may read the question the shell shows and answer it, nothing else.",
+  "windows": ["record-prompt"],
+  "platforms": ["macOS", "windows", "linux"],
+  "permissions": ["allow-record-prompt-info", "allow-answer-record-prompt"]
+}

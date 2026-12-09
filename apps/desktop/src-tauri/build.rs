@@ -10,6 +10,8 @@ fn main() {
             "take_pending_pair",
             "open_workspace",
             "app_platform",
+            "record_prompt_info",
+            "answer_record_prompt",
         ]),
     ))
     .expect("failed to run tauri-build");

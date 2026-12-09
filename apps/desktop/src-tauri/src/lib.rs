@@ -8,6 +8,7 @@
 //! `/__desktop/*` navigations (see workspace.rs).
 
 mod banner;
+mod prompt;
 mod runtime;
 mod tray;
 mod workspace;
@@ -201,13 +202,16 @@ pub fn run() {
         .manage(RuntimeState::new())
         .manage(PendingPair::default())
         .manage(workspace::WorkspaceState::default())
+        .manage(prompt::PromptState::default())
         .invoke_handler(tauri::generate_handler![
             runtime_info,
             runtime_call,
             runtime_thumbnail,
             take_pending_pair,
             open_workspace,
-            app_platform
+            app_platform,
+            prompt::record_prompt_info,
+            prompt::answer_record_prompt
         ])
         .on_window_event(|window, event| {
             // Closing the main or workspace window keeps the agent running in the tray (Quit is in
@@ -265,6 +269,7 @@ pub fn run() {
 
             tray::create(&handle)?;
             banner::create(&handle)?;
+            prompt::create(&handle)?;
             // The main window starts hidden: once the runtime is ready, a signed-in computer opens
             // the workspace and an unpaired one shows the sign-in screen (workspace.rs).
             workspace::launch_fallback(&handle);

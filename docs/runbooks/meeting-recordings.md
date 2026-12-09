@@ -38,6 +38,47 @@ never sent to a third party. Only the redacted transcript text goes to the LLM, 
    transcript, the commitments taken from it and the digest (which is rebuilt from any other
    transcript). Meetings has **Upload a recording**.
 
+## Auto-record (desktop 0.5.1)
+
+The desktop app can start recording when a meeting starts. Each person chooses in
+**Settings → Meetings → When a meeting starts**: *Do nothing*, *Ask me to record it* (the
+default) or *Record it automatically*.
+
+- **Signals** (`apps/desktop/runtime/cos_runtime/autorecord.py`, checked every 5 s):
+  - the calendar: `GET /api/v1/devices/recordings/schedule` (every 5 minutes) lists the meetings
+    of the next 4 hours with an action for each (`auto`, `ask` or `skip`), worked out on the
+    server (`backend/app/recordings/autorecord.py`). Cancelled, declined, all-day and "free"
+    entries are left out. A meeting counts from 10 minutes before its start;
+  - the call: a meeting app (Teams, Zoom, Webex, Slack, …) using the microphone. A browser
+    using the microphone counts only during a calendar meeting. Linux: `pactl list
+    source-outputs`. Windows: the privacy settings' "using your microphone" registry entries
+    (`CapabilityAccessManager\ConsentStore\microphone`; an entry "in use" for over 8 hours is
+    treated as a crashed app's leftover). The app's own recorder is ignored. Nothing is polled
+    while the mode is *Do nothing*.
+- **Start**: once the call has been seen twice in a row (10 s), so a sound check doesn't
+  count. *Auto* records and shows a notification plus the red banner. *Ask* shows a small
+  "Record it?" window in the top-right corner (it goes away when the call ends or after 3
+  minutes). A call that isn't on the calendar is only ever asked about.
+- **Stop**: 30 s after the call app releases the microphone, for recordings auto-record
+  started. One you started yourself is never stopped. If a recording runs 10 minutes past
+  the meeting's end, a notification says so once. The tray also has **Discard recording**
+  (it asks first).
+- **One decision per call**: overlapping meetings take the most careful rule (skip, then ask,
+  then auto), and a call keeps that decision until it ends, so the next meeting's window can't
+  turn a declined or skipped call into a recording. A gap of less than 30 s is the same call.
+- **Remembered**: "Not now", an unanswered question, or stopping a recording yourself means
+  that meeting isn't offered again. If the call ends and you rejoin, a recording that stopped
+  on its own starts again.
+- **Held back to "ask"** even in *Auto* mode: meetings with external attendees (and attendees
+  with no known address), invites you haven't accepted (no answer or tentative), and private
+  entries.
+- **Organisation limits** (`.env.prod`, see Settings below): `AUTO_RECORD_ALLOW_AUTO`,
+  `AUTO_RECORD_EXTERNAL_ASK`, `AUTO_RECORD_SKIP_KEYWORDS`. Skip words match whole words
+  ("HR" skips "HR sync", not "Three-way review"). People can add their own skip words.
+- **Not yet**: macOS (no recorder there yet). Microphone detection on Windows still has to be
+  confirmed on a real PC with Teams and Zoom (new Teams is a packaged app, listed as
+  `MSTeams_8wekyb3d8bbwe`).
+
 Capacity on the current server (2 vCPU, no GPU): about 9 minutes of CPU per hour of audio,
 one recording at a time. That's fine for a ~5-person pilot. A 20-person pilot needs a separate
 transcription VM or a GPU (see the master plan's spike results).
@@ -52,12 +93,20 @@ transcription VM or a GPU (see the master plan's spike results).
 | `STT_LANGUAGE` | (detect) | e.g. `en` to skip language detection. |
 | `RECORDING_AUDIO_RETENTION_DAYS` | `30` | Raw audio is deleted after this; transcripts stay (`0` = keep). |
 | `RECORDING_MAX_SECONDS` | `14400` | Longest recording (4 h). |
+| `AUTO_RECORD_ALLOW_AUTO` | `true` | `false`: people can choose only *Ask* or *Do nothing*; an earlier *Auto* choice acts (and shows in Settings) as *Ask*. |
+| `AUTO_RECORD_EXTERNAL_ASK` | `true` | Always ask first when anyone outside `INTERNAL_DOMAINS` (or the person's own domain) is invited. |
+| `AUTO_RECORD_SKIP_KEYWORDS` | (none) | Comma-separated whole words; meetings whose title contains one are never offered (e.g. `1:1,HR,interview`). |
 
 ## Privacy and consent
 
 - The banner, the notification at start and the Home card all tell the user to announce the
   recording. An automatic notice in the meeting chat is a later step (it needs the Teams post
   action and an approval).
+- Auto-record: the other people on a call can't see a recorder, so *Ask* is the default,
+  meetings with external attendees are asked about even in *Auto* mode, and calls that aren't
+  on the calendar are never recorded without asking. Settings warns about this when *Auto* is
+  chosen. Check the policy with legal/HR before allowing *Auto* (India's DPDP Act expects
+  notice; some places require everyone's consent).
 - Recordings are private to the person who made them. Other users, other devices and other
   principals get 404.
 - The audit log records start, upload, transcription, audio playback and deletion.
@@ -95,5 +144,8 @@ transcription VM or a GPU (see the master plan's spike results).
   transcript fetcher on recorded meetings).
 - Desktop runtime: `apps/desktop/runtime/tests/test_recorder.py` (11 tests, including resume
   after a crash, refused uploads set aside, and capture failure).
+- Auto-record: `backend/tests/test_auto_record.py` (schedule actions, organisation limits) and
+  `apps/desktop/runtime/tests/test_autorecord.py` (start, ask, stop after the call, rejoin,
+  declines remembered, browser and unscheduled calls, `pactl` parsing).
 - On a machine without Python, Node or Rust: `scripts/ci_on_server.sh`
   (`--runtime`, `--ui`) runs them in capped, throwaway containers on the server.

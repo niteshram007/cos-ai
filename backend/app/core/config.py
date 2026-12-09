@@ -133,6 +133,14 @@ class Settings(BaseSettings):
     stt_language: str | None = None  # None = detect
     # Upload limits: one chunk is ~30 s of 16 kHz 16-bit audio (~1-2 MB).
     recording_chunk_max_bytes: int = 4 * 1024 * 1024
+    # Starting a recording when a meeting starts (desktop app). Each person chooses Off, Ask or
+    # Auto in Settings → Meetings; these are the organisation's limits on that choice.
+    # Allow "Auto" at all (false: people can only choose Ask or Off).
+    auto_record_allow_auto: bool = True
+    # Ask first for meetings with anyone from outside INTERNAL_DOMAINS, even in Auto mode.
+    auto_record_external_ask: bool = True
+    # Never offer to record meetings whose title contains one of these (case-insensitive).
+    auto_record_skip_keywords: CsvList = Field(default_factory=list)
     recording_max_seconds: int = 4 * 60 * 60
     # Raw audio is deleted this many days after recording (0 = keep); transcripts and reports
     # follow retention_days like every other item.
@@ -207,6 +215,7 @@ class Settings(BaseSettings):
         "mail_sync_folders",
         "internal_domains",
         "llm_excluded_sensitivity",
+        "auto_record_skip_keywords",
         mode="before",
     )
     @classmethod

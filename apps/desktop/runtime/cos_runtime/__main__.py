@@ -67,6 +67,7 @@ async def serve() -> int:
         background.append(asyncio.create_task(_watch_stdin(server)))
     runtime.client.start()
     runtime.recorder.resume_pending()
+    runtime.autorecord.start()
     try:
         await serving
     finally:

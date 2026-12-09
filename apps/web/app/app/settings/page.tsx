@@ -732,11 +732,14 @@ function SecurityCard() {
   );
 }
 
-/** Meeting analytics opt-in (works with recordings alone, so not tied to Microsoft 365). */
+/** Auto-record and meeting analytics (work with recordings alone, so not tied to Microsoft 365). */
 function MeetingsCard() {
   const [loaded, setLoaded] = useState(false);
   const [analytics, setAnalytics] = useState(false);
   const [hourlyCost, setHourlyCost] = useState("0");
+  const [autoRecord, setAutoRecord] = useState<"off" | "ask" | "auto">("ask");
+  const [skip, setSkip] = useState("");
+  const [policy, setPolicy] = useState<Preferences["auto_record_policy"]>();
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -745,6 +748,9 @@ function MeetingsCard() {
       .then((p) => {
         setAnalytics(Boolean(p.meeting_analytics));
         setHourlyCost(String(p.meeting_hourly_cost ?? 0));
+        setAutoRecord(p.auto_record ?? "ask");
+        setSkip((p.auto_record_skip ?? []).join(", "));
+        setPolicy(p.auto_record_policy);
         setLoaded(true);
       })
       .catch((err) => setError(errorText(err)));
@@ -756,6 +762,12 @@ function MeetingsCard() {
       await api.updatePreferences({
         meeting_analytics: analytics,
         meeting_hourly_cost: Math.max(0, Math.round(Number(hourlyCost) || 0)),
+        auto_record: autoRecord,
+        auto_record_skip: skip
+          .split(",")
+          .map((w) => w.trim())
+          .filter(Boolean)
+          .slice(0, 50),
       });
       setStatus("Saved");
     } catch (err) {
@@ -769,6 +781,35 @@ function MeetingsCard() {
         <p className="text-sm text-slate-500">Loading…</p>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className="text-sm">
+            <span className="font-medium">When a meeting starts (desktop app)</span>
+            <select value={autoRecord} onChange={(e) => setAutoRecord(e.target.value as "off" | "ask" | "auto")} className={`${input} mt-1`}>
+              <option value="off">Do nothing</option>
+              <option value="ask">Ask me to record it</option>
+              <option value="auto" disabled={policy?.allow_auto === false}>
+                Record it automatically{policy?.allow_auto === false ? " (not allowed by your organisation)" : ""}
+              </option>
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">
+              Starts when your call app (Teams, Zoom, Webex…) is using the microphone during a calendar meeting, and stops when the call ends.
+              {policy?.external_ask !== false && " Meetings with people from outside your organisation are always asked about first."} Calls that aren&apos;t on your calendar are only
+              ever asked about. Windows and Linux for now.
+            </span>
+          </label>
+          <label className="text-sm">
+            <span className="font-medium">Never offer to record</span>
+            <input value={skip} onChange={(e) => setSkip(e.target.value)} placeholder="e.g. 1:1, interview" className={`${input} mt-1`} />
+            <span className="mt-1 block text-xs text-slate-500">
+              Meetings whose title contains any of these words, separated by commas.
+              {policy && policy.skip_keywords.length > 0 && ` Your organisation also skips: ${policy.skip_keywords.join(", ")}.`}
+            </span>
+          </label>
+          {autoRecord === "auto" && (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:col-span-2">
+              The other people on a call can&apos;t see that you&apos;re recording. Tell them each time; recording people without telling them may be against the law where
+              they are.
+            </p>
+          )}
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={analytics} onChange={(e) => setAnalytics(e.target.checked)} className="mt-1" />
             <span>

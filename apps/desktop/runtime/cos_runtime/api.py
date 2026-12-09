@@ -38,6 +38,11 @@ class RecordingBody(BaseModel):
     title: str | None = Field(default=None, max_length=200)
 
 
+class PromptAnswer(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+    accept: bool
+
+
 class CatchUpBody(BaseModel):
     minutes: int = Field(default=5, ge=1, le=15)
 
@@ -249,6 +254,16 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
         try:
             return await runtime.recorder.cancel()
         except RecorderError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+
+    @app.post("/recording/prompt")
+    async def recording_prompt(body: PromptAnswer) -> dict[str, Any]:
+        """The answer to "<meeting> started. Record it?" (auto-record in Ask mode)."""
+        try:
+            return await runtime.autorecord.answer(body.key, body.accept)
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+        except RuntimeError as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
     @app.post("/stop")

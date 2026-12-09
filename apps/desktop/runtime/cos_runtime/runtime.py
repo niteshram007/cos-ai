@@ -47,6 +47,9 @@ class Runtime:
         from cos_runtime.recorder import Recorder
 
         self.recorder = Recorder(self)
+        from cos_runtime.autorecord import AutoRecorder
+
+        self.autorecord = AutoRecorder(self)
 
     # --- state ----------------------------------------------------------------------
     @property
@@ -89,6 +92,7 @@ class Runtime:
             "halted": self.halted,
             "computer_control_active": bool(self.executor and self.executor.active),
             "recording": self.recorder.status(),
+            "auto_record": self.autorecord.status(),
             "version": __version__,
             "platform": platform_name(),
         }
@@ -195,6 +199,7 @@ class Runtime:
         await self.client.send_hello()
 
     def forget_pairing(self) -> None:
+        self.autorecord.reset()
         self.client.forget_token()
         self.credentials.wipe()
         self.approvals.forget()
@@ -211,6 +216,7 @@ class Runtime:
         self.activity.record(tool="revoke", summary="device revoked from the dashboard", ok=True)
 
     async def aclose(self) -> None:
+        await self.autorecord.stop()
         await self.recorder.shutdown()
         await self.client.stop()
         try:

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Record this meeting?</title>
+  </head>
+  <body>
+    <main class="card" role="alertdialog" aria-labelledby="title" aria-describedby="detail">
+      <span class="dot" aria-hidden="true"></span>
+      <div class="text">
+        <p id="title">Your meeting has started</p>
+        <p id="detail">Record it? Let everyone on the call know if you do.</p>
+      </div>
+      <div class="actions">
+        <button id="no" type="button">Not now</button>
+        <button id="yes" type="button" class="primary">Record</button>
+      </div>
+    </main>
+    <script type="module" src="/src/prompt.ts"></script>
+  </body>
+</html>

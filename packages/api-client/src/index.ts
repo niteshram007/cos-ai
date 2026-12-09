@@ -432,6 +432,12 @@ export type Preferences = {
   meeting_analytics?: boolean;
   /** Cost of one attendee-hour for "meeting cost"; 0 hides it. */
   meeting_hourly_cost?: number;
+  /** When a meeting starts, the desktop app does nothing, asks to record, or records. */
+  auto_record?: "off" | "ask" | "auto";
+  /** Meetings whose title contains one of these are never offered for recording. */
+  auto_record_skip?: string[];
+  /** The organisation's limits (read-only). */
+  auto_record_policy?: { allow_auto: boolean; external_ask: boolean; skip_keywords: string[] };
 };
 
 export type MeetingAnalytics = {

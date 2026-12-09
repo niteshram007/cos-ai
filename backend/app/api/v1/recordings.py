@@ -20,9 +20,9 @@ from sqlalchemy import select
 from app.api.deps import CurrentSession, DbDep, RedisDep
 from app.audit.writer import write_audit
 from app.core.config import get_settings
-from app.db.models import Device, Recording
+from app.db.models import Device, Principal, Recording
 from app.devices.service import DeviceError, device_from_bearer
-from app.recordings import service
+from app.recordings import autorecord, service
 from app.recordings.service import RecordingError
 from app.workers.celery_app import celery_app
 
@@ -91,6 +91,18 @@ class StartIn(BaseModel):
 class CompleteIn(BaseModel):
     chunk_count: int = Field(ge=1)
     ended_at: datetime | None = None
+
+
+@device_router.get("/schedule")
+async def schedule(request: Request, db: DbDep, redis: RedisDep) -> dict[str, Any]:
+    """Auto-record: the meetings in the next few hours and what to do when a call starts in
+    one of them (record, ask first, or skip). See app/recordings/autorecord.py."""
+    _enabled()
+    device = await _device(request, db, redis)
+    principal = await db.get(Principal, device.principal_id)
+    if principal is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    return await autorecord.schedule(db, principal, datetime.now(timezone.utc))
 
 
 @device_router.post("", status_code=status.HTTP_201_CREATED)

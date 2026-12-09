@@ -43,6 +43,7 @@ const ALLOWED_PATHS: &[&str] = &[
     "/recording/stop",
     "/recording/cancel",
     "/recording/catch-up",
+    "/recording/prompt",
 ];
 
 pub struct RuntimeState {
@@ -186,11 +187,14 @@ fn show_alert(app: &AppHandle, json: &str) {
         return;
     }
     let body = value.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    // Recorder alerts ("recording started automatically") come from this computer only, so the
+    // workspace has no toast for them: always show those.
+    let local = value.get("kind").and_then(|v| v.as_str()) == Some("recording");
     let focused = app
         .get_webview_window(crate::workspace::LABEL)
         .and_then(|w| w.is_focused().ok())
         .unwrap_or(false);
-    if focused {
+    if focused && !local {
         return;
     }
     use tauri_plugin_notification::NotificationExt;
@@ -329,8 +333,47 @@ pub fn recording_async(app: &AppHandle, start: bool) {
     });
 }
 
+/// Tray "Discard recording": asks first (it can't be undone), then deletes the recording here
+/// and on the server, and says what actually happened.
+pub fn discard_recording(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let app = app.clone();
+    app.dialog()
+        .message("The recording is deleted from this computer and from COS AI. This can't be undone.")
+        .title("Discard this recording?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Discard".into(), "Keep recording".into()))
+        .show(move |confirmed| {
+            if !confirmed {
+                return;
+            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri_plugin_notification::NotificationExt;
+                let state = app.state::<RuntimeState>();
+                let (title, body) = match call(&state, "POST", "/recording/cancel", None).await {
+                    Ok(v) if v["status"].as_u64().is_some_and(|s| (200..300).contains(&s)) => {
+                        ("Recording discarded", "Nothing from this recording was kept.".to_string())
+                    }
+                    Ok(v) => (
+                        "Recording",
+                        v["body"]["detail"]
+                            .as_str()
+                            .unwrap_or("There was nothing to discard.")
+                            .to_string(),
+                    ),
+                    Err(err) => {
+                        log::error!("runtime /recording/cancel failed: {err}");
+                        ("Recording", "The agent runtime did not respond.".to_string())
+                    }
+                };
+                let _ = app.notification().builder().title(title).body(body).show();
+            });
+        });
+}
+
 /// Polls `/status` and shows the banner while computer control is active or a meeting is being
-/// recorded.
+/// recorded, and the "record this meeting?" prompt while auto-record has a question open.
 /// Also notices when the computer stops being paired (unpaired or revoked) and closes the
 /// workspace window.
 pub fn watch_computer_control(app: AppHandle) {
@@ -339,20 +382,30 @@ pub fn watch_computer_control(app: AppHandle) {
         // being recorded). Computer control wins: its banner carries the stop shortcut.
         let mut mode: &'static str = "";
         let mut was_paired: Option<bool> = None;
+        let mut prompt_key: Option<String> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let state = app.state::<RuntimeState>();
             if state.quitting.load(Ordering::SeqCst) {
                 break;
             }
-            let (active, recording, paired) = match call(&state, "GET", "/status", None).await {
-                Ok(v) => (
-                    v["body"]["computer_control_active"].as_bool().unwrap_or(false),
-                    v["body"]["recording"]["recording"].as_bool().unwrap_or(false),
-                    v["body"]["paired"].as_bool(),
-                ),
-                Err(_) => (false, false, None),
-            };
+            let (active, recording, paired, prompt) =
+                match call(&state, "GET", "/status", None).await {
+                    Ok(v) => (
+                        v["body"]["computer_control_active"].as_bool().unwrap_or(false),
+                        v["body"]["recording"]["recording"].as_bool().unwrap_or(false),
+                        v["body"]["paired"].as_bool(),
+                        Some(v["body"]["auto_record"]["prompt"].clone()).filter(|p| p.is_object()),
+                    ),
+                    Err(_) => (false, false, None, None),
+                };
+            let key = prompt
+                .as_ref()
+                .and_then(|p| p["key"].as_str().map(str::to_string));
+            if key != prompt_key {
+                crate::prompt::set(&app, prompt);
+                prompt_key = key;
+            }
             let next = if active {
                 "control"
             } else if recording {
@@ -390,6 +443,7 @@ mod tests {
         assert!(is_allowed_path("/pair-password"));
         assert!(is_allowed_path("/workspace-link"));
         assert!(is_allowed_path("/recording/start"));
+        assert!(is_allowed_path("/recording/prompt"));
         assert!(is_allowed_path("/recording/catch-up?job=0b0e5f52-9a1c-4c8e-a1f0-0000000000aa"));
         assert!(!is_allowed_path("/recording/start/../x"));
         assert!(!is_allowed_path("/activity/thumbnail/x"));

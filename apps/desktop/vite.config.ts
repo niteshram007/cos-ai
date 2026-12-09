@@ -4,8 +4,8 @@ import { defineConfig } from "vite";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 
-// The UI is bundled into the app (no remote code). Two pages: the main window and the
-// "agent is driving" banner window.
+// The UI is bundled into the app (no remote code). Three pages: the main window, the
+// "agent is driving" banner window and the "record this meeting?" prompt.
 export default defineConfig({
   root: resolve(here, "ui"),
   clearScreen: false,
@@ -20,6 +20,7 @@ export default defineConfig({
       input: {
         main: resolve(here, "ui/index.html"),
         banner: resolve(here, "ui/banner.html"),
+        prompt: resolve(here, "ui/prompt.html"),
       },
     },
   },
