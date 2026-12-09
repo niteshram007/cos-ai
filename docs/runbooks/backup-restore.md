@@ -39,6 +39,13 @@ On-demand backup (before upgrades):
 docker compose -f infra/docker-compose.prod.yml exec backup /bin/sh /backup/backup.sh
 ```
 
+On the self-hosted server this is `scripts/deploy.sh backup`. Every deploy and rollback recreates
+the `backup` container (`scripts/server/remote.sh`, `up`). It bind-mounts its scripts from the
+code folder, which each deploy replaces. Without the recreate, on-demand backups fail with
+`cannot open /backup/backup.sh`, though the hourly loop keeps running from memory. If you see that
+error, run `docker restart chief-of-staff-prod-backup-1` on the server. The recreated container
+takes a backup as it starts, so each deploy also leaves a fresh post-deploy backup.
+
 Off-host copy (example, every hour from cron on the VM):
 
 ```bash

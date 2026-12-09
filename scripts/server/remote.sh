@@ -99,9 +99,13 @@ up() {
   compose build
   say "Starting services (migrations run first)"
   compose up -d --remove-orphans
-  # Nginx's image never changes, so compose keeps the old container, whose bind-mounted config
-  # still points into the previous code folder (moved to app.prev). Recreate it every time.
-  compose up -d --no-deps --force-recreate nginx
+  # Nginx's and the backup sidecar's images never change, so compose keeps their old containers,
+  # whose bind mounts (nginx config, /backup scripts) still point into the previous code folder,
+  # which the next deploy deletes; `remote.sh backup` then fails with "cannot open
+  # /backup/backup.sh". Recreate both every time. The sidecar takes a backup as it starts, so
+  # every deploy and rollback also leaves a fresh post-deploy backup. A dump interrupted by the
+  # recreate only leaves a .partial file; published backups are written atomically.
+  compose up -d --no-deps --force-recreate nginx backup
   wait_healthy
   # Encrypt any document stored before encryption at rest (a no-op once all are encrypted).
   compose exec -T api python -m app.cli encrypt-documents </dev/null || say "document encryption check failed; run: remote.sh encrypt-documents"
