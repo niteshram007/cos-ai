@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cos_brand">#1D4ED8</color>
+    <color name="cos_brand_dark">#0B2A6B</color>
+    <color name="cos_background">#FAF9F7</color>
+    <color name="cos_text">#0F172A</color>
+    <color name="cos_muted">#64748B</color>
+    <color name="cos_error">#B91C1C</color>
+
+    <style name="Theme.Cos.Base" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/cos_brand</item>
+        <item name="android:colorPrimaryDark">@color/cos_brand_dark</item>
+        <item name="android:colorAccent">@color/cos_brand</item>
+        <item name="android:windowBackground">@color/cos_background</item>
+        <item name="android:statusBarColor">@color/cos_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <style name="Theme.Cos" parent="Theme.Cos.Base" />
+</resources>

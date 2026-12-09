@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light navigation bar icons need API 27; on Android 8.0 the system default bar stays. -->
+    <style name="Theme.Cos" parent="Theme.Cos.Base">
+        <item name="android:navigationBarColor">@color/cos_background</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
