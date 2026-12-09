@@ -52,7 +52,7 @@ done
 [[ -n "$PY" ]] || die "Python 3.10+ is not installed (macOS: brew install python@3.12, or the python.org installer)"
 # Debian/Ubuntu/Kali split venv support (ensurepip) into its own package.
 "$PY" -c 'import ensurepip, venv' 2>/dev/null \
-  || die "$PY can't create virtual environments: sudo apt install $(basename "$PY")-venv (or python3-venv)"
+  || die "$PY can't create virtual environments: sudo apt install python$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')-venv"
 
 VERSION="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' apps/desktop/src-tauri/tauri.conf.json)"
 echo "==> Building COS AI desktop v$VERSION for $OS/$(uname -m) with $PY ($("$PY" -V 2>&1))"
