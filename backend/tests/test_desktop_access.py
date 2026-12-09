@@ -146,6 +146,33 @@ async def test_handoff_opens_device_bound_session_and_enforcement(
     assert "error=desktop_link_invalid" in r.headers["location"]
 
 
+async def test_handoff_accepts_the_android_app_but_not_a_plain_browser(
+    client, db, desktop_mode, fake_redis
+):
+    await _member(db)
+    key, pub = _keypair()
+    body = {**_pair_body("member@acme.example", PW, pub), "platform": "android", "kind": "mobile"}
+    device_id = (await client.post("/api/v1/devices/pair-password", json=body)).json()["device_id"]
+
+    async def link() -> str:
+        token = await _device_token(client, device_id, key)
+        r = await client.post(
+            f"/api/v1/devices/{device_id}/session-handoff",
+            headers={"authorization": f"Bearer {token}"},
+        )
+        return r.json()["url"].split("code=")[1]
+
+    browser = {"user-agent": "Mozilla/5.0 (Linux; Android 15) Chrome/131.0 Mobile Safari/537.36"}
+    r = await client.get("/api/v1/auth/desktop", params={"code": await link()}, headers=browser)
+    assert "error=desktop_link_invalid" in r.headers["location"]
+
+    client.cookies.clear()
+    android = {"user-agent": browser["user-agent"] + " ChiefOfStaffMobile/0.1.0"}
+    r = await client.get("/api/v1/auth/desktop", params={"code": await link()}, headers=android)
+    assert r.status_code == 302 and r.headers["location"].endswith("/app")
+    assert (await client.get("/api/v1/auth/me")).json()["client"] == "desktop"
+
+
 async def test_handoff_rejects_other_or_revoked_devices(
     client, db, desktop_mode, fake_redis, principal
 ):
