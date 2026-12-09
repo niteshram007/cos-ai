@@ -423,7 +423,7 @@ def test_pactl_parsing_skips_ourselves_and_paused_streams():
         ]
     )
     d = A.PulseDetector(own_pid=42)
-    d._run = lambda *args: raw if args[0] == "-f" else None  # type: ignore[method-assign]
+    d._run = lambda *args: raw if args[1:2] == ("-f",) else None  # type: ignore[method-assign]
     assert d.mic_users() == ["teams", "firefox"]
 
     text = (
@@ -432,10 +432,65 @@ def test_pactl_parsing_skips_ourselves_and_paused_streams():
         '\t\tapplication.process.id = "77"\n'
         'Source Output #8\n\tCorked: yes\n\tProperties:\n\t\tapplication.process.binary = "skype"\n'
     )
-    d._run = lambda *args: None if args[0] == "-f" else text  # type: ignore[method-assign]
+    d._run = lambda *args: text if args == ("pactl", "list", "source-outputs") else None  # type: ignore[method-assign]
     assert d.mic_users() == ["zoom"]
+    # No pactl at all (PipeWire without pulseaudio-utils): pw-dump instead.
+    dump = json.dumps(
+        [
+            {
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "running",
+                    "props": {
+                        "media.class": "Stream/Input/Audio",
+                        "application.process.binary": "teams-for-linux",
+                        "application.process.id": "50",
+                    },
+                },
+            },
+            {
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "idle",
+                    "props": {"media.class": "Stream/Input/Audio", "application.name": "Firefox"},
+                },
+            },
+            {
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "running",
+                    "props": {
+                        "media.class": "Stream/Input/Audio",
+                        "application.name": "OBS",
+                        "stream.capture.sink": True,
+                    },
+                },
+            },
+            {
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "running",
+                    "props": {
+                        "media.class": "Stream/Input/Audio",
+                        "application.name": "cos-runtime",
+                        "application.process.id": "42",
+                    },
+                },
+            },
+            {
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "state": "running",
+                    "props": {"media.class": "Audio/Source", "node.name": "alsa_input.mic"},
+                },
+            },
+            {"type": "PipeWire:Interface:Client", "info": {"props": {}}},
+        ]
+    )
+    d._run = lambda *args: dump if args == ("pw-dump",) else None  # type: ignore[method-assign]
+    assert d.mic_users() == ["teams-for-linux"]
     d._run = lambda *args: None  # type: ignore[method-assign]
-    assert d.mic_users() is None  # no pactl: unknown, not "no call"
+    assert d.mic_users() is None  # no tool at all: unknown, not "no call"
 
 
 def test_classify():

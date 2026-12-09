@@ -80,12 +80,14 @@ class MicDetector(Protocol):
 
 
 class PulseDetector:
-    """Linux: `pactl list source-outputs` (PulseAudio, or PipeWire's pulse server)."""
+    """Linux: `pactl list source-outputs` (PulseAudio, or PipeWire's pulse server), or
+    PipeWire's own `pw-dump` where pactl isn't installed (pulseaudio-utils is optional on
+    PipeWire desktops such as current Ubuntu, Fedora and Kali)."""
 
     def __init__(self, own_pid: int | None = None) -> None:
         self.own_pid = str(own_pid if own_pid is not None else os.getpid())
 
-    def _run(self, *args: str) -> str | None:
+    def _run(self, program: str, *args: str) -> str | None:
         env = dict(os.environ, LC_ALL="C")  # the text output is translated otherwise
         # The packaged runtime (PyInstaller) points LD_LIBRARY_PATH at its own libraries, which
         # can break system programs: give pactl the original value back.
@@ -96,7 +98,7 @@ class PulseDetector:
             env.pop("LD_LIBRARY_PATH", None)
         try:
             out = subprocess.run(  # noqa: S603 - fixed arguments, no shell
-                ["pactl", *args],  # noqa: S607 - pactl from PATH, like the audio stack itself
+                [program, *args],  # noqa: S607 - audio tools from PATH, like the audio stack
                 capture_output=True,
                 text=True,
                 timeout=3,
@@ -108,13 +110,16 @@ class PulseDetector:
         return out.stdout if out.returncode == 0 else None
 
     def mic_users(self) -> list[str] | None:
-        raw = self._run("-f", "json", "list", "source-outputs")
+        raw = self._run("pactl", "-f", "json", "list", "source-outputs")
         streams = parse_pactl_json(raw) if raw is not None else None
         if streams is None:  # older pactl without JSON output
-            raw = self._run("list", "source-outputs")
-            if raw is None:
-                return None
-            streams = parse_pactl_text(raw)
+            raw = self._run("pactl", "list", "source-outputs")
+            streams = parse_pactl_text(raw) if raw is not None else None
+        if streams is None:  # no pactl: ask PipeWire directly
+            raw = self._run("pw-dump")
+            streams = parse_pw_dump(raw) if raw is not None else None
+        if streams is None:
+            return None
         users = []
         for props, corked in streams:
             if corked or props.get("application.process.id") == self.own_pid:
@@ -139,6 +144,30 @@ def parse_pactl_json(raw: str) -> list[tuple[dict[str, str], bool]] | None:
         if isinstance(item, dict):
             props = item.get("properties") or {}
             out.append(({str(k): str(v) for k, v in props.items()}, bool(item.get("corked"))))
+    return out
+
+
+def parse_pw_dump(raw: str) -> list[tuple[dict[str, str], bool]] | None:
+    """Capture streams in `pw-dump` output. A stream that isn't "running" is paused (like a
+    corked pulse stream); one recording a speaker's sound (stream.capture.sink) isn't a mic."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    out = []
+    for obj in data:
+        if not isinstance(obj, dict) or not str(obj.get("type", "")).endswith("Node"):
+            continue
+        info = obj.get("info") or {}
+        props = info.get("props") or {}
+        if not isinstance(props, dict) or props.get("media.class") != "Stream/Input/Audio":
+            continue
+        if str(props.get("stream.capture.sink", "")).lower() == "true":
+            continue
+        clean = {str(k): str(v) for k, v in props.items() if v is not None}
+        out.append((clean, info.get("state") != "running"))
     return out
 
 

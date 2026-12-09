@@ -57,6 +57,12 @@ During the 20 seconds, play a video or join a test Teams/Zoom call and speak. ma
 Screen Recording and Microphone permission for Terminal on the first run; grant both, restart
 Terminal, run again. Send back the printed summary (and any error, verbatim).
 
+**Call detection (auto-record, desktop 0.5.1)**, Windows and Linux:
+`py -3 spikes\capture\probe_call_detection.py 120` (Windows) or
+`python3 spikes/capture/probe_call_detection.py 120` (Linux). It runs the desktop app's own
+detector every 2 s; join and leave a Teams/Zoom test call during the run and send back the
+summary. No packages needed; it records nothing.
+
 The macOS probe uses ScreenCaptureKit, the same API the desktop app will use; the Windows probe
 uses WASAPI loopback. Linux (PipeWire/PulseAudio monitor source) is out of scope for the pilot.
 
@@ -69,6 +75,8 @@ Record outcomes in the master plan doc ("First build" section) and here:
 | 2026-12-08 | Production server (2 vCPU Xeon Gold 5317, 7 GB, no GPU), container capped at 1.5 CPU / 3 GB | STT speed on 8.7 min LibriSpeech (read speech) | small: 8.6 min per 60-min meeting, WER 6.7%, 1.0 GB (**pass**). large-v3-turbo: 33.1 min, WER 3.5%, 2.2 GB (too slow). medium: killed by the 3 GB cap. Live app stayed at HTTP 200, ≤ 10.6 ms. [results](stt/results/2026-12-08-server.json) |
 | | Mac | Capture probe | not run yet |
 | | Windows PC | Capture probe | not run yet |
+| 2026-12-09 | Dev laptop (Kali, PipeWire, no `pactl`) | Call-detection probe | first run: detector unavailable (no `pactl`); added the `pw-dump` fallback; now sees capture streams (`pw-record` test) |
+| | Windows PC | Call-detection probe (Teams, Zoom) | not run yet |
 | | | STT accuracy on a real, consented meeting recording | not run yet |
 
 Note: `make_librispeech_sample.py` builds the public test set from the Hugging Face dataset

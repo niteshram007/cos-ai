@@ -51,7 +51,7 @@ default) or *Record it automatically*.
     entries are left out. A meeting counts from 10 minutes before its start;
   - the call: a meeting app (Teams, Zoom, Webex, Slack, …) using the microphone. A browser
     using the microphone counts only during a calendar meeting. Linux: `pactl list
-    source-outputs`. Windows: the privacy settings' "using your microphone" registry entries
+    source-outputs`, or PipeWire's `pw-dump` where `pactl` isn't installed. Windows: the privacy settings' "using your microphone" registry entries
     (`CapabilityAccessManager\ConsentStore\microphone`; an entry "in use" for over 8 hours is
     treated as a crashed app's leftover). The app's own recorder is ignored. Nothing is polled
     while the mode is *Do nothing*.
@@ -75,6 +75,8 @@ default) or *Record it automatically*.
 - **Organisation limits** (`.env.prod`, see Settings below): `AUTO_RECORD_ALLOW_AUTO`,
   `AUTO_RECORD_EXTERNAL_ASK`, `AUTO_RECORD_SKIP_KEYWORDS`. Skip words match whole words
   ("HR" skips "HR sync", not "Three-way review"). People can add their own skip words.
+- **Check a computer before release**: `spikes/capture/probe_call_detection.py` runs the same
+  detector every 2 s and prints which programs use the microphone (records nothing).
 - **Not yet**: macOS (no recorder there yet). Microphone detection on Windows still has to be
   confirmed on a real PC with Teams and Zoom (new Teams is a packaged app, listed as
   `MSTeams_8wekyb3d8bbwe`).
