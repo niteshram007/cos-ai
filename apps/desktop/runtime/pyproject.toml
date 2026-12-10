@@ -29,7 +29,7 @@ dependencies = [
   # Verify TLS with the OS trust store, so a private/company CA trusted on the machine works.
   "truststore>=0.9",
   # Meeting recorder: microphone + system audio (WASAPI loopback / PulseAudio monitor).
-  # macOS uses a ScreenCaptureKit helper instead (not yet built).
+  # macOS uses the ScreenCaptureKit helper cos-audio-mac instead (apps/desktop/mac-audio).
   "numpy>=1.26",
   "soundcard>=0.4.3; sys_platform != 'darwin'",
 ]

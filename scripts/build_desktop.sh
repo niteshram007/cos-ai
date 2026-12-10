@@ -66,8 +66,15 @@ if [[ ! -f "$KEY" && $NEW_KEY == 1 ]]; then
   echo "Created the update signing key at $KEY. Back it up and copy it to the other build machines."
 fi
 SIGNED=0
+PUBONLY=0
 if [[ -f "$KEY" && -f "$KEY.pub" ]]; then
   SIGNED=1
+elif [[ -f "$KEY.pub" ]]; then
+  # Only the public key (e.g. a CI build): the app checks updates against it, and this build's
+  # update package is signed later on the machine that holds the private key
+  # (scripts/sign_desktop_updates.sh), so the private key never leaves that machine.
+  PUBONLY=1
+  echo "note: only the public update key is here: sign the update package later with scripts/sign_desktop_updates.sh"
 else
   echo "warning: no update signing key at $KEY: building WITHOUT in-app updates." >&2
   echo "         Copy cos-updater.key and cos-updater.key.pub from the previous build PC to ~/.tauri/" >&2
@@ -107,12 +114,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 override="$work/override.json"
 pubkey=""
-[[ $SIGNED == 1 ]] && pubkey="$(cat "$KEY.pub")"
-"$PY" - "$override" "$SERVER" "$pubkey" "$targets" "$OS" "$mac_identity" <<'EOF'
+[[ $SIGNED == 1 || $PUBONLY == 1 ]] && pubkey="$(cat "$KEY.pub")"
+"$PY" - "$override" "$SERVER" "$pubkey" "$targets" "$OS" "$mac_identity" "$SIGNED" <<'EOF'
 import json, sys
-path, server, pubkey, targets, os_name, identity = sys.argv[1:]
+path, server, pubkey, targets, os_name, identity, signed = sys.argv[1:]
 cfg = {
-    "bundle": {"createUpdaterArtifacts": bool(pubkey), "targets": json.loads(targets)},
+    "bundle": {"createUpdaterArtifacts": signed == "1", "targets": json.loads(targets)},
     "plugins": {"updater": {"endpoints": [f"{server}/releases/desktop/latest.json"]}},
 }
 if pubkey:
@@ -157,6 +164,12 @@ fi
 # release tooling can't tell Apple silicon from Intel. Give it the same suffix as the .dmg.
 if [[ "$OS" == Darwin ]]; then
   case "$(uname -m)" in arm64) arch=aarch64 ;; *) arch=x64 ;; esac
+  if [[ $PUBONLY == 1 ]]; then
+    # Tauri makes the update package only when it can sign it; make the same .app.tar.gz here.
+    for app in "$BUNDLE"/macos/*.app; do
+      COPYFILE_DISABLE=1 tar -czf "$app.tar.gz" -C "$(dirname "$app")" "$(basename "$app")"
+    done
+  fi
   for f in "$BUNDLE"/macos/*.app.tar.gz "$BUNDLE"/macos/*.app.tar.gz.sig; do
     [[ -e "$f" ]] || continue
     base="$(basename "$f")"

@@ -1,0 +1,58 @@
+# macOS installers on GitHub's Mac runners, for a team without a Mac build machine.
+# Runbook: docs/runbooks/desktop-build-macos-windows.md ("macOS on GitHub Actions").
+#
+# Run it by hand (Actions → desktop-macos → Run workflow). It builds with the same script as a
+# local Mac build (scripts/build_desktop.sh), for Apple silicon and Intel, and uploads the
+# bundles as a workflow artifact. Nothing is published from here.
+#
+# No secrets: the app is ad-hoc signed (no Apple Developer ID), and only the PUBLIC update key
+# (apps/desktop/updater-public-key.txt) is used. The update package is signed afterwards on the
+# machine that holds the private key: scripts/sign_desktop_updates.sh, then deploy.sh release.
+name: desktop-macos
+
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: "Server URL the app connects to"
+        required: true
+        default: "https://172.16.5.123"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: aarch64 }       # Apple silicon
+          - { os: macos-15-intel, arch: x64 }     # Intel (the sidecar can't be cross-built)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Public update key
+        run: mkdir -p ~/.tauri && cp apps/desktop/updater-public-key.txt ~/.tauri/cos-updater.key.pub
+      - name: Build
+        env:
+          SERVER: ${{ inputs.server }}
+        run: scripts/build_desktop.sh "$SERVER"
+      - name: Audio helper check
+        run: |
+          app="$(ls -d apps/desktop/src-tauri/target/release/bundle/macos/*.app | head -1)"
+          "$app/Contents/MacOS/cos-audio-mac" check || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+            apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz
+          if-no-files-found: error
+          retention-days: 14
