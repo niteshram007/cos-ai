@@ -94,12 +94,15 @@ Invoke-Native { & $Py apps\desktop\runtime\build_sidecar.py } "building the runt
 
 $Key = Join-Path $env:USERPROFILE ".tauri\cos-updater.key"
 $Signed = (Test-Path $Key) -and (Test-Path "$Key.pub")
+# Only the public key (e.g. a CI build): the app checks updates against it; the installer is
+# signed for the updater later, on the machine with the private key (scripts/sign_desktop_updates.sh).
+$PubOnly = (-not $Signed) -and (Test-Path "$Key.pub")
 $Targets = if ($NsisOnly) { @("nsis") } else { @("nsis", "msi") }
 $Override = @{
   bundle  = @{ createUpdaterArtifacts = $Signed; targets = $Targets }
   plugins = @{ updater = @{ endpoints = @("$Server/releases/desktop/latest.json") } }
 }
-if ($Signed) { $Override.plugins.updater.pubkey = (Get-Content "$Key.pub" -Raw).Trim() }
+if ($Signed -or $PubOnly) { $Override.plugins.updater.pubkey = (Get-Content "$Key.pub" -Raw).Trim() }
 if ($env:WINDOWS_CERTIFICATE_THUMBPRINT) {
   $Override.bundle.windows = @{ certificateThumbprint = $env:WINDOWS_CERTIFICATE_THUMBPRINT }
 } else {
@@ -115,6 +118,8 @@ if ($Signed) {
   $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $Key -Raw
   # PowerShell removes a variable set to "", so if the build asks for the key password, press Enter.
   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+} elseif ($PubOnly) {
+  Write-Host "Only the public update key is here: sign the installer later with scripts/sign_desktop_updates.sh."
 } else {
   Write-Warning "No update signing key at ${Key}: building without in-app updates."
 }

@@ -122,6 +122,38 @@ powershell -ExecutionPolicy Bypass -File scripts\build_desktop.ps1 -Server https
 Output: `apps\desktop\src-tauri\target\release\bundle\nsis\` and `...\msi\`. Copy the `bundle`
 folder to the Linux PC, for example to `~/builds/win-0.5.1/`.
 
+## Without a Mac or Windows PC: GitHub Actions
+
+`.github/workflows/desktop-installers.yml` builds the macOS (Apple silicon and Intel) and Windows
+installers on GitHub's runners with the same scripts. It needs a **private** GitHub repository
+with this code (the code leaves the self-hosted GitLab; decided 2026-12-10) and no secrets:
+
+- Only the public update key goes to GitHub (`apps/desktop/updater-public-key.txt`). The private
+  key stays on the Linux PC, which signs the update packages afterwards.
+- The apps are not code-signed: macOS asks to confirm the first open (right-click → Open, or
+  System Settings → Privacy & Security → Open Anyway), Windows SmartScreen shows "Windows
+  protected your PC" (More info → Run anyway).
+
+Steps:
+
+1. Push: `git remote add github https://github.com/<account>/<repo>.git`, then
+   `git push github main` (sign in to GitHub when git asks).
+2. GitHub → the repository → **Actions** → **desktop-installers** → **Run workflow** (server
+   `https://172.16.5.123`). About 20–40 minutes.
+3. Download the artifacts `macos-aarch64`, `macos-x64` and `windows-x64` to the Linux PC and
+   unzip each into its own folder, e.g. `~/builds/ci-0.5.1/{macos-aarch64,macos-x64,windows-x64}`.
+4. Sign the update packages with the private key, then publish with the Linux build:
+
+   ```bash
+   scripts/sign_desktop_updates.sh ~/builds/ci-0.5.1
+   scripts/deploy.sh release --version 0.5.1 --notes-file apps/desktop/release-notes/0.5.1.md \
+     --from apps/desktop/src-tauri/target/release/bundle --from ~/builds/ci-0.5.1
+   ```
+
+Cross-building Windows on Linux (Wine + cargo-xwin) was tried and dropped: numpy, which the
+recorder needs, crashes at import under Wine 10 (`ucrtbase.dll.crealf` is not implemented), so
+the runtime sidecar can't be packaged there.
+
 ## Smoke test before publishing
 
 On each OS, with the freshly built installer and no older version running (quit it from the tray):

@@ -1,14 +1,15 @@
-# macOS installers on GitHub's Mac runners, for a team without a Mac build machine.
+# macOS and Windows installers on GitHub's runners, for a team without Mac/Windows build machines.
 # Runbook: docs/runbooks/desktop-build-macos-windows.md ("macOS on GitHub Actions").
 #
-# Run it by hand (Actions → desktop-macos → Run workflow). It builds with the same script as a
-# local Mac build (scripts/build_desktop.sh), for Apple silicon and Intel, and uploads the
-# bundles as a workflow artifact. Nothing is published from here.
+# Run it by hand (Actions → desktop-installers → Run workflow). It builds with the same scripts as a
+# local build (scripts/build_desktop.sh on Mac, for Apple silicon and Intel; build_desktop.ps1 on
+# Windows) and uploads the bundles as workflow artifacts. Nothing is published from here.
 #
-# No secrets: the app is ad-hoc signed (no Apple Developer ID), and only the PUBLIC update key
+# No secrets: the apps aren't code-signed (no Apple Developer ID / Windows certificate), and only
+# the PUBLIC update key
 # (apps/desktop/updater-public-key.txt) is used. The update package is signed afterwards on the
 # machine that holds the private key: scripts/sign_desktop_updates.sh, then deploy.sh release.
-name: desktop-macos
+name: desktop-installers
 
 on:
   workflow_dispatch:
@@ -22,7 +23,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  macos:
     strategy:
       fail-fast: false
       matrix:
@@ -54,5 +55,32 @@ jobs:
           path: |
             apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
             apps/desktop/src-tauri/target/release/bundle/macos/*.app.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Public update key
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:USERPROFILE\.tauri" | Out-Null
+          Copy-Item apps\desktop\updater-public-key.txt "$env:USERPROFILE\.tauri\cos-updater.key.pub"
+      - name: Build
+        shell: pwsh
+        env:
+          SERVER: ${{ inputs.server }}
+        run: scripts\build_desktop.ps1 -Server $env:SERVER -NsisOnly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14

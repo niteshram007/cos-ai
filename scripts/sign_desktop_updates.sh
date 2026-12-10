@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sign desktop update packages that were built without the private update key (CI builds, see
-# .github/workflows/desktop-macos.yml): writes <file>.sig next to each one, ready for
+# .github/workflows/desktop-installers.yml): writes <file>.sig next to each one, ready for
 # deploy.sh release. Run it on the machine that holds ~/.tauri/cos-updater.key.
 #
 #   scripts/sign_desktop_updates.sh DIR [DIR ...]
