@@ -146,8 +146,12 @@ export COS_SERVER=user@172.16.5.123
 scripts/deploy.sh release --version 0.5.1 \
   --from apps/desktop/src-tauri/target/release/bundle \
   --from ~/builds/mac-0.5.1 --from ~/builds/win-0.5.1 \
-  --notes-file apps/desktop/release-notes/0.5.1.md
+  --notes-file apps/desktop/release-notes/0.5.1.md \
+  --android apps/android/build/release/chief-of-staff-android-0.1.0.apk
 ```
+
+`--android` is optional: the Android app has its own version and can also be published on its
+own (see [android-app.md](android-app.md) §9).
 
 The notes appear in the in-app update prompt and on the download page.
 

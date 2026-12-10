@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-answer-record-prompt"
+description = "Enables the answer_record_prompt command without any pre-configured scope."
+commands.allow = ["answer_record_prompt"]
+
+[[permission]]
+identifier = "deny-answer-record-prompt"
+description = "Denies the answer_record_prompt command without any pre-configured scope."
+commands.deny = ["answer_record_prompt"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-prompt-info"
+description = "Enables the record_prompt_info command without any pre-configured scope."
+commands.allow = ["record_prompt_info"]
+
+[[permission]]
+identifier = "deny-record-prompt-info"
+description = "Denies the record_prompt_info command without any pre-configured scope."
+commands.deny = ["record_prompt_info"]

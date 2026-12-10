@@ -1,7 +1,7 @@
 # Android app (APK): plan, build, signing and release
 
-Status: **milestone 1 (sign-in + workspace) is built**; recording, push and publishing are
-planned below. Code: [`apps/android`](../../apps/android). Owner decisions are marked
+Status: **milestone 1 (sign-in + workspace) and publishing (M4) are built**; recording and push
+are planned below. Code: [`apps/android`](../../apps/android). Owner decisions are marked
 **Decision**.
 
 ## 1. What we are building and why this way
@@ -26,8 +26,8 @@ as milestones:
 1. **M1: sign-in and workspace.** Done in this branch.
 2. **M2: meeting recording.** Phone mic, uploaded through the existing device recordings API (§6).
 3. **M3: notifications.** Needs a channel decision and a backend change (§7).
-4. **M4: publishing.** On the `/download` page through `deploy.sh release` (§9). This needs small
-   script and web changes.
+4. **M4: publishing.** On the `/download` page through `scripts/build_android.sh` and
+   `deploy.sh release --android` (§9). Built.
 
 ## 2. Sign-in (reuses the existing device flow)
 
@@ -188,6 +188,7 @@ Tauri updater key.
 4. Build and check the release:
 
    ```bash
+   scripts/build_android.sh    # from the repository root; or by hand:
    ./gradlew -Pcos.version=0.1.0 -Pcos.signingProperties=$HOME/.cos-android/signing.properties assembleRelease
    $ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
    ```
@@ -254,26 +255,36 @@ Otherwise pick B, optionally with C as a fallback. Either way the backend needs:
    - revoking the phone under Devices makes the app return to sign-in on its next open;
    - a build *without* the CA (`-Pcos.caCert=`) refuses to connect with the certificate message.
 
-## 9. M4: publishing on the `/download` page (plan)
+## 9. M4: publishing on the `/download` page
 
-`deploy.sh release` → `scripts/publish_desktop_release.py` finds installers by extension
-(`scripts/make_release_manifests.py: kind_of`), and the download page
-(`apps/web/app/download/page.tsx`, `lib/releases.ts`) shows macOS, Windows and Linux. To add
-Android:
+Built (2026-12-10). The Android card sits next to macOS, Windows and Linux on `/download`, and a
+phone's browser sees it as "Your system".
 
-1. `make_release_manifests.py`: add `(".apk", "apk")` to `kind_of`, map it to the `android`
-   platform key, treat it as universal (no arch), and keep APKs out of the Tauri updater manifest.
-2. `releases.ts` / download page: add `android` to `OsKey`, `ORDER`, labels ("Android",
-   "APK, Android 8 or later") and OS detection. Add a short "Allow installing from your browser"
-   note and the signing-certificate fingerprint.
-3. Name the file `cos-ai-android-<version>.apk` when copying it into the `--from` folder, then
-   `deploy.sh release --version X --from <dir>`. Other platforms keep their previous downloads
-   through `--previous`.
-4. Phones download over HTTPS from the same server, so the phone's browser must trust the private
-   CA for the download itself. That means installing `ca.crt` as a user CA (Settings → Security →
-   Encryption & credentials → Install a certificate → CA certificate), or handing the APK over
-   another way (MDM, a file share). The app itself doesn't need the user CA (§3).
-5. Later: an in-app "update available" check against the release manifest. Android's
+1. Build the signed release from the **committed** code (a temporary worktree of HEAD, so
+   unfinished changes never ship). It runs the unit tests and checks the signature:
+
+   ```bash
+   scripts/build_android.sh                  # version from gradle.properties (cos.version)
+   scripts/build_android.sh --new-keystore   # first release ever only: creates the keystore (§5)
+   ```
+
+   Output: `apps/android/build/release/chief-of-staff-android-<version>.apk`, plus the
+   signing-certificate SHA-256 to record in §5.
+2. Publish, alone or with desktop installers. The desktop downloads and the in-app updater
+   manifest stay as they are when only the APK is published:
+
+   ```bash
+   scripts/deploy.sh release --version <desktop version> --android apps/android/build/release/chief-of-staff-android-0.1.0.apk
+   ```
+
+   It lands at `/releases/android/<version>/chief-of-staff-android-<version>.apk` with a
+   `.sha256` file next to it. The page shows the APK's own version and SHA-256. Later desktop
+   releases keep the Android entry unchanged (`scripts/publish_desktop_release.py --android`).
+3. Phones download over HTTPS from the same server, so the phone's browser warns about the
+   private CA unless `ca.crt` is installed as a user CA (Settings → Security → Encryption &
+   credentials → Install a certificate → CA certificate). The app itself doesn't need the user CA
+   (§3). Alternatively hand the APK over another way (MDM, a file share).
+4. Later: an in-app "update available" check against `/releases/latest.json`. Android's
    same-signature rule ensures only our key can update the app.
 
 ## 10. Rollback
@@ -289,7 +300,8 @@ Android:
 
 - Decide on `DESKTOP_ONLY_MEMBERS` for phones (§2).
 - Notification channel decision (§7).
-- Release keystore creation and backup on the Linux build PC (§5), and recording the fingerprint.
+- Release keystore creation and backup on the Linux build PC (§5, `scripts/build_android.sh
+  --new-keystore`), and recording the fingerprint.
 - Confirm on a real phone that the IP-host trust anchor works in the WebView (§3).
 - WebView downloads: the workspace's file downloads aren't handled yet. Android's
   `DownloadManager` runs outside the app's trust config, so implement downloads in-app.

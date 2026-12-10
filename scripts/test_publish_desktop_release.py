@@ -118,6 +118,59 @@ class PublishTests(unittest.TestCase):
         (self.tmp / "empty").mkdir()
         self.assertEqual(pub.main(["--version", "0.1.0", "--from", str(self.tmp / "empty"), "--public-url", URL, "--out", str(self.out)]), 1)
 
+    def apk(self, name: str = "chief-of-staff-android-0.1.0.apk") -> Path:
+        return write(self.tmp / "android" / name, b"PK\x03\x04" + b"x" * 4096)
+
+    def test_desktop_and_android_together(self) -> None:
+        bundle = self.tmp / "bundle"
+        write(bundle / "appimage" / "Chief of Staff_0.5.1_amd64.AppImage")
+        args = ["--version", "0.5.1", "--from", str(bundle), "--android", str(self.apk())]
+        self.assertEqual(pub.main([*args, "--public-url", URL, "--out", str(self.out)]), 0)
+
+        landing = json.loads((self.out / "latest.json").read_text())
+        android = landing["platforms"]["android"]
+        self.assertEqual(android["url"], f"{URL}/releases/android/0.1.0/chief-of-staff-android-0.1.0.apk")
+        self.assertEqual(android["version"], "0.1.0")
+        self.assertEqual(len(android["sha256"]), 64)
+        staged = self.out / "android" / "0.1.0"
+        self.assertTrue((staged / "chief-of-staff-android-0.1.0.apk").exists())
+        self.assertIn(android["sha256"], (staged / "chief-of-staff-android-0.1.0.apk.sha256").read_text())
+        self.assertIn("linux", landing["platforms"])
+
+    def test_android_only_keeps_desktop_downloads_and_updater(self) -> None:
+        previous = write(
+            self.tmp / "prev.json",
+            json.dumps({"version": "0.5.1", "notes": "N", "platforms": {"linux": {"url": "u", "label": "AppImage"}}}),
+        )
+        args = ["--version", "0.5.1", "--android", str(self.apk("app-release.apk")), "--android-version", "v0.2.0"]
+        self.assertEqual(pub.main([*args, "--public-url", URL, "--out", str(self.out), "--previous", str(previous)]), 0)
+
+        landing = json.loads((self.out / "latest.json").read_text())
+        self.assertEqual(landing["platforms"]["linux"], {"url": "u", "label": "AppImage"})  # untouched
+        self.assertEqual(landing["platforms"]["android"]["version"], "0.2.0")
+        self.assertEqual(landing["notes"], "N")
+        self.assertFalse((self.out / "desktop").exists())  # the updater manifest isn't replaced
+
+    def test_later_desktop_release_keeps_android_label(self) -> None:
+        previous = write(
+            self.tmp / "prev.json",
+            json.dumps({"version": "0.5.1", "platforms": {"android": {"url": "a", "label": "Android app (.apk) · v0.1.0"}}}),
+        )
+        win = write(self.tmp / "win" / "Chief of Staff_0.6.0_x64-setup.exe")
+        args = ["--version", "0.6.0", "--from", str(win.parent), "--previous", str(previous)]
+        self.assertEqual(pub.main([*args, "--public-url", URL, "--out", str(self.out)]), 0)
+        landing = json.loads((self.out / "latest.json").read_text())
+        self.assertEqual(landing["platforms"]["android"]["label"], "Android app (.apk) · v0.1.0")
+
+    def test_android_needs_a_real_apk_and_a_version(self) -> None:
+        not_zip = write(self.tmp / "chief-of-staff-android-0.1.0.apk", b"nope")
+        with self.assertRaises(SystemExit):
+            pub.main(["--version", "0.5.1", "--android", str(not_zip), "--public-url", URL, "--out", str(self.out)])
+        with self.assertRaises(SystemExit):
+            pub.main(["--version", "0.5.1", "--android", str(self.apk("app-release.apk")), "--public-url", URL, "--out", str(self.out)])
+        with self.assertRaises(SystemExit):  # neither --from nor --android
+            pub.main(["--version", "0.5.1", "--public-url", URL, "--out", str(self.out)])
+
 
 if __name__ == "__main__":
     unittest.main()

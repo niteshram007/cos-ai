@@ -4,7 +4,7 @@
 #   export COS_SERVER=user@172.16.5.123
 #   scripts/deploy.sh check                      verify SSH key login and server prerequisites
 #   scripts/deploy.sh push                       upload this working tree, build and start
-#   scripts/deploy.sh release --version 0.1.0 --from <dir> [--from <dir> ...] [--notes-file F]
+#   scripts/deploy.sh release --version 0.1.0 [--from <dir> ...] [--android <apk>] [--notes-file F]
 #                                                publish desktop installers to the download page
 #   scripts/deploy.sh status | logs [svc] | restart [svc] | rollback | backup
 #   scripts/deploy.sh login-link <email>          single-use sign-in link (LINK_LOGIN_ENABLED)
@@ -97,10 +97,11 @@ case "$cmd" in
         --version) version="$2"; shift 2 ;;
         --from) froms+=(--from "$2"); shift 2 ;;
         --notes-file) notes=(--notes-file "$2"); shift 2 ;;
+        --android) froms+=(--android "$2"); shift 2 ;;
         *) die "unknown option $1" ;;
       esac
     done
-    [[ -n "$version" && ${#froms[@]} -gt 0 ]] || die "usage: deploy.sh release --version X --from DIR [--from DIR ...]"
+    [[ -n "$version" && ${#froms[@]} -gt 0 ]] || die "usage: deploy.sh release --version X [--from DIR ...] [--android APK] [--notes-file F]"
     public_url="$(remote "grep -E '^PUBLIC_BASE_URL=' \$HOME/$REMOTE/shared/.env.prod | cut -d= -f2- | tr -d \"'\"")"
     [[ -n "$public_url" ]] || die "the server has no PUBLIC_BASE_URL yet; run init_env.py there first"
     stage="$(mktemp -d)"

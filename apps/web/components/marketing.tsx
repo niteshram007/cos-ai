@@ -62,7 +62,7 @@ export function PublicFooter() {
 
 const noopSubscribe = () => () => undefined;
 
-/** The visitor's desktop OS (null on the server, on mobile, or when unknown). */
+/** The visitor's OS (null on the server, on iOS, or when unknown). */
 export function useDetectedOs(): OsKey | null {
   return useSyncExternalStore(noopSubscribe, detectOs, () => null);
 }
