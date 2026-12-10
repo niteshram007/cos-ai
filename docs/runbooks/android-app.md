@@ -194,7 +194,9 @@ Tauri updater key.
    ```
 
    Record the signing-certificate SHA-256 here once, so testers can compare it:
-   **(fill in at first release)**.
+   **`4a73f5b21236ca45926508155cd336ca134b8c942cc230a14b2f074817c20601`**
+   (`CN=COS AI, O=Chief of Staff`, created 2026-12-10 for 0.1.0). Every later release must show
+   the same value.
 
 Without `cos.signingProperties`, `assembleRelease` produces an unsigned APK, which won't install.
 
@@ -300,8 +302,8 @@ phone's browser sees it as "Your system".
 
 - Decide on `DESKTOP_ONLY_MEMBERS` for phones (§2).
 - Notification channel decision (§7).
-- Release keystore creation and backup on the Linux build PC (§5, `scripts/build_android.sh
-  --new-keystore`), and recording the fingerprint.
+- Back up the release keystore `~/.cos-android/cos-release.jks` (created 2026-12-10 on the dev
+  laptop) and its password, separately (§5).
 - Confirm on a real phone that the IP-host trust anchor works in the WebView (§3).
 - WebView downloads: the workspace's file downloads aren't handled yet. Android's
   `DownloadManager` runs outside the app's trust config, so implement downloads in-app.
