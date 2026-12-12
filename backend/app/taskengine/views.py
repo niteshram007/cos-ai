@@ -24,10 +24,12 @@ def task_view(t: Task) -> dict[str, Any]:
         "usage": {
             "steps": int((t.usage or {}).get("steps", 0)),
             "tokens": int((t.usage or {}).get("tokens", 0)),
+            "cost_usd": round(float((t.usage or {}).get("cost_usd", 0.0)), 2),
         },
         "budget": {
             "max_steps": int((t.budget or {}).get("max_steps", 0)),
             "max_seconds": int((t.budget or {}).get("max_seconds", 0)),
+            "max_cost_usd": round(float((t.budget or {}).get("max_cost_usd", 0.0)), 2),
         },
         "error": t.error,
         "result": t.result,

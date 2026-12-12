@@ -184,6 +184,9 @@ class Settings(BaseSettings):
     light_model: str = "claude-haiku-5-5"
     router_enabled: bool = True
     chat_max_tool_iterations: int = 20
+    # Estimated model spend after which a background task pauses (USD, from agent/pricing.py).
+    # Resuming it grants this much again.
+    task_max_cost_usd: float = 3.0
     # Anthropic-hosted web search and web fetch for the agent (needs web search enabled for the
     # organization in the Claude Console).
     agent_web_tools: bool = True

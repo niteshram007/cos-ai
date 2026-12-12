@@ -502,8 +502,8 @@ export type Task = {
   device_id: string | null;
   autonomy: TaskAutonomy | string;
   plan: TaskPlan | null;
-  usage: { steps: number; tokens: number };
-  budget: { max_steps: number; max_seconds: number };
+  usage: { steps: number; tokens: number; cost_usd?: number };
+  budget: { max_steps: number; max_seconds: number; max_cost_usd?: number };
   error: string | null;
   result: { summary: string } | null;
   paused_reason: string | null;

@@ -22,6 +22,7 @@ from app.agent import conversations
 from app.agent.capabilities import microsoft_connected, tools_for
 from app.agent.followups import report_back
 from app.agent.knowledge import KNOWLEDGE_TOOLS, PROMPT_FACTS, knowledge_block, list_facts
+from app.agent.pricing import cost
 from app.agent.runtime import ChatAgent, TurnRecord
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import Tool, ToolContext
@@ -253,6 +254,15 @@ async def ceo_texts(db: AsyncSession, task: Task) -> list[str]:
     ]
 
 
+def records_cost(records: list[TurnRecord]) -> float:
+    """Estimated spend of the model calls in `records` (agent/pricing.py)."""
+    return sum(
+        cost((r.meta or {}).get("model"), (r.meta or {}).get("usage"))
+        for r in records
+        if r.role == "assistant"
+    )
+
+
 async def _execute(
     db: AsyncSession,
     redis: Redis,
@@ -266,6 +276,8 @@ async def _execute(
     budget = task.budget or {}
     usage = dict(task.usage or {"steps": 0, "tokens": 0})
     max_steps = int(budget.get("max_steps", 25))
+    max_cost = float(budget.get("max_cost_usd", settings.task_max_cost_usd))
+    spent_before = float(usage.get("cost_usd", 0.0))
     deadline = time.monotonic() + int(budget.get("max_seconds", 1800))
 
     if task.conversation_id is None:
@@ -294,6 +306,8 @@ async def _execute(
             return "step budget reached"
         if time.monotonic() > deadline:
             return "time budget reached"
+        if spent_before + records_cost(records) >= max_cost:
+            return "cost budget reached"
         return None
 
     records: list[TurnRecord] = []
@@ -363,6 +377,7 @@ async def _execute(
     for r in records:
         u = (r.meta or {}).get("usage") or {}
         usage["tokens"] += int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0)
+    usage["cost_usd"] = round(spent_before + records_cost(records), 4)
 
     task = await svc.lock(task.id)
     task.usage = usage

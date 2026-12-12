@@ -170,7 +170,8 @@ async def test_auto_task_runs_to_completion(db, fake_redis, principal):
     assert final == S.COMPLETED
     task = await db.get(Task, task.id, populate_existing=True)
     assert task.result["summary"].startswith("Done:") and task.plan["summary"].startswith("Find")
-    assert task.usage == {"steps": 1, "tokens": 240}
+    # Two Opus calls of 100 input + 20 output tokens: 2 x (100 x $4 + 20 x $20) / 1M.
+    assert task.usage == {"steps": 1, "tokens": 240, "cost_usd": 0.0016}
     states = [
         e.data["to"]
         for e in await db.scalars(
@@ -330,6 +331,48 @@ async def test_step_budget_pauses(db, fake_redis, principal):
     assert (
         await db.get(Task, task.id, populate_existing=True)
     ).paused_reason == "step budget reached"
+
+
+def search(i):
+    return (
+        [BetaToolUseBlock(type="tool_use", id=f"t{i}", name="search_memory", input={"query": "x"})],
+        "tool_use",
+    )
+
+
+async def test_cost_budget_pauses_and_resume_grants_more(db, fake_redis, principal, monkeypatch):
+    enq = Enq()
+    task = await _task(db, fake_redis, principal, enq, budget={"max_cost_usd": 0.001})
+    assert task.budget["max_steps"] == 25  # defaults kept next to the override
+    # Each call costs $0.0008: the third call would start at $0.0016, over the $0.001 budget.
+    llm = FakeLLM([search(1), search(2), done()])
+    assert await run_task(db, fake_redis, llm, task.id, enq) == S.PAUSED
+    task = await db.get(Task, task.id, populate_existing=True)
+    assert task.paused_reason == "cost budget reached"
+    assert task.usage["cost_usd"] == 0.0016 and len(llm.streams) == 2
+
+    monkeypatch.setenv("TASK_MAX_COST_USD", "0.5")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        await TaskService(db, fake_redis, enq).resume(task.id, principal.id)
+    finally:
+        monkeypatch.delenv("TASK_MAX_COST_USD")
+        get_settings.cache_clear()
+    task = await db.get(Task, task.id, populate_existing=True)
+    assert task.budget["max_cost_usd"] == 0.5  # what it used ($0.0016) plus one allowance, rounded
+    assert task.budget["max_steps"] == task.usage["steps"] + 25
+    assert await run_task(db, fake_redis, FakeLLM([done()]), task.id, enq) == S.COMPLETED
+
+
+async def test_step_budget_resume_continues(db, fake_redis, principal):
+    enq = Enq()
+    task = await _task(db, fake_redis, principal, enq, budget={"max_steps": 0})
+    assert await run_task(db, fake_redis, FakeLLM(), task.id, enq) == S.PAUSED
+    await TaskService(db, fake_redis, enq).resume(task.id, principal.id)
+    # Before: resuming re-paused at once (steps used >= max_steps never changed).
+    assert await run_task(db, fake_redis, FakeLLM([done()]), task.id, enq) == S.COMPLETED
 
 
 async def test_run_lock_prevents_concurrent_runners(db, fake_redis, principal):

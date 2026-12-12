@@ -176,8 +176,11 @@ export default function TaskDetailPage() {
             <p className="text-sm text-slate-500">{task.state === "planning" || task.state === "created" ? "Planning…" : "No plan."}</p>
           )}
           <p className="mt-4 text-xs text-slate-400">
-            {task.usage.steps}/{task.budget.max_steps} steps · {task.usage.tokens.toLocaleString()} tokens · budget{" "}
-            {Math.round(task.budget.max_seconds / 60)} min
+            {task.usage.steps}/{task.budget.max_steps} steps · {task.usage.tokens.toLocaleString()} tokens
+            {task.budget.max_cost_usd
+              ? ` · $${(task.usage.cost_usd ?? 0).toFixed(2)} of $${task.budget.max_cost_usd.toFixed(2)} spent`
+              : ""}{" "}
+            · budget {Math.round(task.budget.max_seconds / 60)} min
           </p>
         </Card>
 

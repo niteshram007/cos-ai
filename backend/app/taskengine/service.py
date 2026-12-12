@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.writer import write_audit
+from app.core.config import get_settings
 from app.db.models import Approval, Device, Task, TaskEvent, TaskStep
 from app.realtime.bus import is_online, publish_device, publish_user
 from app.taskengine import state as S
@@ -32,6 +33,17 @@ Enqueue = Callable[[uuid.UUID, int], Awaitable[None]]
 
 DEFAULT_BUDGET = {"max_steps": 25, "max_seconds": 1800}
 AUTONOMY = {"auto", "ask_plan"}
+
+
+def extended_budget(budget: dict[str, Any], usage: dict[str, Any]) -> dict[str, Any]:
+    """Resuming a task that ran out of budget is the person agreeing to spend more: one more
+    default allowance of steps and spend on top of what it has used."""
+    out = dict(budget)
+    out["max_steps"] = int(usage.get("steps", 0)) + DEFAULT_BUDGET["max_steps"]
+    out["max_cost_usd"] = round(
+        float(usage.get("cost_usd", 0.0)) + get_settings().task_max_cost_usd, 2
+    )
+    return out
 
 
 class TaskError(Exception):
@@ -90,7 +102,7 @@ class TaskService:
         device_id: uuid.UUID | None = None,
         autonomy: str = "auto",
         origin: str = "api",
-        budget: dict[str, int] | None = None,
+        budget: dict[str, Any] | None = None,
         origin_conversation_id: uuid.UUID | None = None,
     ) -> Task:
         if autonomy not in AUTONOMY:
@@ -108,8 +120,12 @@ class TaskService:
             autonomy=autonomy,
             device_id=device_id,
             origin_conversation_id=origin_conversation_id,
-            budget={**DEFAULT_BUDGET, **(budget or {})},
-            usage={"steps": 0, "tokens": 0},
+            budget={
+                **DEFAULT_BUDGET,
+                "max_cost_usd": get_settings().task_max_cost_usd,
+                **(budget or {}),
+            },
+            usage={"steps": 0, "tokens": 0, "cost_usd": 0.0},
         )
         self.db.add(task)
         await self.db.flush()
@@ -254,6 +270,8 @@ class TaskService:
         task = await self.lock(task_id, principal_id)
         if task.state != S.PAUSED:
             raise TaskError(409, f"cannot resume a task that is {task.state}")
+        if "budget reached" in (task.paused_reason or ""):
+            task.budget = extended_budget(task.budget or {}, task.usage or {})
         await self.redis.delete(control_key(task.id))
         await self.event(task, "resume_requested")
         await self.commit()
