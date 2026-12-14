@@ -62,3 +62,51 @@ pulse: 288 calls a day, about $0.06, well under the $0.20 cap.
 - **Metrics:** Prometheus `cos_llm_tokens_total{route="mind"}`.
 - **Database:** migration `0016` adds `awareness_events` and `thoughts`. It only adds tables, and
   `downgrade` drops them.
+
+## Phase B: promises, speaking first, autonomy
+
+Code: `backend/app/mind/intentions.py`, `backend/app/agent/promise_tools.py`; table `intentions`
+(migration `0017`).
+
+### Making promises
+
+- **From chat:** the agent records promises with `make_promise`. It does this when the person
+  asks ("remind me at 3 to call Ravi", "tell me when the Acme contract arrives") and when it says
+  it will follow up. It can list promises (`list_promises`) and cancel them (`cancel_promise`).
+- **Open promises** appear in the chat's situation block, so the assistant knows what it has
+  committed to.
+
+### The three kinds
+
+- **reminder:** fires at `due_at`. It may be at most 90 days ahead. A time without an offset is
+  read in the person's local time.
+- **watch:** fires on the first newly noticed event (email, meeting, document or notification)
+  whose subject contains every watch term, ignoring case. It expires after 14 days.
+- **self_check:** set by the mind loop for itself. A thought of kind `intention` with
+  `check_back_minutes` creates one, and at most 5 can be open. When it comes due it returns as
+  an `intention.due` event (score 60), so the next thought weighs it against what is known by
+  then. It is never sent to the person directly.
+
+### Speaking first
+
+A reminder or watch that fires does three things:
+- posts an assistant notice into the conversation it came from (or the most recent one);
+- pushes the notice live to open apps;
+- creates a `promise` notification.
+
+The notice is not replayed to the model.
+
+### Autonomy (`MIND_AUTONOMY`)
+
+A promise can carry `then_do`, background work to start when it fires. This setting decides what
+happens:
+- `suggest`: only offers the work.
+- `ask` (default): creates the task with autonomy `ask_plan`, so its plan waits for approval.
+- `auto`: starts the task. Risky steps still go through Approvals.
+
+Tasks started this way have origin `mind` and report back into the same conversation.
+
+### API
+
+- `GET /api/v1/mind` also returns `autonomy` and `promises`.
+- `POST /api/v1/mind/promises/{id}/cancel` cancels a promise.

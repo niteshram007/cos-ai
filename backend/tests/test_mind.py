@@ -53,6 +53,7 @@ def concern(ids, alert=True):
             "event_ids": ids,
             "alert": alert,
             "alert_title": "Two things are slipping",
+            "check_back_minutes": 0,
         }
     ]
 
@@ -101,7 +102,7 @@ async def test_pulse_notices_thinks_and_alerts_once(db, fake_redis, principal, m
     llm = FakeLLM(lambda ids: concern(ids))
 
     stats = await loop.pulse(db, fake_redis, llm, principal)
-    assert stats == {"noticed": 3, "thoughts": 1, "alerts": 1, "skipped": None}
+    assert stats == {"noticed": 3, "kept": 0, "thoughts": 1, "alerts": 1, "skipped": None}
     assert len(llm.calls) == 1
     call = llm.calls[0]
     assert call["model"] == "claude-haiku-5-5" and call["output_config"]["effort"] == "low"
@@ -192,8 +193,8 @@ async def test_device_presence_baseline_then_changes(db, fake_redis, principal):
     await fake_redis.set(f"presence:{device.id}", "1")
     seen = await sense(db, fake_redis, principal)
     assert [s.kind for s in seen] == ["device.online"]
-    assert await record(db, principal.id, seen) == 1
-    assert await record(db, principal.id, seen) == 0  # deduplicated
+    assert len(await record(db, principal.id, seen)) == 1
+    assert await record(db, principal.id, seen) == []  # deduplicated
 
 
 async def test_mind_api(db, fake_redis, principal, client, login, monkeypatch):

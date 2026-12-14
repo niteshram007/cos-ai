@@ -391,8 +391,26 @@ export type MindEvent = {
   appraised: boolean;
 };
 
+/** A reminder or watch the assistant is keeping (backend app.mind.intentions). */
+export type MindPromise = {
+  id: string;
+  kind: "reminder" | "watch" | "self_check";
+  text: string;
+  due_at: string | null;
+  watch_for: string[];
+  expires_at: string | null;
+  task_goal: string | null;
+  origin: "chat" | "mind";
+  status: "open" | "done" | "cancelled" | "expired";
+  result: string | null;
+  created_at: string;
+  fired_at: string | null;
+};
+
 export type MindState = {
   enabled: boolean;
+  autonomy: "suggest" | "ask" | "auto";
+  promises: MindPromise[];
   thinking_available: boolean;
   pulse_minutes: number;
   think_threshold: number;
@@ -402,7 +420,7 @@ export type MindState = {
   events: MindEvent[];
 };
 
-export type MindPulse = { noticed: number; thoughts: number; alerts: number; skipped: string | null };
+export type MindPulse = { noticed: number; kept: number; thoughts: number; alerts: number; skipped: string | null };
 
 export type Commitment = {
   id: string;
@@ -961,6 +979,8 @@ export const api = {
     request<{ id: string }>("/api/v1/commitments", { method: "POST", body: JSON.stringify(body) }),
   mind: (limit = 40) => request<MindState>(`/api/v1/mind?limit=${limit}`),
   mindPulse: () => request<MindPulse>("/api/v1/mind/pulse", { method: "POST" }),
+  cancelPromise: (id: string) =>
+    request<{ id: string; status: string }>(`/api/v1/mind/promises/${id}/cancel`, { method: "POST" }),
   dismissThought: (id: string) =>
     request<{ id: string; dismissed: boolean }>(`/api/v1/mind/thoughts/${id}/dismiss`, { method: "POST" }),
   notifications: (unreadOnly = false) =>

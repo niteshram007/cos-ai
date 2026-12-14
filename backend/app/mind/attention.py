@@ -22,6 +22,7 @@ BASE: dict[str, int] = {
     "document.new": 25,
     "device.online": 10,
     "device.offline": 20,
+    "intention.due": 60,  # a self-check the mind set for itself came due
 }
 NOTICE = 40  # notice.<kind>: briefs, meeting prep, follow-through nudges, ...
 

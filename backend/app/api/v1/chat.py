@@ -29,6 +29,7 @@ from app.agent.knowledge import (
     knowledge_hash,
     list_facts,
 )
+from app.agent.promise_tools import PROMISE_TOOLS
 from app.agent.prompts import light_system_prompt
 from app.agent.router import Route, history_uses_tools, route
 from app.agent.runtime import ChatAgent, LLMClient, TurnRecord
@@ -50,7 +51,14 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 _CITATION = re.compile(r"\[\[([0-9a-f-]{36})\]\]")
-CHAT_TOOLS = [*MEMORY_TOOLS, *ACTION_TOOLS, *KNOWLEDGE_TOOLS, *TASK_TOOLS, *DOCUMENT_TOOLS]
+CHAT_TOOLS = [
+    *MEMORY_TOOLS,
+    *ACTION_TOOLS,
+    *KNOWLEDGE_TOOLS,
+    *TASK_TOOLS,
+    *DOCUMENT_TOOLS,
+    *PROMISE_TOOLS,
+]
 
 
 @lru_cache

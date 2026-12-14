@@ -194,6 +194,10 @@ class Settings(BaseSettings):
     mind_think_threshold: int = 40  # events scoring below this are noticed, not thought about
     mind_alert_threshold: int = 70  # thoughts at or above this may become an alert
     mind_max_alerts_per_day: int = 6
+    # Phase B: what the mind may do when a promise with background work comes due.
+    # suggest: only offer it; ask: start it, but its plan waits for approval; auto: start it.
+    mind_autonomy: Literal["suggest", "ask", "auto"] = "ask"
+    mind_max_open_intentions: int = 50
     # Anthropic-hosted web search and web fetch for the agent (needs web search enabled for the
     # organization in the Claude Console).
     agent_web_tools: bool = True

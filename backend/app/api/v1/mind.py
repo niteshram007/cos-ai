@@ -10,9 +10,11 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import select
 
 from app.api.deps import CurrentSession, DbDep, RedisDep
+from app.api.v1.tasks import EnqueueDep
 from app.core.config import get_settings
-from app.db.models import AwarenessEvent, Principal, Thought
-from app.mind import loop
+from app.db.models import AwarenessEvent, Intention, Principal, Thought
+from app.intelligence.reports import zone
+from app.mind import intentions, loop
 
 router = APIRouter(tags=["mind"])
 
@@ -79,7 +81,18 @@ async def mind_state(
         )
     )
     now = datetime.now(timezone.utc)
+    promises = list(
+        await db.scalars(
+            select(Intention)
+            .where(Intention.principal_id == principal.id, Intention.origin == "chat")
+            .order_by(Intention.status != "open", Intention.created_at.desc())
+            .limit(30)
+        )
+    )
+    tz = zone(principal)
     return {
+        "autonomy": settings.mind_autonomy,
+        "promises": [intentions.intention_view(i, tz) for i in promises],
         "enabled": settings.mind_enabled,
         "thinking_available": bool(settings.anthropic_api_key),
         "pulse_minutes": max(1, settings.mind_pulse_seconds // 60),
@@ -102,8 +115,21 @@ async def dismiss_thought(
     return {"id": str(thought_id), "dismissed": True}
 
 
+@router.post("/mind/promises/{intention_id}/cancel")
+async def cancel_promise(
+    intention_id: uuid.UUID, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    principal = await _principal(db, session)
+    if not await intentions.cancel(db, principal.id, intention_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    await db.commit()
+    return {"id": str(intention_id), "status": "cancelled"}
+
+
 @router.post("/mind/pulse")
-async def pulse_now(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str, Any]:
+async def pulse_now(
+    session: CurrentSession, db: DbDep, redis: RedisDep, enqueue: EnqueueDep
+) -> dict[str, Any]:
     """Run one pulse now for this person ("Think now"); at most once a minute."""
     principal = await _principal(db, session)
     settings = get_settings()
@@ -115,8 +141,8 @@ async def pulse_now(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict
         from app.intelligence.llm import worker_llm
 
         async with worker_llm() as client:
-            stats = await loop.pulse(db, redis, client, principal)
+            stats = await loop.pulse(db, redis, client, principal, enqueue=enqueue)
     else:
-        stats = await loop.pulse(db, redis, None, principal)
+        stats = await loop.pulse(db, redis, None, principal, enqueue=enqueue)
     await db.commit()
     return stats

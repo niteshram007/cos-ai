@@ -15,7 +15,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Approval, Device, Document, Task, Thought
+from app.db.models import Approval, Device, Document, Intention, Task, Thought
 from app.realtime.bus import is_online
 from app.taskengine import state as S
 
@@ -115,9 +115,29 @@ async def build_situation(
             .limit(3)
         )
     ]
+    promises = [
+        {
+            "id": str(i.id),
+            "kind": i.kind,
+            "text": i.text[:200],
+            "due_at": i.due_at.isoformat() if i.due_at else None,
+            "watch_for": i.watch_terms,
+        }
+        for i in await db.scalars(
+            select(Intention)
+            .where(
+                Intention.principal_id == principal_id,
+                Intention.status == "open",
+                Intention.origin == "chat",
+            )
+            .order_by(Intention.due_at.asc().nulls_last())
+            .limit(5)
+        )
+    ]
     return {
         "documents": {"count": doc_count, "recent": docs},
         "thoughts": thoughts,
+        "promises": promises,
         "devices": devices,
         "active_tasks": active,
         "recent_tasks": recent,
@@ -167,6 +187,20 @@ def situation_text(sit: dict[str, Any]) -> str:
     if library["count"]:
         lines.append(
             f"Document library: {library['count']} file(s); recent: " + ", ".join(library["recent"])
+        )
+    if sit.get("promises"):
+        lines.append(
+            "Promises you're keeping (make_promise): "
+            + "; ".join(
+                f"{p['text']} ("
+                + (
+                    f"at {p['due_at']}"
+                    if p["due_at"]
+                    else "watching for " + " + ".join(p["watch_for"])
+                )
+                + f", id {p['id']})"
+                for p in sit["promises"]
+            )
         )
     if sit.get("thoughts"):
         lines.append(

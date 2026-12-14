@@ -40,7 +40,7 @@ LOOKBACK = timedelta(minutes=20)  # > pulse interval, so a late pulse misses not
 MEETING_AHEAD = timedelta(minutes=60)
 APPROVAL_STALE = timedelta(hours=2)
 # Notifications that duplicate what the task and approval senses already notice.
-COVERED_NOTIFICATIONS = {"task_completed", "task_failed", "approval", "mind"}
+COVERED_NOTIFICATIONS = {"task_completed", "task_failed", "approval", "mind", "promise"}
 TASK_STATES = {
     S.RUNNING: "task.started",
     S.COMPLETED: "task.completed",
@@ -219,10 +219,11 @@ async def _devices(db: AsyncSession, redis: Redis, pid: uuid.UUID, now: datetime
 
 async def record(
     db: AsyncSession, principal_id: uuid.UUID, seen: list[Seen], now: datetime | None = None
-) -> int:
-    """Store new events with their attention score; already-recorded ones are skipped."""
+) -> list[tuple[int, str, str]]:
+    """Store new events with their attention score; already-recorded ones are skipped.
+    Returns (id, kind, subject) of the ones that are new."""
     if not seen:
-        return 0
+        return []
     now = now or datetime.now(timezone.utc)
     rows = []
     for s in seen:
@@ -243,6 +244,6 @@ async def record(
         insert(AwarenessEvent)
         .values(rows)
         .on_conflict_do_nothing(constraint="uq_awareness_events_dedupe")
-        .returning(AwarenessEvent.id)
+        .returning(AwarenessEvent.id, AwarenessEvent.kind, AwarenessEvent.subject)
     )
-    return len(result.all())
+    return [(r.id, r.kind, r.subject) for r in result.all()]

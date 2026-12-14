@@ -787,9 +787,10 @@ async def _mind_pulse() -> dict[str, int]:
     from app.intelligence.llm import worker_llm
     from app.intelligence.reports import due_principals
     from app.mind.loop import pulse
+    from app.taskengine.enqueue import celery_enqueue
 
     settings = get_settings()
-    totals = {"people": 0, "noticed": 0, "thoughts": 0, "alerts": 0}
+    totals = {"people": 0, "noticed": 0, "kept": 0, "thoughts": 0, "alerts": 0}
     if not settings.mind_enabled:
         return totals
     async with AsyncExitStack() as stack:
@@ -803,14 +804,14 @@ async def _mind_pulse() -> dict[str, int]:
         )
         for principal in await due_principals(db):
             try:
-                stats = await pulse(db, redis, client, principal)
+                stats = await pulse(db, redis, client, principal, enqueue=celery_enqueue)
                 await db.commit()
             except Exception:  # noqa: BLE001 - one person's failure must not stop the rest
                 log.exception("mind pulse failed", extra={"principal_id": str(principal.id)})
                 await db.rollback()
                 continue
             totals["people"] += 1
-            for k in ("noticed", "thoughts", "alerts"):
+            for k in ("noticed", "kept", "thoughts", "alerts"):
                 totals[k] += int(stats.get(k) or 0)
         await redis.delete("mind:pulse:lock")
     return totals
