@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card } from "@/components/Authed";
 import { Badge, ErrorBox, btn } from "@cos/ui";
-import { api, errorText, type MindEvent, type MindPromise, type MindSituation, type MindState, type MindThought } from "@cos/api-client";
+import { api, errorText, type MindEpisode, type MindEvent, type MindPromise, type MindReflection, type MindSituation, type MindState, type MindThought } from "@cos/api-client";
 
 const KIND_TONE: Record<MindThought["kind"], "info" | "warn" | "good" | "neutral"> = {
   concern: "warn",
@@ -89,6 +89,54 @@ function PromiseRow({ p, onCancel }: { p: MindPromise; onCancel: (id: string) =>
   );
 }
 
+function dayLabel(iso: string): string {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
+}
+
+function DiaryEntry({ r }: { r: MindReflection }) {
+  return (
+    <li className="py-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <span className="font-medium text-slate-700">{dayLabel(r.day)}</span>
+        {!r.complete && <Badge tone="info">so far</Badge>}
+        <span>{r.by_model ? "written with the model" : "built-in reflection"}</span>
+      </div>
+      <p className="mt-1 text-sm text-slate-900">{r.summary}</p>
+      {r.lessons.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {r.lessons.map((l, i) => (
+            <li key={i} className="flex gap-2 text-sm text-slate-700">
+              <Badge tone={l.kind === "about_me" ? "warn" : "good"}>{l.kind === "about_me" ? "lesson" : "about you"}</Badge>
+              <span>{l.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+const EPISODE_WORD: Record<MindEpisode["kind"], string> = { meeting: "meeting", conversation: "chat", task: "task" };
+
+function EpisodeRow({ e, onForget }: { e: MindEpisode; onForget: (id: string) => void }) {
+  return (
+    <li className="flex gap-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <Badge tone="neutral">{EPISODE_WORD[e.kind]}</Badge>
+          <span className="font-medium text-slate-800">{e.title}</span>
+          <span>{e.when}</span>
+        </div>
+        <p className="mt-1 text-sm text-slate-700">{e.summary}</p>
+        {e.people.length > 0 && <p className="mt-0.5 text-xs text-slate-500">With {e.people.join(", ")}</p>}
+      </div>
+      <button className={`${btn} self-start`} onClick={() => onForget(e.id)} title="Forget this memory (the meeting or chat itself is kept)">
+        Forget
+      </button>
+    </li>
+  );
+}
+
 const KIND_WORD: Record<string, string> = {
   "meeting.soon": "meeting",
   "mail.important": "email",
@@ -168,6 +216,35 @@ export default function MindPage() {
     }
   };
 
+  const reflectNow = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await api.reflectNow();
+      setNote(
+        `Reflected on today: ${r.episodes} memor${r.episodes === 1 ? "y" : "ies"}` +
+          (r.lessons ? `, ${r.lessons} lesson${r.lessons === 1 ? "" : "s"}` : "") +
+          (r.facts ? `, ${r.facts} new fact${r.facts === 1 ? "" : "s"} in Memory` : "") +
+          (r.skipped && r.skipped !== "nothing happened" ? ` (model: ${r.skipped})` : "") +
+          ".",
+      );
+      load();
+    } catch (e) {
+      setNote(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const forget = async (id: string) => {
+    try {
+      await api.forgetEpisode(id);
+      load();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
   const cancelPromise = async (id: string) => {
     try {
       await api.cancelPromise(id);
@@ -190,9 +267,14 @@ export default function MindPage() {
     <>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">Mind</h1>
-        <button className={btn} onClick={() => void thinkNow()} disabled={busy || !state?.enabled}>
-          {busy ? "Thinking…" : "Think now"}
-        </button>
+        <div className="flex gap-2">
+          <button className={btn} onClick={() => void reflectNow()} disabled={busy || !state?.enabled} title="Look back on today so far">
+            Reflect now
+          </button>
+          <button className={btn} onClick={() => void thinkNow()} disabled={busy || !state?.enabled}>
+            {busy ? "Working…" : "Think now"}
+          </button>
+        </div>
       </div>
       <p className="mb-6 max-w-2xl text-sm text-slate-500">
         What I notice and think about in the background. I check every {state?.pulse_minutes ?? 5} minutes, think only about what
@@ -230,6 +312,21 @@ export default function MindPage() {
                 </ul>
               )}
             </Card>
+            <Card title="Diary">
+              <p className="mb-2 text-xs text-slate-500">
+                Every night after {String(state.reflect_hour).padStart(2, "0")}:00 I look back on the day: what happened, what I learned, and
+                which of my notes you found useless (I raise those less).
+              </p>
+              {state.diary.length === 0 ? (
+                <p className="text-sm text-slate-500">No entries yet. The first one appears tomorrow morning, or press Reflect now.</p>
+              ) : (
+                <ul className="divide-y divide-slate-200">
+                  {state.diary.map((r) => (
+                    <DiaryEntry key={r.id} r={r} />
+                  ))}
+                </ul>
+              )}
+            </Card>
             <Card title="Thoughts">
               {state.thoughts.length === 0 ? (
                 <p className="text-sm text-slate-500">No thoughts yet. They appear when something important happens.</p>
@@ -243,6 +340,18 @@ export default function MindPage() {
             </Card>
           </div>
           <div className="flex flex-col gap-6 lg:col-span-2">
+            <Card title="Memories">
+              <p className="mb-2 text-xs text-slate-500">Meetings, chats and tasks I remember. I bring them up before you meet the same people again.</p>
+              {state.episodes.length === 0 ? (
+                <p className="text-sm text-slate-500">Nothing remembered yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-200">
+                  {state.episodes.map((e) => (
+                    <EpisodeRow key={e.id} e={e} onForget={(id) => void forget(id)} />
+                  ))}
+                </ul>
+              )}
+            </Card>
             <Card title="Situations">
               {state.situations.length === 0 ? (
                 <p className="text-sm text-slate-500">Nothing going on right now.</p>

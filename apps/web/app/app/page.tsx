@@ -38,7 +38,7 @@ import {
   type Step,
 } from "@/components/chat";
 import { IconArrowUp, IconCheck, IconUpload, IconChevronRight, IconLibrary, IconMic, IconPlus, IconSpeaker, IconSpeakerOff, IconStop, IconX } from "@/components/icons";
-import { useSpeechInput, useSpeechOutput } from "@/lib/voice";
+import { sentenceFeeder, useServerSpeechInput, useSpeechInput, useSpeechOutput, useWakeWord } from "@/lib/voice";
 import { LibraryPicker } from "@/components/LibraryPicker";
 import { Menu } from "@/components/Menu";
 
@@ -48,6 +48,8 @@ type Pending = { key: string; name: string; status: "uploading" | "ready" | "err
 
 const ACCEPT = ".pdf,.docx,.xlsx,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp,.gif";
 const VOICE_KEY = "cos.voiceReplies";
+const HANDS_FREE_KEY = "cos.handsFree";
+const CONTINUE_WITHIN_MS = 12 * 60 * 60 * 1000; // offer to continue a conversation this recent
 
 const ROUTE_LABEL: Record<RouteTier, string | null> = {
   local: "Instant reply · no AI cost",
@@ -69,6 +71,14 @@ function readVoicePref(): boolean {
     return localStorage.getItem(VOICE_KEY) === "1";
   } catch {
     return false;
+  }
+}
+
+function newClientId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   }
 }
 
@@ -132,6 +142,7 @@ export default function CommandPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [voiceReplies, setVoiceReplies] = useState(false);
+  const [handsFree, setHandsFree] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
   const [dragging, setDragging] = useState(false);
@@ -143,6 +154,9 @@ export default function CommandPage() {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const convRef = useRef<string | null>(null);
   const voiceRef = useRef(false);
+  // This tab's id: live `conversation.updated` events it caused are ignored here.
+  const clientId = useRef<string>("");
+  const busyRef = useRef(false);
   const stick = useRef(true);
 
   const tts = useSpeechOutput();
@@ -151,12 +165,19 @@ export default function CommandPage() {
     // Per-viewer preference stored in the browser; read after hydration.
     const v = readVoicePref();
     voiceRef.current = v;
+    clientId.current = newClientId();
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setVoiceReplies(v);
+    try {
+      setHandsFree(localStorage.getItem(HANDS_FREE_KEY) === "1");
+    } catch {
+      /* storage unavailable */
+    }
   }, []);
 
   useEffect(() => {
     setChatBusy(busy);
+    busyRef.current = busy;
   }, [busy, setChatBusy]);
   useEffect(() => () => setChatBusy(false), [setChatBusy]);
 
@@ -256,6 +277,16 @@ export default function CommandPage() {
     if (e.type === "task.updated") {
       setTasks((t) => (t[e.data.id] ? { ...t, [e.data.id]: e.data } : t));
     }
+    // One conversation across devices: another device (or tab) added to the one open here.
+    if (e.type === "conversation.updated" && e.data.client_id !== clientId.current && e.data.conversation_id === convRef.current && !busyRef.current) {
+      const id = e.data.conversation_id;
+      api
+        .conversation(id)
+        .then((conv) => {
+          if (convRef.current === id && !busyRef.current) setMessages(conv.messages);
+        })
+        .catch(() => undefined);
+    }
     if (e.type === "conversation.notice" && e.data.conversation_id === convRef.current) {
       setMessages((m) => [...m, { role: "assistant", text: e.data.text, citations: {}, kind: "notice", task_id: e.data.task_id }]);
       if (voiceRef.current) tts.speak(e.data.text);
@@ -284,7 +315,13 @@ export default function CommandPage() {
       const patchParts = (fn: (parts: Part[]) => Part[]) => patchLast((m) => ({ ...m, parts: fn(m.parts ?? []) }));
       const finishSteps = () =>
         patchParts((parts) => parts.map((p) => (p.kind === "step" && p.step.status === "running" ? { kind: "step", step: { ...p.step, status: "done", endedAt: Date.now() } } : p)));
-      let reply = "";
+      // Voice replies: speak each sentence as soon as it has streamed in.
+      // (Turning voice replies off mid-reply stops the rest too.)
+      const speaker = voiceRef.current
+        ? sentenceFeeder((sentence) => {
+            if (voiceRef.current) tts.enqueue(sentence);
+          })
+        : null;
       try {
         await api.chat(
           message,
@@ -304,7 +341,7 @@ export default function CommandPage() {
                 patchLast((m) => ({ ...m, route: event.data }));
                 break;
               case "text":
-                reply += event.data.text;
+                speaker?.push(event.data.text);
                 patchLast((m) => {
                   const parts = [...(m.parts ?? [])];
                   const last = parts[parts.length - 1];
@@ -372,8 +409,9 @@ export default function CommandPage() {
             }
           },
           documentIds,
+          clientId.current || undefined,
         );
-        if (voiceRef.current && reply.trim()) tts.speak(reply);
+        speaker?.flush();
       } catch (err) {
         setMessages((all) => {
           const last = all[all.length - 1];
@@ -397,22 +435,46 @@ export default function CommandPage() {
     [busy, pending, router, tts, adoptConversation, reloadConversations, reloadBriefing, reloadUsage],
   );
 
-  const stt = useSpeechInput(
-    useCallback(
-      (text: string) => {
-        // Speaking implies a voice conversation: answer aloud too.
-        voiceRef.current = true;
-        setVoiceReplies(true);
-        try {
-          localStorage.setItem(VOICE_KEY, "1");
-        } catch {
-          /* storage unavailable */
-        }
-        send(text);
-      },
-      [send],
-    ),
+  const onVoice = useCallback(
+    (text: string) => {
+      // Speaking implies a voice conversation: answer aloud too.
+      voiceRef.current = true;
+      setVoiceReplies(true);
+      try {
+        localStorage.setItem(VOICE_KEY, "1");
+      } catch {
+        /* storage unavailable */
+      }
+      send(text);
+    },
+    [send],
   );
+  // The browser's own speech recognition where it works; otherwise (the desktop app, Firefox, a
+  // web view without a speech service) a clip transcribed privately on the server.
+  const browserStt = useSpeechInput(onVoice);
+  const serverStt = useServerSpeechInput(onVoice);
+  const viaServer = !browserStt.supported || browserStt.unavailable;
+  const stt = viaServer ? serverStt : browserStt;
+  const wake = useWakeWord({ enabled: handsFree && !viaServer, paused: busy || tts.speaking || stt.listening, onCommand: onVoice });
+  const voiceError = (viaServer ? serverStt.error : null) ?? browserStt.error ?? (handsFree ? wake.error : null);
+
+  const toggleHandsFree = () => {
+    const next = !handsFree;
+    setHandsFree(next);
+    try {
+      localStorage.setItem(HANDS_FREE_KEY, next ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
+  // "Continue where you left off": the most recent conversation, from any device.
+  const [recent, setRecent] = useState<{ id: string; title: string | null; updated_at: string } | null>(null);
+  useEffect(() => {
+    const c = ws.conversations?.[0];
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRecent(c && Date.now() - Date.parse(c.updated_at) < CONTINUE_WITHIN_MS ? c : null);
+  }, [ws.conversations]);
 
   const toggleVoice = () => {
     const next = !voiceReplies;
@@ -426,7 +488,7 @@ export default function CommandPage() {
     }
   };
 
-  const orbState: OrbState = stt.listening ? "listening" : busy ? "thinking" : tts.speaking ? "speaking" : "idle";
+  const orbState: OrbState = stt.listening || wake.armed ? "listening" : busy ? "thinking" : tts.speaking ? "speaking" : "idle";
   const sit = briefing?.situation;
   const online = useMemo(() => sit?.devices.filter((d) => d.online) ?? [], [sit]);
   const firstName = (me.display_name ?? me.email).split(/[\s@]/)[0];
@@ -451,7 +513,7 @@ export default function CommandPage() {
 
   const composer = (
     <div className="w-full">
-      {stt.error && <p className="mb-2 text-[13px] text-amber-700">{stt.error}</p>}
+      {voiceError && <p className="mb-2 text-[13px] text-amber-700">{voiceError}</p>}
       <input
         ref={fileInput}
         type="file"
@@ -537,7 +599,7 @@ export default function CommandPage() {
               onClick={stt.listening ? stt.stop : stt.start}
               disabled={busy}
               aria-label={stt.listening ? "Stop listening" : "Voice input"}
-              title={stt.listening ? "Stop" : "Speak (uses your browser's speech recognition)"}
+              title={stt.listening ? "Stop" : viaServer ? "Speak (transcribed privately on your server)" : "Speak (uses your browser's speech recognition)"}
               className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition disabled:opacity-40 ${
                 stt.listening ? "bg-glow-400/15 text-sky-700" : "text-slate-500 hover:bg-black/[0.05] hover:text-slate-800"
               }`}
@@ -571,6 +633,18 @@ export default function CommandPage() {
           >
             {voiceReplies ? <IconSpeaker className="h-3.5 w-3.5" /> : <IconSpeakerOff className="h-3.5 w-3.5" />}
             Voice replies {voiceReplies ? "on" : "off"}
+          </button>
+        )}
+        {wake.supported && !viaServer && (
+          <button
+            type="button"
+            onClick={toggleHandsFree}
+            aria-pressed={handsFree}
+            title="Listen for “Hey COS” while this page is open, then do what you say. Your browser's speech service hears the microphone while this is on (in Chrome, that is Google's)."
+            className={`inline-flex items-center gap-1 rounded-md px-1 transition hover:text-slate-700 ${handsFree ? "text-slate-600" : ""}`}
+          >
+            <IconMic className="h-3.5 w-3.5" />
+            {handsFree ? (wake.armed ? "Listening…" : wake.listening ? "Say “Hey COS”" : "Hands-free on") : "Hands-free off"}
           </button>
         )}
       </div>
@@ -627,7 +701,7 @@ export default function CommandPage() {
               <h1 className="text-[26px] font-medium tracking-tight text-slate-900 sm:text-[30px]">{briefing?.greeting ?? `Hello, ${firstName}`}</h1>
             </div>
             <p className="mt-1.5 animate-fade-up pl-[42px] text-[15px] text-slate-500" style={{ animationDelay: "40ms" }}>
-              {stt.listening ? "I'm listening…" : "What should we work on?"}
+              {stt.listening || wake.armed ? "I'm listening…" : "What should we work on?"}
             </p>
             {error && (
               <div role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
@@ -638,6 +712,16 @@ export default function CommandPage() {
               {composer}
             </div>
             <div className="mt-4 flex animate-fade-up flex-wrap gap-2" style={{ animationDelay: "120ms" }}>
+              {recent && recent.id !== conversationId && (
+                <button
+                  onClick={() => selectConversation(recent.id)}
+                  disabled={busy}
+                  title="Pick up the conversation you had last, on any of your devices"
+                  className="max-w-full truncate rounded-full border border-brand-200 bg-brand-50 px-3.5 py-1.5 text-left text-[13px] text-brand-800 transition hover:border-brand-300 hover:bg-brand-100"
+                >
+                  Continue “{recent.title || "your last conversation"}”
+                </button>
+              )}
               {suggestions.map((s) => (
                 <button
                   key={s}

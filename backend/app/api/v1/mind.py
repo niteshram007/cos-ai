@@ -12,9 +12,17 @@ from sqlalchemy import select
 from app.api.deps import CurrentSession, DbDep, RedisDep
 from app.api.v1.tasks import EnqueueDep
 from app.core.config import get_settings
-from app.db.models import AwarenessEvent, Intention, Principal, Situation, Thought
+from app.db.models import (
+    AwarenessEvent,
+    Episode,
+    Intention,
+    Principal,
+    Reflection,
+    Situation,
+    Thought,
+)
 from app.intelligence.reports import zone
-from app.mind import intentions, loop
+from app.mind import intentions, loop, reflection
 from app.mind.situations import situation_view
 
 router = APIRouter(tags=["mind"])
@@ -103,7 +111,26 @@ async def mind_state(
         )
     )
     tz = zone(principal)
+    diary = list(
+        await db.scalars(
+            select(Reflection)
+            .where(Reflection.principal_id == principal.id)
+            .order_by(Reflection.day.desc())
+            .limit(7)
+        )
+    )
+    episodes = list(
+        await db.scalars(
+            select(Episode)
+            .where(Episode.principal_id == principal.id)
+            .order_by(Episode.occurred_at.desc())
+            .limit(20)
+        )
+    )
     return {
+        "diary": [reflection.reflection_view(r) for r in diary],
+        "episodes": [reflection.episode_view(e, tz) for e in episodes],
+        "reflect_hour": settings.mind_reflect_hour,
         "autonomy": settings.mind_autonomy,
         "promises": [intentions.intention_view(i, tz) for i in promises],
         "enabled": settings.mind_enabled,
@@ -160,3 +187,50 @@ async def pulse_now(
         stats = await loop.pulse(db, redis, None, principal, enqueue=enqueue)
     await db.commit()
     return stats
+
+
+@router.post("/mind/reflect")
+async def reflect_now(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str, Any]:
+    """Reflect on today so far ("Reflect now"); at most once every 5 minutes. The nightly pass
+    replaces it with the whole day."""
+    principal = await _principal(db, session)
+    settings = get_settings()
+    if not settings.mind_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "mind_disabled")
+    if not await redis.set(f"mind:reflect_now:{principal.id}", "1", nx=True, ex=300):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "try_again_in_a_few_minutes")
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(zone(principal)).date()
+    if settings.anthropic_api_key:
+        from app.intelligence.llm import worker_llm
+
+        async with worker_llm() as client:
+            result = await reflection.reflect(
+                db, redis, client, principal, today, now, complete=False
+            )
+    else:
+        result = await reflection.reflect(db, redis, None, principal, today, now, complete=False)
+    await db.commit()
+    return result
+
+
+@router.delete("/mind/episodes/{episode_id}")
+async def forget_episode(
+    episode_id: uuid.UUID, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    """Forget one remembered episode (the meeting, conversation or task itself is untouched)."""
+    principal = await _principal(db, session)
+    e = await db.get(Episode, episode_id)
+    if e is None or e.principal_id != principal.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not_found")
+    # A later reflection on the same day must not bring it back.
+    diary = await db.scalar(
+        select(Reflection).where(Reflection.principal_id == principal.id, Reflection.day == e.day)
+    )
+    if diary is not None:
+        stats = dict(diary.stats or {})
+        stats["forgotten"] = sorted({*stats.get("forgotten", []), e.source})
+        diary.stats = stats
+    await db.delete(e)
+    await db.commit()
+    return {"id": str(episode_id), "forgotten": True}

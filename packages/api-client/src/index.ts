@@ -424,7 +424,48 @@ export type MindPromise = {
   fired_at: string | null;
 };
 
+/** One remembered meeting, conversation or finished task (backend app.mind.reflection). */
+export type MindEpisode = {
+  id: string;
+  kind: "meeting" | "conversation" | "task";
+  title: string;
+  summary: string;
+  people: string[];
+  day: string;
+  when: string;
+  occurred_at: string;
+  by_model: boolean;
+};
+
+/** A lesson from a reflection: what to do differently, or a preference the person made clear. */
+export type MindLesson = { kind: "about_me" | "about_user"; source: "rules" | "model"; text: string };
+
+/** The mind's diary: one entry per day. */
+export type MindReflection = {
+  id: string;
+  day: string;
+  summary: string;
+  lessons: MindLesson[];
+  quiet_rules: string[];
+  complete: boolean;
+  by_model: boolean;
+  episodes: number;
+};
+
+export type MindReflect = {
+  day: string;
+  episodes: number;
+  lessons: number;
+  facts: number;
+  model: boolean;
+  skipped: string | null;
+  cost_usd: number;
+};
+
 export type MindState = {
+  diary: MindReflection[];
+  episodes: MindEpisode[];
+  reflect_hour: number;
   enabled: boolean;
   autonomy: "suggest" | "ask" | "auto";
   promises: MindPromise[];
@@ -686,7 +727,8 @@ export type LiveEvent =
   | {
       type: "conversation.notice";
       data: { conversation_id: string; text: string; task_id: string; state: string };
-    };
+    }
+  | { type: "conversation.updated"; data: { conversation_id: string; client_id: string | null } };
 
 /**
  * WebSocket URL for live events. In local development the page is served by Next.js on :3000,
@@ -907,8 +949,18 @@ export const api = {
     request<{ id: string; title: string | null; messages: ChatMessage[] }>(
       `/api/v1/chat/conversations/${id}`,
     ),
-  chat: (message: string, conversationId: string | null, onEvent: (e: ChatEvent) => void, documentIds: string[] = []) =>
-    streamEvents("/api/v1/chat", { message, conversation_id: conversationId, document_ids: documentIds }, onEvent),
+  /** `clientId`: this tab's id, echoed in `conversation.updated` so the sender can ignore it. */
+  chat: (message: string, conversationId: string | null, onEvent: (e: ChatEvent) => void, documentIds: string[] = [], clientId?: string) =>
+    streamEvents("/api/v1/chat", { message, conversation_id: conversationId, document_ids: documentIds, client_id: clientId ?? null }, onEvent),
+
+  // Voice input transcribed on the server (devices without speech recognition of their own)
+  voice: () => request<{ server_transcription: boolean; max_seconds: number }>("/api/v1/voice"),
+  transcribeVoice: (clip: Blob) => {
+    const form = new FormData();
+    const ext = clip.type.includes("ogg") ? "ogg" : clip.type.includes("mp4") ? "m4a" : "webm";
+    form.append("audio", clip, `clip.${ext}`);
+    return request<{ text: string; seconds: number; truncated: boolean }>("/api/v1/voice/transcribe", { method: "POST", body: form });
+  },
 
   // Document library
   documents: (q = "") => request<{ documents: LibraryDocument[] }>(`/api/v1/documents${q ? `?q=${encodeURIComponent(q)}` : ""}`),
@@ -1007,6 +1059,9 @@ export const api = {
   mindPulse: () => request<MindPulse>("/api/v1/mind/pulse", { method: "POST" }),
   cancelPromise: (id: string) =>
     request<{ id: string; status: string }>(`/api/v1/mind/promises/${id}/cancel`, { method: "POST" }),
+  reflectNow: () => request<MindReflect>("/api/v1/mind/reflect", { method: "POST" }),
+  forgetEpisode: (id: string) =>
+    request<{ id: string; forgotten: boolean }>(`/api/v1/mind/episodes/${id}`, { method: "DELETE" }),
   dismissThought: (id: string) =>
     request<{ id: string; dismissed: boolean }>(`/api/v1/mind/thoughts/${id}/dismiss`, { method: "POST" }),
   notifications: (unreadOnly = false) =>

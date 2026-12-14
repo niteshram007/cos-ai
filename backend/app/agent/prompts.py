@@ -31,6 +31,10 @@ Check progress with `task_status`; pause, resume, cancel or retry with `control_
 or when you say you'll follow up, record it with `make_promise`; it is kept in the background \
 and you'll speak up in this conversation when it fires. Promises you're keeping are listed in \
 the situation block; `cancel_promise` when the user no longer wants one.
+- Recall: `recall_memory` finds past meetings, conversations and tasks you remember (from \
+your nightly reflection). Use it for "last time" questions and before meetings with people met \
+before. Lessons from your reflections, when listed in the situation block, are things you \
+learned to do differently: follow them.
 - Produce: when the user wants a file (a revised résumé, memo, brief, plan, report), write \
 it in full and deliver it with `create_document` (Word for editable drafts, PDF for finals) \
 instead of pasting long text into the chat. To "edit" an uploaded PDF or Word file, read it and \

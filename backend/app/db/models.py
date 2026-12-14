@@ -916,3 +916,63 @@ class Intention(UUIDPk, Base):
     fired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (Index("ix_intentions_principal_status", "principal_id", "status"),)
+
+
+class Episode(UUIDPk, Base):
+    """Something that happened, remembered (app.mind.reflection): a meeting, a conversation or a
+    finished task, summarised by the nightly reflection. Recalled before meetings with the same
+    people and from chat (`recall_memory`)."""
+
+    __tablename__ = "episodes"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    day: Mapped[date] = mapped_column(Date, nullable=False)  # the person's local date
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # meeting|conversation|task
+    # What it is a memory of, e.g. "meeting:<calendar item id>"; one episode per thing.
+    source: Mapped[str] = mapped_column(String(80), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    # person:/name:/org: references, as on awareness events, for recall by who was involved.
+    refs: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    people: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(64))  # None: summarised by plain code
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("principal_id", "source", name="uq_episodes_source"),
+        Index("ix_episodes_principal_occurred", "principal_id", "occurred_at"),
+        Index("ix_episodes_refs", "refs", postgresql_using="gin"),
+    )
+
+
+class Reflection(UUIDPk, Base):
+    """The mind's diary: one entry per person per local day (app.mind.reflection). Holds the
+    day's summary, what it learned (lessons) and how it tunes itself (quieter rules)."""
+
+    __tablename__ = "reflections"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    lessons: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, nullable=False)
+    tuning: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    # False while the day is still going (a "reflect now"); the nightly pass completes it.
+    complete: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(64))
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("principal_id", "day", name="uq_reflections_day"),)

@@ -191,3 +191,117 @@ Tasks started this way have origin `mind` and report back into the same conversa
 
 - `GET /api/v1/mind` also returns `autonomy` and `promises`.
 - `POST /api/v1/mind/promises/{id}/cancel` cancels a promise.
+
+## Phase C: reflection (episodes, diary, lessons)
+
+Code: `backend/app/mind/reflection.py`, `backend/app/agent/recall_tools.py`. Tables `episodes`
+and `reflections` (migration `0019`). Worker task `mind.reflect` runs hourly on the `agent`
+queue (Redis lock `mind:reflect:lock`). For each person it reflects on yesterday once it is past
+`MIND_REFLECT_HOUR` local time (default 02:00), unless that day already has a complete entry.
+
+### Episodes
+
+Each meeting (calendar or recorded unscheduled meeting), conversation with the assistant and
+finished task of the day becomes one episode. Episodes are keyed by `source`, so a re-run updates
+them rather than adding new ones.
+- **Without a model:** plain code writes the summary. For a meeting it is the title, the people
+  and the meeting digest if there is one.
+- **With the light model:** if one is configured and there is budget, a single call rewrites the
+  summaries and names the people in conversations. Those names become `name:` references.
+- **Kept summaries:** a plain re-run never replaces a model summary.
+- **Retention:** 365 days.
+
+### Recall
+
+Episodes come back in three places:
+- **Pulse:** the `meeting_recall` rule. For a meeting within the hour with people met before, it
+  writes a thought: "Before “X” at 14:30: last time with Ravi (3 Dec, “Budget review”): …".
+  It fires once per meeting and never alerts.
+- **Chat situation block:** for today's remaining meetings, what happened last time with the
+  same people.
+- **Chat tool `recall_memory`:** searches by words or a person's name, newest first.
+
+### Lessons, learning from mistakes
+
+- **Rules, plain code:** a rule is quiet when the person dismissed at least 3 of its notes, and
+  at least 60%, over the last 30 days. Quiet rules lose 20 importance and never alert. The
+  pulse reads them from the latest diary entry (`tuning.quiet_rules`). A rule that is no longer
+  dismissed counts fully again, and the diary says so.
+- **Model thinking:** the pulse's model call is shown the notes dismissed in the last 7 days and
+  told to avoid notes like them.
+- **Model reflection (optional):** at most 3 lessons, either "about_me" (do differently) or
+  "about_user" (a preference made clear). It also saves at most 3 durable facts the person
+  stated as knowledge facts with source `reflect`. They appear, and can be removed, under Memory.
+- **In chat:** "about_me" lessons from the last 7 days are listed in the situation block, and
+  the prompt says to follow them.
+
+### Cost
+
+One call per person per day, light model, low effort, at most 4,000 output tokens: well under a
+cent. A run is skipped once the day's spend reaches `MIND_DAILY_BUDGET_USD` +
+`MIND_REFLECT_MAX_USD`. Its cost counts towards the mind's daily spend. The plan proposed the
+Batches API at half price. Batches can take hours to return, and halving a fraction of a cent is
+not worth that, so the call is made directly.
+
+### API and UI
+
+- `GET /api/v1/mind` returns `diary` (last 7 entries), `episodes` (last 20) and `reflect_hour`.
+- `POST /api/v1/mind/reflect` reflects on today so far, at most once every 5 minutes. The entry
+  is marked incomplete (`complete=false`) and the nightly pass replaces it.
+- `DELETE /api/v1/mind/episodes/{id}` forgets one memory. The meeting, chat or task itself is
+  untouched, and a re-run of that day does not bring the memory back.
+- The Mind page has a Diary card, a Memories card with Forget, and a Reflect now button.
+
+## Phase D: presence (voice and one conversation across devices)
+
+### Voice input everywhere
+
+- **Browsers with their own speech service** (Chrome, Edge, Safari) keep using it.
+- **Everywhere else** (the desktop app's web view, Firefox, or a web view whose service fails
+  with `network`): the mic records one utterance with MediaRecorder. It stops by itself 1.4 s
+  after speech ends, or after 30 s at most, and posts the clip to `POST /api/v1/voice/transcribe`.
+- **Transcription:** the API puts the clip on the `voice` queue and waits up to
+  `VOICE_TIMEOUT_SECONDS` for the answer on a Redis list (`voice:result:<job>`). The `voice`
+  service runs the same faster-whisper model as meeting recordings (`STT_MODEL`, already in the
+  `stt-models` volume; `VOICE_STT_MODEL` overrides it) with concurrency 1.
+- **Privacy:** clips are decoded and transcribed in memory and never stored. Task results carry
+  no spoken words.
+- **Limits:** a clip is at most 2 MB (`VOICE_MAX_BYTES`) and 60 s of audio. Each person can send
+  at most 120 clips an hour (`VOICE_RATE_PER_HOUR`).
+- **Turning it off:** `VOICE_ENABLED=false`. `GET /api/v1/voice` then reports it off and the
+  server mic is hidden.
+- **Development:** the dev compose file has no `voice` service, so server voice times out
+  (504) there.
+
+### Hands-free ("Hey COS")
+
+Hands-free is an opt-in toggle under the chat, and the preference is kept per browser. While it
+is on and the page is visible, the browser's continuous recognition listens and acts only on
+what follows "Hey COS". Variants such as "ok cos" and "hey chief" also work. "Hey COS" on its
+own arms it for 8 seconds for the next sentence.
+- **When it pauses:** while the assistant works or speaks (so it doesn't hear itself), while the
+  mic button is in use, and when the page is hidden.
+- **Privacy:** the browser's speech service hears the microphone while hands-free is on. In
+  Chrome that is Google. The toggle's tooltip says so.
+- **Where it is offered:** only where the browser has a speech service. A server-side wake word
+  would mean streaming audio all day to a 2 vCPU server, so there is none.
+
+### Spoken replies, streamed
+
+With voice replies on, each sentence is spoken as soon as it has streamed in, instead of after
+the whole reply. Code blocks are skipped.
+
+### One conversation across devices
+
+- **Live sync:** after every chat turn the API publishes `conversation.updated` (conversation id,
+  plus the sender's `client_id`). Other open apps on the web, the desktop app or Android refresh
+  the conversation if it is open and idle, and reorder the sidebar. The tab that sent the
+  message ignores its own event.
+- **Continue where you left off:** the home screen offers "Continue “…”" for the most recent
+  conversation if it was active in the last 12 hours, whichever device it was on.
+
+### Infrastructure added
+
+A `voice` service in `infra/docker-compose.prod.yml`. It uses the transcriber image, 1 CPU,
+1.5 GB memory limit, and the `voice` queue. `deploy.sh rollback` removes it again: the previous
+compose file doesn't have it, and `up --remove-orphans` drops it.

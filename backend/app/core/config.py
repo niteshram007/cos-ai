@@ -198,6 +198,18 @@ class Settings(BaseSettings):
     # suggest: only offer it; ask: start it, but its plan waits for approval; auto: start it.
     mind_autonomy: Literal["suggest", "ask", "auto"] = "ask"
     mind_max_open_intentions: int = 50
+    # Phase C: the nightly reflection (episodes, diary, lessons) runs after this local hour and
+    # may spend at most this much of the light model per run (it also counts towards the daily
+    # budget above). With no model it still writes episodes and tunes itself, in plain code.
+    mind_reflect_hour: int = 2
+    mind_reflect_max_usd: float = 0.05
+    # Phase D: short voice clips transcribed on this server (the `voice` worker) for devices
+    # whose browser has no speech recognition of its own (desktop app, Firefox).
+    voice_enabled: bool = True
+    voice_stt_model: str | None = None  # None: the recordings model (stt_model), already cached
+    voice_max_bytes: int = 2_000_000
+    voice_rate_per_hour: int = 120
+    voice_timeout_seconds: int = 45
     # Anthropic-hosted web search and web fetch for the agent (needs web search enabled for the
     # organization in the Claude Console).
     agent_web_tools: bool = True

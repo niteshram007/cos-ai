@@ -49,6 +49,9 @@ celery_app.conf.update(
         "reports.weekly_due": {"queue": "agent"},
         "followthrough.run": {"queue": "agent"},
         "mind.pulse": {"queue": "agent"},
+        "mind.reflect": {"queue": "agent"},
+        # Short voice clips: their own small worker, so a long recording never delays them.
+        "voice.transcribe": {"queue": "voice"},
         "webhooks.dispatch": {"queue": "maintenance"},
     },
     task_acks_late=True,  # redeliver if a worker dies mid-task; tasks must be idempotent
@@ -73,6 +76,7 @@ celery_app.conf.update(
         "weekly-digests": {"task": "reports.weekly_due", "schedule": 30 * 60},
         "follow-through": {"task": "followthrough.run", "schedule": 30 * 60},
         "mind-pulse": {"task": "mind.pulse", "schedule": settings.mind_pulse_seconds},
+        "mind-reflect": {"task": "mind.reflect", "schedule": 60 * 60},
         "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
         "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
         "recordings-sweep": {"task": "recordings.sweep", "schedule": 10 * 60},

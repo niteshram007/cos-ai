@@ -31,13 +31,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.pricing import cost
 from app.core.config import get_settings
 from app.core.metrics import record_llm
-from app.db.models import AwarenessEvent, Principal, Situation, Thought
+from app.db.models import AwarenessEvent, Principal, Reflection, Situation, Thought
 from app.intelligence.llm import LLMClient, LLMError, LLMRefusal, strict_schema, untrusted
 from app.intelligence.notify import notify
 from app.intelligence.reports import zone
 from app.mind.intentions import IntentionError, keep_promises
 from app.mind.intentions import create as create_intention
 from app.mind.reasoner import REPEAT_AFTER, Idea, reason
+from app.mind.reflection import QUIET_PENALTY, quiet_rules, recall_ideas
 from app.mind.senses import Seen, record, sense
 from app.mind.situations import Bound, bind, prune
 from app.taskengine.service import Enqueue
@@ -94,8 +95,9 @@ class PulseOut(BaseModel):
     thoughts: list[ThoughtOut]
 
 
-def _spend_key(principal: Principal, now: datetime) -> str:
+def spend_key(principal: Principal, now: datetime) -> str:
     return f"mind:spend:{principal.id}:{now.strftime('%Y%m%d')}"
+
 
 
 async def spent_today(
@@ -111,10 +113,17 @@ async def spent_today(
             )
         )
         or 0.0
+    ) + float(
+        await db.scalar(
+            select(func.coalesce(func.sum(Reflection.cost_usd), 0.0)).where(
+                Reflection.principal_id == principal.id, Reflection.updated_at >= start
+            )
+        )
+        or 0.0
     )
     counted = 0.0
     if redis is not None:
-        counted = float(await redis.get(_spend_key(principal, now)) or 0.0)
+        counted = float(await redis.get(spend_key(principal, now)) or 0.0)
     return max(stored, counted)
 
 
@@ -125,6 +134,8 @@ async def think(
     recent: list[Thought],
     now: datetime,
     room: int = MAX_THOUGHTS,
+    *,
+    dismissed: list[str] | None = None,
 ) -> tuple[list[ThoughtOut], str, float]:
     """One light-model call. Returns (thoughts, model, cost in USD)."""
     settings = get_settings()
@@ -155,6 +166,13 @@ async def think(
         f"Your recent thoughts: {json.dumps(thoughts_so_far, ensure_ascii=False)}\n"
         f'Write at most {room} thought(s) now. Thoughts by "rules" were written by the '
         "assistant's own rules: add what they missed (links, context), never restate them.\n"
+        + (
+            "The person dismissed these recent notes as not useful; avoid notes like them: "
+            + json.dumps(dismissed, ensure_ascii=False)
+            + "\n"
+            if dismissed
+            else ""
+        )
         + untrusted("noticed events", json.dumps(payload, ensure_ascii=False, default=str))
     )
     message = await client.beta.messages.create(
@@ -326,10 +344,20 @@ async def _reason_and_surface(
     stats: dict[str, Any],
     surface: _Surface,
 ) -> None:
-    """The rule-based thoughts for this pulse: new ideas only, at most MAX_THOUGHTS."""
+    """The rule-based thoughts for this pulse: new ideas only, at most MAX_THOUGHTS.
+
+    Phase C: memories of last time join the rules' ideas (a meeting soon with people met
+    before), and rules the person keeps dismissing are quieter (app.mind.reflection)."""
     ideas = reason(situations, now, zone(principal))
+    ideas += await recall_ideas(db, principal, situations, now)
     if not ideas:
         return
+    quiet = await quiet_rules(db, principal.id)
+    for idea in ideas:
+        if idea.rule in quiet:
+            idea.salience -= QUIET_PENALTY
+            idea.alert = False
+    ideas.sort(key=lambda i: (-i.salience, -i.confidence, i.key))
     seen = set(
         await db.scalars(
             select(Thought.rule_key).where(
@@ -387,8 +415,22 @@ async def _think_and_surface(
             .limit(RECENT_FOR_MODEL)
         )
     )
+    # Learning from mistakes: notes the person dismissed lately, so the model writes fewer.
+    dismissed = list(
+        await db.scalars(
+            select(Thought.text)
+            .where(
+                Thought.principal_id == principal.id,
+                Thought.dismissed_at >= now - timedelta(days=7),
+            )
+            .order_by(Thought.dismissed_at.desc())
+            .limit(5)
+        )
+    )
     try:
-        outs, model, spend = await think(client, principal, events, recent, now, room)
+        outs, model, spend = await think(
+            client, principal, events, recent, now, room, dismissed=dismissed
+        )
     except (LLMError, LLMRefusal, ValueError) as exc:
         log.warning("mind: no thoughts this pulse (%s)", exc)
         stats["skipped"] = "model error"
@@ -398,7 +440,7 @@ async def _think_and_surface(
         stats["skipped"] = "model error"
         return
     if redis is not None:
-        key = _spend_key(principal, now)
+        key = spend_key(principal, now)
         await redis.incrbyfloat(key, spend)
         await redis.expire(key, 3 * 24 * 3600)
 

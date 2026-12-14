@@ -120,7 +120,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const n = e.data;
       setNotifications((all) => (all.some((x) => x.id === n.id) ? all : [{ ...n, read: false }, ...all]));
     }
-    if (e.type === "conversation.notice") reloadConversations();
+    if (e.type === "conversation.notice" || e.type === "conversation.updated") reloadConversations();
     if (e.type === "report.created") {
       reloadReports();
       setReportsVersion((v) => v + 1);

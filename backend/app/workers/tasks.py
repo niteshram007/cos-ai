@@ -822,6 +822,51 @@ def mind_pulse() -> dict[str, int]:
     return run_async(_mind_pulse())
 
 
+async def _mind_reflect() -> dict[str, int]:
+    """Phase C: the nightly reflection, once per person per day after `mind_reflect_hour`."""
+    from contextlib import AsyncExitStack
+
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.reports import due_principals
+    from app.mind.reflection import reflect_if_due
+
+    settings = get_settings()
+    totals = {"people": 0, "reflected": 0, "episodes": 0}
+    if not settings.mind_enabled:
+        return totals
+    async with AsyncExitStack() as stack:
+        db = await stack.enter_async_context(worker_session())
+        redis = await stack.enter_async_context(worker_redis())
+        if not await redis.set("mind:reflect:lock", "1", nx=True, ex=30 * 60):
+            return totals
+        client = (
+            await stack.enter_async_context(worker_llm()) if settings.anthropic_api_key else None
+        )
+        try:
+            for principal in await due_principals(db):
+                totals["people"] += 1
+                try:
+                    result = await reflect_if_due(db, redis, client, principal)
+                    await db.commit()
+                except Exception:  # noqa: BLE001 - one person's failure must not stop the rest
+                    log.exception(
+                        "mind reflection failed", extra={"principal_id": str(principal.id)}
+                    )
+                    await db.rollback()
+                    continue
+                if result is not None:
+                    totals["reflected"] += 1
+                    totals["episodes"] += int(result.get("episodes") or 0)
+        finally:
+            await redis.delete("mind:reflect:lock")
+    return totals
+
+
+@celery_app.task(name="mind.reflect")
+def mind_reflect() -> dict[str, int]:
+    return run_async(_mind_reflect())
+
+
 # --- outbound webhooks (master plan phase 5) ------------------------------------------------
 TASK_WEBHOOKS = "webhooks.dispatch"
 
@@ -885,6 +930,30 @@ async def _dispatch_webhook(webhook_id: str, event: str, data: dict[str, Any]) -
 @celery_app.task(name=TASK_WEBHOOKS, time_limit=90, soft_time_limit=80)
 def dispatch_webhook(webhook_id: str, event: str, data: dict[str, Any]) -> dict[str, Any]:
     return run_async(_dispatch_webhook(webhook_id, event, data))
+
+
+# --- voice input (awareness core, phase D) --------------------------------------------------
+async def _voice_transcribe(job_id: str, audio_b64: str) -> dict[str, Any]:
+    import base64
+
+    from app.recordings.voice import RESULT_TTL, encode_result, result_key, transcribe_clip
+
+    try:
+        result = await asyncio.to_thread(transcribe_clip, base64.b64decode(audio_b64))
+    except Exception as exc:  # noqa: BLE001 - the waiting request gets an error, not a hang
+        log.warning("voice clip failed: %s", type(exc).__name__)
+        result = {"text": "", "error": "could_not_transcribe"}
+    async with worker_redis() as redis:
+        key = result_key(job_id)
+        await redis.rpush(key, encode_result(result))
+        await redis.expire(key, RESULT_TTL)
+    return {k: v for k, v in result.items() if k != "text"}  # no spoken words in task results
+
+
+# A clip nobody waits for any more is not worth transcribing late.
+@celery_app.task(name="voice.transcribe", acks_late=False, expires=60, time_limit=120)
+def voice_transcribe(job_id: str, audio_b64: str) -> dict[str, Any]:
+    return run_async(_voice_transcribe(job_id, audio_b64))
 
 
 # --- meeting recordings (master plan phase 1) -------------------------------------------

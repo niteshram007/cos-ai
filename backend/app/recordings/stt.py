@@ -69,6 +69,24 @@ def get_engine() -> Engine:
         return _engine
 
 
+_voice_engine: Engine | None = None
+
+
+def get_voice_engine() -> Engine:
+    """The engine for short voice clips (app.recordings.voice): the recordings engine unless
+    `voice_stt_model` names a different model."""
+    global _voice_engine
+    s = get_settings()
+    if not s.voice_stt_model or s.voice_stt_model == s.stt_model:
+        return get_engine()
+    with _lock:
+        if _voice_engine is None:
+            _voice_engine = FasterWhisperEngine(
+                s.voice_stt_model, s.stt_compute_type, s.stt_threads, s.stt_language
+            )
+        return _voice_engine
+
+
 # --- speaker labels --------------------------------------------------------------------------
 # Desktop recordings keep the microphone (the person recording) on channel 0 and the computer's
 # sound (everyone else on the call) on channel 1. Comparing their loudness per segment tells the

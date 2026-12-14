@@ -30,6 +30,7 @@ from app.api.v1 import (
     shares,
     tasks,
     teams,
+    voice,
     webhooks,
     ws,
 )
@@ -124,6 +125,7 @@ def create_app() -> FastAPI:
         shares.router,
         tasks.router,
         teams.router,
+        voice.router,
         webhooks.router,
         ws.router,
     )

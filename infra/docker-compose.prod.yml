@@ -142,6 +142,29 @@ services:
     deploy:
       resources: { limits: { cpus: "1.5", memory: 3g } }
 
+  # Short voice clips from devices without speech recognition of their own (the desktop app,
+  # Firefox): same image and model cache as the transcriber, its own queue so a long recording
+  # never delays them. Clips are transcribed in memory and never stored.
+  voice:
+    <<: *backend
+    build: { context: ../backend, target: transcriber }
+    image: cos-transcriber:${COS_VERSION:-latest}
+    environment:
+      APP_ENV: production
+      HF_HOME: /models
+    command:
+      [
+        "celery", "-A", "app.workers.celery_app", "worker", "-Q", "voice",
+        "--concurrency", "1", "--loglevel", "INFO", "--max-tasks-per-child", "500",
+        "-n", "voice@%h",
+      ]
+    volumes:
+      - stt-models:/models
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 1536m } }
+
   beat:
     <<: *backend
     # Exactly ONE beat per deployment, or scheduled jobs (renewals, briefs) run twice.

@@ -31,6 +31,7 @@ from app.agent.knowledge import (
 )
 from app.agent.promise_tools import PROMISE_TOOLS
 from app.agent.prompts import light_system_prompt
+from app.agent.recall_tools import RECALL_TOOLS
 from app.agent.router import Route, history_uses_tools, route
 from app.agent.runtime import ChatAgent, LLMClient, TurnRecord
 from app.agent.situation import build_situation, situation_text
@@ -44,6 +45,7 @@ from app.db.session import get_sessionmaker
 from app.documents.service import api_block, reference_block
 from app.documents.tools import DOCUMENT_TOOLS
 from app.ingestion.embeddings import get_embedder
+from app.realtime.bus import publish_user
 from app.taskengine.enqueue import get_task_enqueue
 from app.taskengine.service import Enqueue
 
@@ -58,6 +60,7 @@ CHAT_TOOLS = [
     *TASK_TOOLS,
     *DOCUMENT_TOOLS,
     *PROMISE_TOOLS,
+    *RECALL_TOOLS,
 ]
 
 
@@ -83,6 +86,9 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     # Library documents to attach to this message (uploaded first via POST /documents).
     document_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+    # The sending tab's id: echoed in the `conversation.updated` live event so the tab that
+    # sent the message can ignore it while the person's other devices refresh.
+    client_id: str | None = Field(default=None, max_length=64)
 
 
 def _sse(event: str, data: dict[str, Any]) -> bytes:
@@ -272,6 +278,16 @@ async def chat(
                     await conversations.persist(db, conv.id, records)
                     conv.updated_at = func.now()
                     await db.commit()
+                    # One conversation across devices: the person's other open apps refresh it.
+                    try:
+                        await publish_user(
+                            redis,
+                            principal_id,
+                            "conversation.updated",
+                            {"conversation_id": str(conv.id), "client_id": body.client_id},
+                        )
+                    except Exception:  # noqa: BLE001 - live sync is best effort
+                        log.warning("conversation.updated not published", exc_info=True)
 
     return StreamingResponse(
         stream(),
