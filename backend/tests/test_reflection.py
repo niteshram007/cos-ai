@@ -361,6 +361,24 @@ async def test_voice_transcribe_api(client, login, fake_redis, monkeypatch):
     assert big.status_code == 413
 
 
+async def test_voice_waits_in_short_steps(fake_redis, monkeypatch):
+    """redis-py times out reads after 5 s: the wait must never block that long in one call."""
+    import app.api.v1.voice as voice_api
+
+    blocks = []
+    real = fake_redis.blpop
+
+    async def blpop(keys, timeout=0):
+        blocks.append(timeout)
+        if len(blocks) == 3:
+            await fake_redis.rpush(keys[0], "done")
+        return await real(keys, timeout=0.01)
+
+    monkeypatch.setattr(fake_redis, "blpop", blpop)
+    got = await voice_api._wait(fake_redis, "voice:result:x", 45)
+    assert got[1] == "done" and len(blocks) == 3 and max(blocks) < 5
+
+
 async def test_voice_worker_answers_the_waiting_request(fake_redis, monkeypatch):
     import app.recordings.voice as voice
     import app.workers.tasks as tasks

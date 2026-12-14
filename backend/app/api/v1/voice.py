@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -19,6 +21,20 @@ from app.recordings.voice import result_key
 router = APIRouter(tags=["voice"])
 
 ACCEPTED = ("audio/", "video/webm", "video/mp4", "application/octet-stream")
+
+
+# redis-py's connections time out reads after 5 s by default, so a long BLPOP would fail with a
+# TimeoutError: wait in short blocking steps instead.
+BLOCK_SECONDS = 3
+
+
+async def _wait(redis: RedisDep, key: str, seconds: int) -> Any:
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        got = await redis.blpop([key], timeout=max(1, min(BLOCK_SECONDS, math.ceil(left))))
+        if got is not None:
+            return got
+    return None
 
 
 @router.get("/voice")
@@ -58,7 +74,7 @@ async def transcribe(
             "voice.transcribe", args=[job, payload], queue="voice", expires=s.voice_timeout_seconds
         )
     )
-    got = await redis.blpop([result_key(job)], timeout=s.voice_timeout_seconds)
+    got = await _wait(redis, result_key(job), s.voice_timeout_seconds)
     if got is None:
         raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, "voice_busy")
     result = json.loads(got[1])
