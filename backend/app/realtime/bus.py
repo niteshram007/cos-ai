@@ -4,8 +4,9 @@
 - User events: channel `events:<principal_id>` → every open dashboard/desktop/phone/watch.
 - Device messages: channel `device:<device_id>` → the WebSocket of that device.
 - Device tool calls: request published to the device channel, result returned on a Redis list
-  `devresult:<call_id>` that the caller waits on (BLPOP), with a timeout. `devcall:<call_id>`
-  records which device the call went to, so only that device can answer it (once).
+  `devresult:<call_id>` that the caller waits on (BLPOP, in short steps), with a timeout.
+  `devcall:<call_id>` records which device the call went to, so only that device can answer it
+  (once).
 - Approved calls carry a server-signed `_approval` (app.devices.approvals) that the device
   verifies; every other key starting with "_" is stripped from the input.
 """
@@ -19,6 +20,7 @@ from typing import Any
 
 from redis.asyncio import Redis
 
+from app.core.redis import blpop_wait
 from app.devices.approvals import ApprovalKeyUnavailable, sign_approval, strip_private
 
 log = logging.getLogger(__name__)
@@ -118,7 +120,9 @@ async def call_device_tool(
         },
     )
     try:
-        result = await redis.blpop([f"devresult:{call_id}"], timeout=timeout)
+        # Waits up to `timeout` in short steps (one long BLPOP outlives the client's 5 s
+        # socket timeout and raises).
+        result = await blpop_wait(redis, f"devresult:{call_id}", timeout)
     finally:
         await redis.delete(call_key(call_id))
     if result is None:
