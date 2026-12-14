@@ -102,17 +102,33 @@ async def test_pulse_notices_thinks_and_alerts_once(db, fake_redis, principal, m
     llm = FakeLLM(lambda ids: concern(ids))
 
     stats = await loop.pulse(db, fake_redis, llm, principal)
-    assert stats == {"noticed": 3, "kept": 0, "thoughts": 1, "alerts": 1, "skipped": None}
+    # The rules note the failure and the overdue promise; the model adds the one thought left.
+    assert stats == {
+        "noticed": 3,
+        "kept": 0,
+        "situations": 3,
+        "thoughts": 3,
+        "by_rules": 2,
+        "alerts": 1,
+        "skipped": None,
+    }
     assert len(llm.calls) == 1
     call = llm.calls[0]
     assert call["model"] == "claude-haiku-5-5" and call["output_config"]["effort"] == "low"
     assert "<untrusted_content" in call["messages"][0]["content"]
+    assert "Write at most 1 thought(s)" in call["messages"][0]["content"]
+    assert '"by": "rules"' in call["messages"][0]["content"]
+    rules = {t.rule: t for t in await db.scalars(select(Thought).where(Thought.source == "rules"))}
+    assert set(rules) == {"task_failed", "owe_overdue"}
+    assert rules["task_failed"].text == "“Plan the offsite” failed: calendar unavailable."
+    assert rules["owe_overdue"].text.startswith("You owe Ravi “Send Ravi the Q3 budget”")
+    assert all(t.cost_usd == 0 and t.model is None for t in rules.values())
 
     events = list(await db.scalars(select(AwarenessEvent).order_by(AwarenessEvent.id)))
     kinds = {e.kind: e for e in events}
     assert set(kinds) == {"task.failed", "commitment.overdue", "notice.digest"}
     assert all(e.appraised_at is not None for e in events)
-    thought = await db.scalar(select(Thought))
+    thought = await db.scalar(select(Thought).where(Thought.source == "model"))
     assert thought.surfaced and thought.kind == "concern"
     assert set(thought.event_ids) <= {e.id for e in events}
     # 1000 in + 200 out on Haiku: (1000 x $0.10 + 200 x $0.50) / 1M
@@ -134,7 +150,7 @@ async def test_no_alert_at_night_or_over_the_daily_limit(db, fake_redis, princip
     monkeypatch.setattr(loop, "DAY_HOURS", range(0))  # it is "night"
     await failed_task_and_overdue(db, principal)
     stats = await loop.pulse(db, fake_redis, FakeLLM(lambda ids: concern(ids)), principal)
-    assert stats["thoughts"] == 1 and stats["alerts"] == 0
+    assert stats["thoughts"] == 3 and stats["alerts"] == 0
     assert await db.scalar(select(Notification).where(Notification.kind == "mind")) is None
 
 
@@ -145,6 +161,7 @@ async def test_budget_and_missing_model_leave_events_pending(db, fake_redis, pri
     llm = FakeLLM(lambda ids: concern(ids))
     stats = await loop.pulse(db, fake_redis, llm, principal)
     assert stats["skipped"] == "daily budget reached" and not llm.calls
+    assert stats["by_rules"] == 2  # the rules think on without the model
     pending = list(
         await db.scalars(select(AwarenessEvent).where(AwarenessEvent.appraised_at.is_(None)))
     )
@@ -153,6 +170,7 @@ async def test_budget_and_missing_model_leave_events_pending(db, fake_redis, pri
     await fake_redis.delete(f"mind:spend:{principal.id}:{now.strftime('%Y%m%d')}")
     stats = await loop.pulse(db, fake_redis, None, principal)
     assert stats["skipped"] == "no model configured"
+    assert stats["thoughts"] == 0  # the rules' ideas are not repeated within a day
 
 
 async def test_quiet_events_are_noticed_without_a_thought(db, fake_redis, principal):
@@ -204,12 +222,16 @@ async def test_mind_api(db, fake_redis, principal, client, login, monkeypatch):
     await db.commit()
 
     state = (await client.get("/api/v1/mind")).json()
-    assert state["enabled"] and len(state["thoughts"]) == 1 and len(state["events"]) == 3
+    assert state["enabled"] and len(state["thoughts"]) == 3 and len(state["events"]) == 3
+    assert {t["source"] for t in state["thoughts"]} == {"rules", "model"}
+    assert len(state["situations"]) == 3
     assert state["spent_today_usd"] == pytest.approx(0.0002, abs=1e-4)
-    tid = state["thoughts"][0]["id"]
-    r = await client.post(f"/api/v1/mind/thoughts/{tid}/dismiss", headers={"x-csrf-token": login})
-    assert r.status_code == 200
-    assert (await client.get("/api/v1/mind")).json()["thoughts"][0]["dismissed"] is True
+    for t in state["thoughts"]:
+        r = await client.post(
+            f"/api/v1/mind/thoughts/{t['id']}/dismiss", headers={"x-csrf-token": login}
+        )
+        assert r.status_code == 200
+    assert all(t["dismissed"] for t in (await client.get("/api/v1/mind")).json()["thoughts"])
     missing = await client.post(
         f"/api/v1/mind/thoughts/{uuid.uuid4()}/dismiss", headers={"x-csrf-token": login}
     )

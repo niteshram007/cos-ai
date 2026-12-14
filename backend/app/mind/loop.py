@@ -1,14 +1,19 @@
-"""The mind loop: sense -> attend -> think -> surface, once per pulse (every 5 minutes).
+"""The mind loop: sense -> attend -> bind -> reason -> think -> surface, once per pulse (every
+5 minutes).
 
 - Sense and attend are plain code (app.mind.senses, app.mind.attention).
-- Think: events at or above the threshold go, batched, to the light model in one call that
-  returns at most three short thoughts. Spend is capped per person per day
-  (`mind_daily_budget_usd`); once the cap is reached, events wait (and age out after
-  PENDING_WINDOW) instead of being thought about.
-- Surface: a thought the model marks as worth telling the person now becomes a notification,
-  only during local daytime and at most `mind_max_alerts_per_day` times a day.
-
-Nothing here takes actions: Phase A only notices, thinks and tells.
+- Bind: live events that share a person, organisation, task, meeting or thread become
+  situations (app.mind.situations). Plain code.
+- Reason: rules turn situations into thoughts (app.mind.reasoner). No model, so the mind thinks
+  with no model configured, with the budget spent, or when the model call fails. An idea the
+  rules already turned into a thought within a day is not repeated.
+- Think (optional): when a model is configured, within budget, and the rules left room (at most
+  MAX_THOUGHTS a pulse in all), events at or above the threshold go, batched, to the light model
+  with the recent thoughts (the rules' included), so it adds what the rules missed rather than
+  repeating them. Spend is capped per person per day (`mind_daily_budget_usd`); once the cap is
+  reached, events wait (and age out after PENDING_WINDOW) for the model while the rules carry on.
+- Surface: a thought marked as worth telling the person now (by a rule or the model) becomes a
+  notification, only during local daytime and at most `mind_max_alerts_per_day` times a day.
 """
 
 from __future__ import annotations
@@ -26,20 +31,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.pricing import cost
 from app.core.config import get_settings
 from app.core.metrics import record_llm
-from app.db.models import AwarenessEvent, Principal, Thought
+from app.db.models import AwarenessEvent, Principal, Situation, Thought
 from app.intelligence.llm import LLMClient, LLMError, LLMRefusal, strict_schema, untrusted
 from app.intelligence.notify import notify
 from app.intelligence.reports import zone
 from app.mind.intentions import IntentionError, keep_promises
 from app.mind.intentions import create as create_intention
+from app.mind.reasoner import REPEAT_AFTER, Idea, reason
 from app.mind.senses import Seen, record, sense
+from app.mind.situations import Bound, bind, prune
 from app.taskengine.service import Enqueue
 
 log = logging.getLogger(__name__)
 
 PENDING_WINDOW = timedelta(hours=6)  # events older than this are no longer worth a thought
 MAX_EVENTS_PER_THOUGHT_CALL = 15
-MAX_THOUGHTS = 3
+MAX_THOUGHTS = 3  # per pulse, rules and model together
+RECENT_FOR_MODEL = 8  # recent thoughts shown to the model so it does not repeat them
 DAY_HOURS = range(8, 21)  # local hours in which a thought may become an alert
 EVENT_RETENTION = timedelta(days=30)
 THOUGHT_RETENTION = timedelta(days=90)
@@ -116,6 +124,7 @@ async def think(
     events: list[AwarenessEvent],
     recent: list[Thought],
     now: datetime,
+    room: int = MAX_THOUGHTS,
 ) -> tuple[list[ThoughtOut], str, float]:
     """One light-model call. Returns (thoughts, model, cost in USD)."""
     settings = get_settings()
@@ -136,6 +145,7 @@ async def think(
         {
             "kind": t.kind,
             "text": t.text,
+            "by": t.source,
             "at": t.created_at.astimezone(zone(principal)).strftime("%a %H:%M"),
         }
         for t in recent
@@ -143,6 +153,8 @@ async def think(
     user = (
         f"Now: {local.strftime('%A %d %B %Y, %H:%M')} ({principal.timezone or 'UTC'})\n"
         f"Your recent thoughts: {json.dumps(thoughts_so_far, ensure_ascii=False)}\n"
+        f'Write at most {room} thought(s) now. Thoughts by "rules" were written by the '
+        "assistant's own rules: add what they missed (links, context), never restate them.\n"
         + untrusted("noticed events", json.dumps(payload, ensure_ascii=False, default=str))
     )
     message = await client.beta.messages.create(
@@ -189,7 +201,9 @@ async def pulse(
     stats: dict[str, Any] = {
         "noticed": 0,
         "kept": 0,
+        "situations": 0,
         "thoughts": 0,
+        "by_rules": 0,
         "alerts": 0,
         "skipped": None,
     }
@@ -224,17 +238,133 @@ async def pulse(
     for e in quiet:
         e.appraised_at = now  # noticed; not worth a thought
 
+    situations = await bind(db, principal.id, now)
+    stats["situations"] = len(situations)
+    surface = await _Surface.load(db, principal, now)
+    await _reason_and_surface(db, principal, situations, now, stats, surface)
+
     if worth:
         if client is None or not settings.anthropic_api_key:
             stats["skipped"] = "no model configured"
+        elif stats["thoughts"] >= MAX_THOUGHTS:
+            stats["skipped"] = "rules filled this pulse"  # the events wait for the next pulse
         elif await spent_today(db, redis, principal, now) >= settings.mind_daily_budget_usd:
             stats["skipped"] = "daily budget reached"
         else:
-            await _think_and_surface(db, redis, client, principal, worth, now, stats)
+            await _think_and_surface(
+                db, redis, client, principal, worth, situations, now, stats, surface
+            )
 
     await _retention(db, redis, principal, now)
     await db.flush()
     return stats
+
+
+class _Surface:
+    """Turns stored thoughts into notifications, within the daytime and daily-limit rules."""
+
+    def __init__(self, principal: Principal, alerts_today: int, daytime: bool) -> None:
+        self.principal = principal
+        self.alerts_today = alerts_today
+        self.daytime = daytime
+
+    @classmethod
+    async def load(cls, db: AsyncSession, principal: Principal, now: datetime) -> _Surface:
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        alerts_today = int(
+            await db.scalar(
+                select(func.count())
+                .select_from(Thought)
+                .where(
+                    Thought.principal_id == principal.id,
+                    Thought.surfaced.is_(True),
+                    Thought.created_at >= start,
+                )
+            )
+            or 0
+        )
+        return cls(principal, alerts_today, now.astimezone(zone(principal)).hour in DAY_HOURS)
+
+    async def maybe_alert(
+        self, db: AsyncSession, thought: Thought, alert: bool, title: str, stats: dict[str, Any]
+    ) -> None:
+        settings = get_settings()
+        if not (
+            alert
+            and thought.salience >= settings.mind_alert_threshold
+            and self.daytime
+            and self.alerts_today < settings.mind_max_alerts_per_day
+        ):
+            return
+        await notify(
+            db,
+            self.principal.id,
+            kind="mind",
+            title=(title.strip() or thought.text)[:120],
+            body=thought.text,
+            link="/app/mind",
+            dedupe_key=f"mind:{thought.id}",
+        )
+        thought.surfaced = True
+        self.alerts_today += 1
+        stats["alerts"] += 1
+
+
+def _situation_of(event_ids: list[int], situations: list[Bound]) -> Situation | None:
+    for sit in situations:
+        ids = {e.id for e in sit.events}
+        if any(i in ids for i in event_ids):
+            return sit.row
+    return None
+
+
+async def _reason_and_surface(
+    db: AsyncSession,
+    principal: Principal,
+    situations: list[Bound],
+    now: datetime,
+    stats: dict[str, Any],
+    surface: _Surface,
+) -> None:
+    """The rule-based thoughts for this pulse: new ideas only, at most MAX_THOUGHTS."""
+    ideas = reason(situations, now, zone(principal))
+    if not ideas:
+        return
+    seen = set(
+        await db.scalars(
+            select(Thought.rule_key).where(
+                Thought.principal_id == principal.id,
+                Thought.rule_key.is_not(None),
+                Thought.created_at >= now - REPEAT_AFTER,
+            )
+        )
+    )
+    fresh: list[Idea] = []
+    for idea in ideas:
+        if idea.key not in seen:
+            fresh.append(idea)
+            seen.add(idea.key)
+    for idea in fresh[:MAX_THOUGHTS]:
+        thought = Thought(
+            principal_id=principal.id,
+            kind=idea.kind,
+            text=idea.text[:400],
+            salience=max(0, min(100, idea.salience)),
+            event_ids=idea.event_ids,
+            model=None,
+            cost_usd=0.0,
+            source="rules",
+            rule=idea.rule,
+            rule_key=idea.key[:200],
+            confidence=idea.confidence,
+            situation_id=idea.situation.row.id if idea.situation else None,
+            created_at=now,
+        )
+        db.add(thought)
+        await db.flush()
+        stats["thoughts"] += 1
+        stats["by_rules"] += 1
+        await surface.maybe_alert(db, thought, idea.alert, idea.alert_title, stats)
 
 
 async def _think_and_surface(
@@ -243,20 +373,22 @@ async def _think_and_surface(
     client: LLMClient,
     principal: Principal,
     events: list[AwarenessEvent],
+    situations: list[Bound],
     now: datetime,
     stats: dict[str, Any],
+    surface: _Surface,
 ) -> None:
-    settings = get_settings()
+    room = MAX_THOUGHTS - stats["thoughts"]
     recent = list(
         await db.scalars(
             select(Thought)
             .where(Thought.principal_id == principal.id)
             .order_by(Thought.created_at.desc())
-            .limit(5)
+            .limit(RECENT_FOR_MODEL)
         )
     )
     try:
-        outs, model, spend = await think(client, principal, events, recent, now)
+        outs, model, spend = await think(client, principal, events, recent, now, room)
     except (LLMError, LLMRefusal, ValueError) as exc:
         log.warning("mind: no thoughts this pulse (%s)", exc)
         stats["skipped"] = "model error"
@@ -271,36 +403,28 @@ async def _think_and_surface(
         await redis.expire(key, 3 * 24 * 3600)
 
     ids = {e.id for e in events}
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    alerts_today = int(
-        await db.scalar(
-            select(func.count())
-            .select_from(Thought)
-            .where(
-                Thought.principal_id == principal.id,
-                Thought.surfaced.is_(True),
-                Thought.created_at >= start,
-            )
-        )
-        or 0
-    )
-    daytime = now.astimezone(zone(principal)).hour in DAY_HOURS
-    for i, o in enumerate(outs):
+    stored = 0
+    for o in outs[:room]:
         text = o.text.strip()[:400]
         if not text:
             continue
+        event_ids = [x for x in o.event_ids if x in ids]
+        sit = _situation_of(event_ids, situations)
         thought = Thought(
             principal_id=principal.id,
             kind=o.kind,
             text=text,
             salience=max(0, min(100, o.salience)),
-            event_ids=[x for x in o.event_ids if x in ids],
+            event_ids=event_ids,
             model=model,
-            cost_usd=round(spend, 6) if i == 0 else 0.0,  # the call's cost, once
+            cost_usd=round(spend, 6) if stored == 0 else 0.0,  # the call's cost, once
+            source="model",
+            situation_id=sit.id if sit is not None else None,
             created_at=now,
         )
         db.add(thought)
         await db.flush()
+        stored += 1
         stats["thoughts"] += 1
         if o.kind == "intention" and 0 < o.check_back_minutes <= 24 * 60:
             try:
@@ -315,24 +439,7 @@ async def _think_and_surface(
                 )
             except IntentionError:
                 pass  # enough self-checks open already
-        if (
-            o.alert
-            and thought.salience >= settings.mind_alert_threshold
-            and daytime
-            and alerts_today < settings.mind_max_alerts_per_day
-        ):
-            await notify(
-                db,
-                principal.id,
-                kind="mind",
-                title=(o.alert_title.strip() or text)[:120],
-                body=text,
-                link="/app/mind",
-                dedupe_key=f"mind:{thought.id}",
-            )
-            thought.surfaced = True
-            alerts_today += 1
-            stats["alerts"] += 1
+        await surface.maybe_alert(db, thought, o.alert, o.alert_title, stats)
     for e in events:
         e.appraised_at = now
 
@@ -355,6 +462,7 @@ async def _retention(
             Thought.principal_id == principal.id, Thought.created_at < now - THOUGHT_RETENTION
         )
     )
+    await prune(db, principal.id, now)
 
 
 async def dismiss(db: AsyncSession, principal: Principal, thought_id: Any) -> bool:

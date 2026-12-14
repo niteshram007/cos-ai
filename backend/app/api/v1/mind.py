@@ -12,9 +12,10 @@ from sqlalchemy import select
 from app.api.deps import CurrentSession, DbDep, RedisDep
 from app.api.v1.tasks import EnqueueDep
 from app.core.config import get_settings
-from app.db.models import AwarenessEvent, Intention, Principal, Thought
+from app.db.models import AwarenessEvent, Intention, Principal, Situation, Thought
 from app.intelligence.reports import zone
 from app.mind import intentions, loop
+from app.mind.situations import situation_view
 
 router = APIRouter(tags=["mind"])
 
@@ -40,6 +41,10 @@ def thought_view(t: Thought) -> dict[str, Any]:
         "surfaced": t.surfaced,
         "dismissed": t.dismissed_at is not None,
         "created_at": _iso(t.created_at),
+        "source": t.source,
+        "rule": t.rule,
+        "confidence": t.confidence,
+        "situation_id": str(t.situation_id) if t.situation_id else None,
     }
 
 
@@ -80,6 +85,14 @@ async def mind_state(
             .limit(limit)
         )
     )
+    situations = list(
+        await db.scalars(
+            select(Situation)
+            .where(Situation.principal_id == principal.id, Situation.status == "open")
+            .order_by(Situation.salience.desc(), Situation.updated_at.desc())
+            .limit(20)
+        )
+    )
     now = datetime.now(timezone.utc)
     promises = list(
         await db.scalars(
@@ -100,6 +113,7 @@ async def mind_state(
         "budget_usd": settings.mind_daily_budget_usd,
         "spent_today_usd": round(await loop.spent_today(db, redis, principal, now), 4),
         "thoughts": [thought_view(t) for t in thoughts],
+        "situations": [situation_view(s) for s in situations],
         "events": [event_view(e) for e in events],
     }
 

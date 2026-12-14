@@ -816,6 +816,9 @@ class AwarenessEvent(Base):
     )
     # Set once the thought loop has considered it (or decided it isn't worth a thought).
     appraised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What it is about, as "kind:id" references ("person:<uuid>", "task:<uuid>", "name:ravi",
+    # ...). Events that share a reference belong to the same situation (app.mind.situations).
+    refs: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("principal_id", "dedupe_key", name="uq_awareness_events_dedupe"),
@@ -845,8 +848,44 @@ class Thought(UUIDPk, Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # rules: written by the reasoner (app.mind.reasoner), no model; model: by the light model.
+    source: Mapped[str] = mapped_column(String(8), default="model", nullable=False)
+    rule: Mapped[str | None] = mapped_column(String(48))
+    # The same rule about the same things is not repeated within a day (see the reasoner).
+    rule_key: Mapped[str | None] = mapped_column(String(200))
+    confidence: Mapped[float | None] = mapped_column(Float)
+    situation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("situations.id", ondelete="SET NULL")
+    )
 
     __table_args__ = (Index("ix_thoughts_principal_created", "principal_id", "created_at"),)
+
+
+class Situation(UUIDPk, Base):
+    """Live events bound together because they share a person, organisation, task, meeting or
+    thread (app.mind.situations): "everything about Ravi right now". Rebuilt every pulse;
+    closed once none of its events is live any more."""
+
+    __tablename__ = "situations"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    refs: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    event_ids: Mapped[list[int]] = mapped_column(JSONB, default=list, nullable=False)
+    kinds: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    salience: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="open", nullable=False)  # open|closed
+    opened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (Index("ix_situations_principal_status", "principal_id", "status"),)
 
 
 class Intention(UUIDPk, Base):

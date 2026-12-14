@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card } from "@/components/Authed";
 import { Badge, ErrorBox, btn } from "@cos/ui";
-import { api, errorText, type MindEvent, type MindPromise, type MindState, type MindThought } from "@cos/api-client";
+import { api, errorText, type MindEvent, type MindPromise, type MindSituation, type MindState, type MindThought } from "@cos/api-client";
 
 const KIND_TONE: Record<MindThought["kind"], "info" | "warn" | "good" | "neutral"> = {
   concern: "warn",
@@ -40,6 +40,9 @@ function ThoughtRow({ t, onDismiss }: { t: MindThought; onDismiss: (id: string) 
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <Badge tone={KIND_TONE[t.kind]}>{t.kind}</Badge>
           <Meter value={t.salience} />
+          <span title={t.source === "rules" ? `Built-in reasoning (${t.rule ?? "rule"}), no model` : "Written by the model"}>
+            {t.source === "rules" ? "reasoned" : "model"}
+          </span>
           {t.surfaced && <Badge tone="warn">told you</Badge>}
           <span>{ago(t.created_at)}</span>
         </div>
@@ -86,6 +89,31 @@ function PromiseRow({ p, onCancel }: { p: MindPromise; onCancel: (id: string) =>
   );
 }
 
+const KIND_WORD: Record<string, string> = {
+  "meeting.soon": "meeting",
+  "mail.important": "email",
+  "commitment.overdue": "overdue",
+  "approval.new": "approval",
+  "approval.waiting": "approval",
+  "document.new": "document",
+};
+
+function SituationRow({ s }: { s: MindSituation }) {
+  const words = Array.from(new Set(s.kinds.map((k) => KIND_WORD[k] ?? k.split(".")[0])));
+  return (
+    <li className="flex items-center gap-3 py-2 text-sm">
+      <Meter value={s.salience} />
+      <div className="min-w-0 flex-1">
+        <span className="truncate text-slate-800">{s.title}</span>
+        <span className="ml-2 text-xs text-slate-500">
+          {s.event_ids.length} thing{s.event_ids.length === 1 ? "" : "s"} · {words.join(", ")}
+        </span>
+      </div>
+      <span className="shrink-0 text-xs text-slate-400">{ago(s.updated_at)}</span>
+    </li>
+  );
+}
+
 function EventRow({ e, threshold }: { e: MindEvent; threshold: number }) {
   return (
     <li className="flex items-center gap-3 py-2 text-sm">
@@ -127,10 +155,10 @@ export default function MindPage() {
     try {
       const r = await api.mindPulse();
       setNote(
-        r.skipped
-          ? `Noticed ${r.noticed} new thing${r.noticed === 1 ? "" : "s"}; no thinking (${r.skipped}).`
-          : `Noticed ${r.noticed} new thing${r.noticed === 1 ? "" : "s"}, ${r.thoughts} thought${r.thoughts === 1 ? "" : "s"}` +
-              (r.kept ? `, kept ${r.kept} promise${r.kept === 1 ? "" : "s"}.` : "."),
+        `Noticed ${r.noticed} new thing${r.noticed === 1 ? "" : "s"}, ${r.thoughts} thought${r.thoughts === 1 ? "" : "s"}` +
+          (r.kept ? `, kept ${r.kept} promise${r.kept === 1 ? "" : "s"}` : "") +
+          (r.skipped && r.skipped !== "rules filled this pulse" ? ` (model: ${r.skipped})` : "") +
+          ".",
       );
       load();
     } catch (e) {
@@ -175,8 +203,8 @@ export default function MindPage() {
           {!state.enabled
             ? "Background awareness is turned off."
             : !state.thinking_available
-              ? "Noticing only: no model is configured for thinking."
-              : `Thinking spend today: $${state.spent_today_usd.toFixed(3)} of $${state.budget_usd.toFixed(2)}.`}
+              ? "Thinking with built-in reasoning only (no model configured)."
+              : `Built-in reasoning plus the model. Model spend today: $${state.spent_today_usd.toFixed(3)} of $${state.budget_usd.toFixed(2)}.`}
           {note && <span className="ml-2 text-slate-700">{note}</span>}
         </p>
       )}
@@ -214,7 +242,18 @@ export default function MindPage() {
               )}
             </Card>
           </div>
-          <div className="lg:col-span-2">
+          <div className="flex flex-col gap-6 lg:col-span-2">
+            <Card title="Situations">
+              {state.situations.length === 0 ? (
+                <p className="text-sm text-slate-500">Nothing going on right now.</p>
+              ) : (
+                <ul className="divide-y divide-slate-200">
+                  {state.situations.map((s) => (
+                    <SituationRow key={s.id} s={s} />
+                  ))}
+                </ul>
+              )}
+            </Card>
             <Card title="Noticed">
               {state.events.length === 0 ? (
                 <p className="text-sm text-slate-500">Nothing noticed yet.</p>

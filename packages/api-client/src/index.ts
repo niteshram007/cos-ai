@@ -379,6 +379,23 @@ export type MindThought = {
   surfaced: boolean;
   dismissed: boolean;
   created_at: string;
+  /** "rules": written by the built-in reasoner (no model); "model": by the light model. */
+  source: "rules" | "model";
+  rule: string | null;
+  confidence: number | null;
+  situation_id: string | null;
+};
+
+/** Live events bound together because they share a person, organisation, task, meeting or thread. */
+export type MindSituation = {
+  id: string;
+  title: string;
+  salience: number;
+  kinds: string[];
+  event_ids: number[];
+  status: "open" | "closed";
+  opened_at: string;
+  updated_at: string;
 };
 
 export type MindEvent = {
@@ -417,10 +434,19 @@ export type MindState = {
   budget_usd: number;
   spent_today_usd: number;
   thoughts: MindThought[];
+  situations: MindSituation[];
   events: MindEvent[];
 };
 
-export type MindPulse = { noticed: number; kept: number; thoughts: number; alerts: number; skipped: string | null };
+export type MindPulse = {
+  noticed: number;
+  kept: number;
+  situations: number;
+  thoughts: number;
+  by_rules: number;
+  alerts: number;
+  skipped: string | null;
+};
 
 export type Commitment = {
   id: string;
