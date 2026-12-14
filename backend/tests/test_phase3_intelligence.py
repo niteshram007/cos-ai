@@ -147,6 +147,22 @@ def test_strict_schema_is_closed_and_inlined():
     assert commitment["additionalProperties"] is False and "due_date" in commitment["required"]
 
 
+def test_strict_schema_keeps_fields_named_like_keywords():
+    """A field called "title" is a field, not JSON Schema's title annotation: dropping it made
+    the model unable to return it (closed schema) and validation then failed."""
+    from app.intelligence.meetings import MeetingDigest
+    from app.mind.reflection import ReflectOut
+
+    chapter = strict_schema(MeetingDigest)["properties"]["chapters"]["items"]
+    assert "title" in chapter["properties"] and "title" in chapter["required"]
+    episode = strict_schema(ReflectOut)["properties"]["episodes"]["items"]
+    assert set(episode["required"]) == {"index", "title", "summary", "people"}
+    # The schema's own annotations are still removed.
+    assert (
+        "title" not in strict_schema(ReflectOut) and "title" not in episode["properties"]["title"]
+    )
+
+
 def test_importance_score():
     score, reasons = importance_score(
         ScoreInputs(
