@@ -9,6 +9,7 @@ const base = (path: React.ReactNode, { className = "h-[18px] w-[18px]" }: P) => 
 export const IconCommand = (p: P) => base(<><circle cx="12" cy="12" r="3.2" /><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" /></>, p);
 export const IconTasks = (p: P) => base(<><path d="M9 6h11M9 12h11M9 18h11" /><path d="m3.5 6 1.5 1.5L7.5 5M3.5 12l1.5 1.5L7.5 11M3.5 18l1.5 1.5L7.5 17" /></>, p);
 export const IconDevices = (p: P) => base(<><rect x="2.5" y="4" width="15" height="11" rx="2" /><path d="M6.5 19h7M10 15v4" /><rect x="17.5" y="9" width="4" height="10" rx="1.2" /></>, p);
+export const IconMind = (p: P) => base(<><circle cx="12" cy="12" r="3" /><path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5" /><path d="M12 7a5 5 0 1 0 5 5" /><path d="M19 3.5v3M17.5 5h3" /></>, p);
 export const IconMemory = (p: P) => base(<><path d="M9.5 3.5a3 3 0 0 0-3 3 3 3 0 0 0-2 5.2A3.2 3.2 0 0 0 7 17a3 3 0 0 0 5 2.2V5.5a2.5 2.5 0 0 0-2.5-2Z" /><path d="M14.5 3.5a3 3 0 0 1 3 3 3 3 0 0 1 2 5.2A3.2 3.2 0 0 1 17 17a3 3 0 0 1-5 2.2" /></>, p);
 export const IconApprovals = (p: P) => base(<><path d="M12 3 4.5 6v5.5c0 4.4 3.1 8.2 7.5 9.5 4.4-1.3 7.5-5.1 7.5-9.5V6L12 3Z" /><path d="m8.8 12 2.2 2.2 4.4-4.4" /></>, p);
 export const IconToday = (p: P) => base(<><rect x="3.5" y="5" width="17" height="15.5" rx="2.5" /><path d="M3.5 10h17M8 3v4M16 3v4" /></>, p);

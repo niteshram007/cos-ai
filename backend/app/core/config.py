@@ -187,6 +187,13 @@ class Settings(BaseSettings):
     # Estimated model spend after which a background task pauses (USD, from agent/pricing.py).
     # Resuming it grants this much again.
     task_max_cost_usd: float = 3.0
+    # Awareness core (app.mind): background senses, attention and thoughts.
+    mind_enabled: bool = True
+    mind_pulse_seconds: int = 300
+    mind_daily_budget_usd: float = 0.20  # per person, light model only
+    mind_think_threshold: int = 40  # events scoring below this are noticed, not thought about
+    mind_alert_threshold: int = 70  # thoughts at or above this may become an alert
+    mind_max_alerts_per_day: int = 6
     # Anthropic-hosted web search and web fetch for the agent (needs web search enabled for the
     # organization in the Claude Console).
     agent_web_tools: bool = True

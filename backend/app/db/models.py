@@ -792,3 +792,58 @@ class Webhook(UUIDPk, Base):
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_status: Mapped[str | None] = mapped_column(String(64))
+
+
+class AwarenessEvent(Base):
+    """Something the assistant noticed (app.mind.senses): a change in tasks, approvals,
+    commitments, meetings, mail, documents or devices, scored for how much it matters."""
+
+    __tablename__ = "awareness_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(48), nullable=False)
+    subject: Mapped[str] = mapped_column(Text, nullable=False)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    salience: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reasons: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
+    # Each distinct happening is noticed once (e.g. "task:<id>:failed:1").
+    dedupe_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # Set once the thought loop has considered it (or decided it isn't worth a thought).
+    appraised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("principal_id", "dedupe_key", name="uq_awareness_events_dedupe"),
+        Index("ix_awareness_events_principal", "principal_id", "id"),
+    )
+
+
+class Thought(UUIDPk, Base):
+    """A short reflection from the background mind loop (app.mind.loop), shown on the Mind
+    page and, for the most recent ones, in the chat agent's situation block."""
+
+    __tablename__ = "thoughts"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False
+    )  # observation|intention|concern|question
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    salience: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    event_ids: Mapped[list[int]] = mapped_column(JSONB, default=list, nullable=False)
+    surfaced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(64))
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (Index("ix_thoughts_principal_created", "principal_id", "created_at"),)

@@ -369,6 +369,41 @@ export type Recording = {
   error: string | null;
 };
 
+/** The awareness core (backend app.mind): background thoughts and what was noticed. */
+export type MindThought = {
+  id: string;
+  kind: "observation" | "concern" | "intention" | "question";
+  text: string;
+  salience: number;
+  event_ids: number[];
+  surfaced: boolean;
+  dismissed: boolean;
+  created_at: string;
+};
+
+export type MindEvent = {
+  id: number;
+  kind: string;
+  subject: string;
+  salience: number;
+  reasons: string[];
+  occurred_at: string;
+  appraised: boolean;
+};
+
+export type MindState = {
+  enabled: boolean;
+  thinking_available: boolean;
+  pulse_minutes: number;
+  think_threshold: number;
+  budget_usd: number;
+  spent_today_usd: number;
+  thoughts: MindThought[];
+  events: MindEvent[];
+};
+
+export type MindPulse = { noticed: number; thoughts: number; alerts: number; skipped: string | null };
+
 export type Commitment = {
   id: string;
   direction: "i_owe" | "owed_to_me";
@@ -924,6 +959,10 @@ export const api = {
     request<{ id: string; status: string }>(`/api/v1/commitments/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   createCommitment: (body: { direction: Commitment["direction"]; description: string; counterparty_name?: string | null; due_date?: string | null }) =>
     request<{ id: string }>("/api/v1/commitments", { method: "POST", body: JSON.stringify(body) }),
+  mind: (limit = 40) => request<MindState>(`/api/v1/mind?limit=${limit}`),
+  mindPulse: () => request<MindPulse>("/api/v1/mind/pulse", { method: "POST" }),
+  dismissThought: (id: string) =>
+    request<{ id: string; dismissed: boolean }>(`/api/v1/mind/thoughts/${id}/dismiss`, { method: "POST" }),
   notifications: (unreadOnly = false) =>
     request<{ notifications: Notification[] }>(`/api/v1/notifications?unread_only=${unreadOnly}`),
   markNotificationsRead: () => request<{ updated: number }>("/api/v1/notifications/read", { method: "POST" }),

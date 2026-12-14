@@ -780,6 +780,47 @@ def followthrough() -> dict[str, int]:
     return run_async(_followthrough())
 
 
+# --- awareness core: sense, attend, think, surface (app.mind) -------------------------------
+async def _mind_pulse() -> dict[str, int]:
+    from contextlib import AsyncExitStack
+
+    from app.intelligence.llm import worker_llm
+    from app.intelligence.reports import due_principals
+    from app.mind.loop import pulse
+
+    settings = get_settings()
+    totals = {"people": 0, "noticed": 0, "thoughts": 0, "alerts": 0}
+    if not settings.mind_enabled:
+        return totals
+    async with AsyncExitStack() as stack:
+        db = await stack.enter_async_context(worker_session())
+        redis = await stack.enter_async_context(worker_redis())
+        # One pulse at a time, even if a slow pulse overlaps the next beat.
+        if not await redis.set("mind:pulse:lock", "1", nx=True, ex=settings.mind_pulse_seconds):
+            return totals
+        client = (
+            await stack.enter_async_context(worker_llm()) if settings.anthropic_api_key else None
+        )
+        for principal in await due_principals(db):
+            try:
+                stats = await pulse(db, redis, client, principal)
+                await db.commit()
+            except Exception:  # noqa: BLE001 - one person's failure must not stop the rest
+                log.exception("mind pulse failed", extra={"principal_id": str(principal.id)})
+                await db.rollback()
+                continue
+            totals["people"] += 1
+            for k in ("noticed", "thoughts", "alerts"):
+                totals[k] += int(stats.get(k) or 0)
+        await redis.delete("mind:pulse:lock")
+    return totals
+
+
+@celery_app.task(name="mind.pulse")
+def mind_pulse() -> dict[str, int]:
+    return run_async(_mind_pulse())
+
+
 # --- outbound webhooks (master plan phase 5) ------------------------------------------------
 TASK_WEBHOOKS = "webhooks.dispatch"
 
