@@ -107,8 +107,11 @@ async def test_pulse_notices_thinks_and_alerts_once(db, fake_redis, principal, m
         "noticed": 3,
         "kept": 0,
         "situations": 3,
+        "focus": 3,
         "thoughts": 3,
         "by_rules": 2,
+        "voiced": 0,
+        "merged": 0,
         "alerts": 1,
         "skipped": None,
     }
@@ -118,22 +121,39 @@ async def test_pulse_notices_thinks_and_alerts_once(db, fake_redis, principal, m
     assert "<untrusted_content" in call["messages"][0]["content"]
     assert "Write at most 1 thought(s)" in call["messages"][0]["content"]
     assert '"by": "rules"' in call["messages"][0]["content"]
-    rules = {t.rule: t for t in await db.scalars(select(Thought).where(Thought.source == "rules"))}
+    rules = {
+        t.rule: t
+        for t in await db.scalars(
+            select(Thought).where(Thought.principal_id == principal.id, Thought.source == "rules")
+        )
+    }
     assert set(rules) == {"task_failed", "owe_overdue"}
     assert rules["task_failed"].text == "“Plan the offsite” failed: calendar unavailable."
     assert rules["owe_overdue"].text.startswith("You owe Ravi “Send Ravi the Q3 budget”")
     assert all(t.cost_usd == 0 and t.model is None for t in rules.values())
 
-    events = list(await db.scalars(select(AwarenessEvent).order_by(AwarenessEvent.id)))
+    events = list(
+        await db.scalars(
+            select(AwarenessEvent)
+            .where(AwarenessEvent.principal_id == principal.id)
+            .order_by(AwarenessEvent.id)
+        )
+    )
     kinds = {e.kind: e for e in events}
     assert set(kinds) == {"task.failed", "commitment.overdue", "notice.digest"}
     assert all(e.appraised_at is not None for e in events)
-    thought = await db.scalar(select(Thought).where(Thought.source == "model"))
+    thought = await db.scalar(
+        select(Thought).where(Thought.principal_id == principal.id, Thought.source == "model")
+    )
     assert thought.surfaced and thought.kind == "concern"
     assert set(thought.event_ids) <= {e.id for e in events}
     # 1000 in + 200 out on Haiku: (1000 x $0.10 + 200 x $0.50) / 1M
     assert thought.cost_usd == pytest.approx(0.0002)
-    alert = await db.scalar(select(Notification).where(Notification.kind == "mind"))
+    alert = await db.scalar(
+        select(Notification).where(
+            Notification.principal_id == principal.id, Notification.kind == "mind"
+        )
+    )
     assert alert.title == "Two things are slipping" and alert.link == "/app/mind"
 
     # The next pulse sees the same things again: nothing new, no model call.
@@ -151,7 +171,14 @@ async def test_no_alert_at_night_or_over_the_daily_limit(db, fake_redis, princip
     await failed_task_and_overdue(db, principal)
     stats = await loop.pulse(db, fake_redis, FakeLLM(lambda ids: concern(ids)), principal)
     assert stats["thoughts"] == 3 and stats["alerts"] == 0
-    assert await db.scalar(select(Notification).where(Notification.kind == "mind")) is None
+    assert (
+        await db.scalar(
+            select(Notification).where(
+                Notification.principal_id == principal.id, Notification.kind == "mind"
+            )
+        )
+        is None
+    )
 
 
 async def test_budget_and_missing_model_leave_events_pending(db, fake_redis, principal):
@@ -163,7 +190,11 @@ async def test_budget_and_missing_model_leave_events_pending(db, fake_redis, pri
     assert stats["skipped"] == "daily budget reached" and not llm.calls
     assert stats["by_rules"] == 2  # the rules think on without the model
     pending = list(
-        await db.scalars(select(AwarenessEvent).where(AwarenessEvent.appraised_at.is_(None)))
+        await db.scalars(
+            select(AwarenessEvent).where(
+                AwarenessEvent.principal_id == principal.id, AwarenessEvent.appraised_at.is_(None)
+            )
+        )
     )
     assert {e.kind for e in pending} == {"task.failed", "commitment.overdue", "notice.digest"}
 
@@ -192,7 +223,9 @@ async def test_quiet_events_are_noticed_without_a_thought(db, fake_redis, princi
     llm = FakeLLM(lambda ids: concern(ids))
     stats = await loop.pulse(db, fake_redis, llm, principal)
     assert stats["noticed"] == 1 and stats["thoughts"] == 0 and not llm.calls
-    event = await db.scalar(select(AwarenessEvent))
+    event = await db.scalar(
+        select(AwarenessEvent).where(AwarenessEvent.principal_id == principal.id)
+    )
     assert event.kind == "task.started" and event.appraised_at is not None
 
 

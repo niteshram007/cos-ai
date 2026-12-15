@@ -384,6 +384,35 @@ export type MindThought = {
   rule: string | null;
   confidence: number | null;
   situation_id: string | null;
+  /** What became of it; "merged" means the model folded it into a combined thought. */
+  outcome: "dismissed" | "acted" | "opened" | "ignored" | "merged" | null;
+  why: MindWhy;
+};
+
+/** Why a thought was thought (backend app.mind.loop). */
+export type MindWhy = {
+  by?: "rules" | "model";
+  rule?: string;
+  confidence?: number;
+  situation?: string | null;
+  focus?: string[];
+  adjustments?: string[];
+  events?: { kind: string; subject: string; importance: number; reasons: string[] }[];
+  rule_text?: string;
+  voiced_by?: string;
+  merged?: string[];
+  merged_into?: string;
+};
+
+/** How a situation scored for focus (backend app.mind.focus). */
+export type MindFocusWhy = {
+  score?: number;
+  salience?: number;
+  urgency?: number;
+  goal?: number;
+  novelty?: number;
+  goals?: string[];
+  reasons?: string[];
 };
 
 /** Live events bound together because they share a person, organisation, task, meeting or thread. */
@@ -396,6 +425,41 @@ export type MindSituation = {
   status: "open" | "closed";
   opened_at: string;
   updated_at: string;
+  /** 1..4 while in focus; null in the background. */
+  focus_rank: number | null;
+  focus_score: number;
+  focused_at: string | null;
+  why: MindFocusWhy;
+};
+
+/** Something the person is in the middle of (backend app.mind.goals). */
+export type MindGoal = { id: string; kind: "commitment" | "meeting" | "task"; label: string };
+
+/** How useful a rule's notes have been (backend app.mind.feedback). */
+export type MindRuleScore = {
+  rule: string;
+  label: string;
+  acted: number;
+  opened: number;
+  ignored: number;
+  dismissed: number;
+  notes: number;
+  score: number;
+  /** Too few settled notes yet for the score to count. */
+  learning: boolean;
+  /** Marked quieter by the nightly reflection. */
+  quiet: boolean;
+};
+
+/** What is normal for the person (backend app.mind.beliefs). */
+export type MindBaselines = {
+  days: number;
+  mail_per_hour: { wd: number[]; we: number[] };
+  approval_hours: { n: number; median?: number; p90?: number };
+  task_minutes: { n: number; median?: number; p90?: number };
+  brief_days_of_7: number;
+  preps_14d: number;
+  computed_at: string;
 };
 
 export type MindEvent = {
@@ -463,6 +527,9 @@ export type MindReflect = {
 };
 
 export type MindState = {
+  goals: MindGoal[];
+  rules: MindRuleScore[];
+  baselines: MindBaselines | null;
   diary: MindReflection[];
   episodes: MindEpisode[];
   reflect_hour: number;
@@ -483,8 +550,11 @@ export type MindPulse = {
   noticed: number;
   kept: number;
   situations: number;
+  focus: number;
   thoughts: number;
   by_rules: number;
+  voiced: number;
+  merged: number;
   alerts: number;
   skipped: string | null;
 };

@@ -95,6 +95,11 @@ RULE_LABELS = {
     "flagged_mail": "flagged mail",
     "busy": "busy situation",
     "meeting_recall": "memory before a meeting",
+    "no_prep": "meeting without prep",
+    "brief_missing": "missing morning brief",
+    "device_silent": "device offline for long",
+    "task_slow": "task running long",
+    "unusual_mail": "unusual amount of mail",
 }
 
 SYSTEM = """You are the reflective memory of a chief-of-staff assistant that works for one busy \

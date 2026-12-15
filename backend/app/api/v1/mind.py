@@ -23,6 +23,9 @@ from app.db.models import (
 )
 from app.intelligence.reports import zone
 from app.mind import intentions, loop, reflection
+from app.mind.beliefs import get_belief
+from app.mind.feedback import MIN_NOTES, rule_scores
+from app.mind.goals import goal_view, standing_goals
 from app.mind.situations import situation_view
 
 router = APIRouter(tags=["mind"])
@@ -53,6 +56,8 @@ def thought_view(t: Thought) -> dict[str, Any]:
         "rule": t.rule,
         "confidence": t.confidence,
         "situation_id": str(t.situation_id) if t.situation_id else None,
+        "outcome": t.outcome,
+        "why": t.why or {},
     }
 
 
@@ -97,7 +102,11 @@ async def mind_state(
         await db.scalars(
             select(Situation)
             .where(Situation.principal_id == principal.id, Situation.status == "open")
-            .order_by(Situation.salience.desc(), Situation.updated_at.desc())
+            .order_by(
+                Situation.focus_rank.asc().nulls_last(),
+                Situation.focus_score.desc(),
+                Situation.salience.desc(),
+            )
             .limit(20)
         )
     )
@@ -127,7 +136,27 @@ async def mind_state(
             .limit(20)
         )
     )
+    baselines = await get_belief(db, principal.id, "baseline", "profile")
+    quiet = await reflection.quiet_rules(db, principal.id)
+    rules = [
+        {
+            "rule": rule,
+            "label": "the model's own notes"
+            if rule == "model"
+            else reflection.RULE_LABELS.get(rule, rule.replace("_", " ")),
+            **data,
+            "learning": int(data.get("notes") or 0) < MIN_NOTES,
+            "quiet": rule in quiet,
+        }
+        for rule, data in sorted(
+            (await rule_scores(db, principal.id)).items(),
+            key=lambda kv: -int(kv[1].get("notes") or 0),
+        )
+    ]
     return {
+        "goals": [goal_view(g) for g in await standing_goals(db, principal, now)],
+        "rules": rules,
+        "baselines": baselines.data if baselines is not None else None,
         "diary": [reflection.reflection_view(r) for r in diary],
         "episodes": [reflection.episode_view(e, tz) for e in episodes],
         "reflect_hour": settings.mind_reflect_hour,

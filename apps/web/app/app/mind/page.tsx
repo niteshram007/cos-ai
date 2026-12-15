@@ -3,7 +3,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card } from "@/components/Authed";
 import { Badge, ErrorBox, btn } from "@cos/ui";
-import { api, errorText, type MindEpisode, type MindEvent, type MindPromise, type MindReflection, type MindSituation, type MindState, type MindThought } from "@cos/api-client";
+import {
+  api,
+  errorText,
+  type MindBaselines,
+  type MindEpisode,
+  type MindEvent,
+  type MindPromise,
+  type MindReflection,
+  type MindRuleScore,
+  type MindSituation,
+  type MindState,
+  type MindThought,
+} from "@cos/api-client";
 
 const KIND_TONE: Record<MindThought["kind"], "info" | "warn" | "good" | "neutral"> = {
   concern: "warn",
@@ -32,7 +44,37 @@ function Meter({ value, threshold }: { value: number; threshold?: number }) {
   );
 }
 
+const OUTCOME: Partial<Record<NonNullable<MindThought["outcome"]>, { label: string; tone: "good" | "info" | "neutral" }>> = {
+  acted: { label: "you acted on it", tone: "good" },
+  opened: { label: "you opened it", tone: "info" },
+  ignored: { label: "no response", tone: "neutral" },
+};
+
+function WhyList({ t }: { t: MindThought }) {
+  const w = t.why;
+  const lines: string[] = [];
+  if (w.situation) lines.push(`About: ${w.situation}`);
+  if (w.focus?.length) lines.push(`In focus because: ${w.focus.join("; ")}`);
+  if (w.rule) lines.push(`Rule: ${w.rule.replace(/_/g, " ")}${w.confidence ? ` (link confidence ${Math.round(w.confidence * 100)}%)` : ""}`);
+  for (const a of w.adjustments ?? []) lines.push(a);
+  if (w.rule_text) lines.push(`Reworded by the model; the rule wrote: “${w.rule_text}”`);
+  if (w.merged?.length) lines.push(`Combines: ${w.merged.map((m) => `“${m}”`).join(" + ")}`);
+  for (const e of w.events ?? []) lines.push(`Noticed: ${e.subject} (${e.importance}: ${e.reasons.join(", ")})`);
+  if (lines.length === 0) return <p className="mt-2 text-xs text-slate-500">No details recorded for this thought.</p>;
+  return (
+    <ul className="mt-2 space-y-0.5 border-l-2 border-slate-200 pl-3 text-xs text-slate-600">
+      {lines.map((l, i) => (
+        <li key={i}>{l}</li>
+      ))}
+    </ul>
+  );
+}
+
 function ThoughtRow({ t, onDismiss }: { t: MindThought; onDismiss: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const outcome = t.outcome ? OUTCOME[t.outcome] : undefined;
+  const by =
+    t.source === "rules" ? (t.why.voiced_by ? "reasoned, worded by the model" : "reasoned") : t.why.merged ? "model, combined" : "model";
   return (
     <li className={`flex gap-3 py-3 ${t.dismissed ? "opacity-50" : ""}`}>
       <div className="min-w-0 flex-1">
@@ -40,12 +82,15 @@ function ThoughtRow({ t, onDismiss }: { t: MindThought; onDismiss: (id: string) 
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <Badge tone={KIND_TONE[t.kind]}>{t.kind}</Badge>
           <Meter value={t.salience} />
-          <span title={t.source === "rules" ? `Built-in reasoning (${t.rule ?? "rule"}), no model` : "Written by the model"}>
-            {t.source === "rules" ? "reasoned" : "model"}
-          </span>
+          <span title={t.source === "rules" ? `Built-in reasoning (${t.rule ?? "rule"}), no model` : "Written by the model"}>{by}</span>
           {t.surfaced && <Badge tone="warn">told you</Badge>}
+          {outcome && <Badge tone={outcome.tone}>{outcome.label}</Badge>}
           <span>{ago(t.created_at)}</span>
+          <button className="text-brand-700 hover:underline" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+            {open ? "Hide why" : "Why?"}
+          </button>
         </div>
+        {open && <WhyList t={t} />}
       </div>
       {!t.dismissed && (
         <button className={`${btn} self-start`} onClick={() => onDismiss(t.id)} title="Not useful: keep it out of the chat's awareness">
@@ -148,17 +193,69 @@ const KIND_WORD: Record<string, string> = {
 
 function SituationRow({ s }: { s: MindSituation }) {
   const words = Array.from(new Set(s.kinds.map((k) => KIND_WORD[k] ?? k.split(".")[0])));
+  const focused = s.focus_rank !== null;
+  return (
+    <li className="py-2 text-sm">
+      <div className="flex items-center gap-3">
+        <Meter value={s.salience} />
+        <div className="min-w-0 flex-1">
+          <span className={`truncate ${focused ? "font-medium text-slate-900" : "text-slate-700"}`}>{s.title}</span>
+          <span className="ml-2 text-xs text-slate-500">
+            {s.event_ids.length} thing{s.event_ids.length === 1 ? "" : "s"} · {words.join(", ")}
+          </span>
+        </div>
+        <span className="shrink-0 text-xs text-slate-400">{ago(s.updated_at)}</span>
+      </div>
+      {focused && s.why.reasons && s.why.reasons.length > 0 && <p className="mt-1 pl-[4.5rem] text-xs text-slate-500">{s.why.reasons.join(" · ")}</p>}
+    </li>
+  );
+}
+
+function RuleRow({ r }: { r: MindRuleScore }) {
+  const verdict = r.quiet
+    ? "quieter: often dismissed"
+    : r.learning
+      ? "still learning"
+      : r.score >= 0.3
+        ? "useful"
+        : r.score <= -0.4
+          ? "rarely useful: no alerts"
+          : r.score < 0
+            ? "less weight"
+            : "neutral";
+  const tone = r.quiet || (!r.learning && r.score <= -0.4) ? "warn" : !r.learning && r.score >= 0.3 ? "good" : "neutral";
   return (
     <li className="flex items-center gap-3 py-2 text-sm">
-      <Meter value={s.salience} />
       <div className="min-w-0 flex-1">
-        <span className="truncate text-slate-800">{s.title}</span>
+        <span className="text-slate-800">{r.label}</span>
         <span className="ml-2 text-xs text-slate-500">
-          {s.event_ids.length} thing{s.event_ids.length === 1 ? "" : "s"} · {words.join(", ")}
+          {r.notes} note{r.notes === 1 ? "" : "s"}: {r.acted} acted on, {r.opened} opened, {r.dismissed} dismissed, {r.ignored} no response
         </span>
       </div>
-      <span className="shrink-0 text-xs text-slate-400">{ago(s.updated_at)}</span>
+      <Badge tone={tone}>{verdict}</Badge>
     </li>
+  );
+}
+
+function usual(spread: { n: number; median?: number }, unit: string): string | null {
+  return spread.median !== undefined ? `about ${Math.round(spread.median)} ${unit} (from ${spread.n})` : null;
+}
+
+function BaselineList({ b }: { b: MindBaselines }) {
+  if (b.days < 7) return <p className="text-xs text-slate-500">Still learning what a normal week looks like ({b.days} of 7 days so far).</p>;
+  const busiest = b.mail_per_hour.wd.reduce((best, v, h, all) => (v > all[best] ? h : best), 0);
+  const items = [
+    b.mail_per_hour.wd[busiest] > 0 ? `Important mail peaks around ${String(busiest).padStart(2, "0")}:00 on weekdays.` : null,
+    usual(b.approval_hours, "hours") && `You usually decide an approval in ${usual(b.approval_hours, "hours")}.`,
+    usual(b.task_minutes, "min") && `My tasks usually take ${usual(b.task_minutes, "min")}.`,
+    b.brief_days_of_7 >= 3 ? `A morning brief was written on ${b.brief_days_of_7} of the last 7 days.` : null,
+  ].filter(Boolean) as string[];
+  return (
+    <ul className="space-y-1 text-xs text-slate-600">
+      {items.map((i) => (
+        <li key={i}>{i}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -205,7 +302,9 @@ export default function MindPage() {
       setNote(
         `Noticed ${r.noticed} new thing${r.noticed === 1 ? "" : "s"}, ${r.thoughts} thought${r.thoughts === 1 ? "" : "s"}` +
           (r.kept ? `, kept ${r.kept} promise${r.kept === 1 ? "" : "s"}` : "") +
-          (r.skipped && r.skipped !== "rules filled this pulse" ? ` (model: ${r.skipped})` : "") +
+          `; ${r.focus} in focus` +
+          (r.voiced || r.merged ? `; the model reworded ${r.voiced} and combined ${r.merged} note${r.merged === 1 ? "" : "s"}` : "") +
+          (r.skipped ? ` (model: ${r.skipped})` : "") +
           ".",
       );
       load();
@@ -262,6 +361,9 @@ export default function MindPage() {
       setError(errorText(e));
     }
   };
+
+  const focused = state?.situations.filter((s) => s.focus_rank !== null) ?? [];
+  const background = state?.situations.filter((s) => s.focus_rank === null) ?? [];
 
   return (
     <>
@@ -332,7 +434,9 @@ export default function MindPage() {
                 <p className="text-sm text-slate-500">No thoughts yet. They appear when something important happens.</p>
               ) : (
                 <ul className="divide-y divide-slate-200">
-                  {state.thoughts.map((t) => (
+                  {state.thoughts
+                    .filter((t) => t.outcome !== "merged")
+                    .map((t) => (
                     <ThoughtRow key={t.id} t={t} onDismiss={(id) => void dismiss(id)} />
                   ))}
                 </ul>
@@ -352,13 +456,53 @@ export default function MindPage() {
                 </ul>
               )}
             </Card>
-            <Card title="Situations">
-              {state.situations.length === 0 ? (
-                <p className="text-sm text-slate-500">Nothing going on right now.</p>
+            <Card title="Focus">
+              <p className="mb-2 text-xs text-slate-500">
+                What has my attention now. I think about at most four things at once; the rest waits in the background until something about
+                it changes.
+              </p>
+              {focused.length === 0 ? (
+                <p className="text-sm text-slate-500">Nothing needs attention right now.</p>
               ) : (
                 <ul className="divide-y divide-slate-200">
-                  {state.situations.map((s) => (
+                  {focused.map((s) => (
                     <SituationRow key={s.id} s={s} />
+                  ))}
+                </ul>
+              )}
+              {state.goals.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-slate-600">Keeping in mind</p>
+                  <ul className="mt-1 space-y-0.5 text-xs text-slate-600">
+                    {state.goals.slice(0, 8).map((g) => (
+                      <li key={g.id}>
+                        <span className="text-slate-400">{g.kind}</span> {g.label}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {background.length > 0 && (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-600">In the background ({background.length})</summary>
+                  <ul className="divide-y divide-slate-200 opacity-80">
+                    {background.map((s) => (
+                      <SituationRow key={s.id} s={s} />
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </Card>
+            <Card title="What I've learned">
+              <p className="mb-2 text-xs text-slate-500">
+                What is normal for you, and how useful my notes have been. Notes you act on count for more; notes you dismiss or ignore count
+                for less.
+              </p>
+              {state.baselines ? <BaselineList b={state.baselines} /> : <p className="text-xs text-slate-500">Nothing learned yet.</p>}
+              {state.rules.length > 0 && (
+                <ul className="mt-2 divide-y divide-slate-200">
+                  {state.rules.map((r) => (
+                    <RuleRow key={r.rule} r={r} />
                   ))}
                 </ul>
               )}

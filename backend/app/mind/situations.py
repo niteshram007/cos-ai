@@ -259,6 +259,8 @@ async def bind(db: AsyncSession, principal_id: uuid.UUID, now: datetime) -> list
         row.status = "closed"
         row.closed_at = now
         row.updated_at = now
+        row.focus_rank = None
+        row.focused_at = None
     await db.flush()
     return out
 
@@ -273,6 +275,10 @@ def situation_view(row: Situation) -> dict[str, Any]:
         "status": row.status,
         "opened_at": row.opened_at.isoformat() if row.opened_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "focus_rank": row.focus_rank,
+        "focus_score": row.focus_score,
+        "focused_at": row.focused_at.isoformat() if row.focused_at else None,
+        "why": row.why or {},
     }
 
 

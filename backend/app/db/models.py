@@ -857,6 +857,11 @@ class Thought(UUIDPk, Base):
     situation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("situations.id", ondelete="SET NULL")
     )
+    # What became of it (app.mind.feedback): dismissed | acted | opened | ignored | merged.
+    outcome: Mapped[str | None] = mapped_column(String(12))
+    outcome_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Why it was thought: the situation, focus factors and salience adjustments ("why" view).
+    why: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     __table_args__ = (Index("ix_thoughts_principal_created", "principal_id", "created_at"),)
 
@@ -884,8 +889,33 @@ class Situation(UUIDPk, Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Focus (app.mind.focus): 1..FOCUS_SLOTS while in focus, else None (background).
+    focus_rank: Mapped[int | None] = mapped_column(Integer)
+    focus_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    focused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    why: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
 
     __table_args__ = (Index("ix_situations_principal_status", "principal_id", "status"),)
+
+
+class MindBelief(UUIDPk, Base):
+    """What the mind has learned about one person (app.mind.beliefs, app.mind.feedback):
+    kind "baseline" (what is normal: mail by hour, how long approvals and tasks take, how often
+    a brief or prep happens) or "rule" (how useful a rule's notes have been)."""
+
+    __tablename__ = "mind_beliefs"
+
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    key: Mapped[str] = mapped_column(String(120), nullable=False)
+    data: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (UniqueConstraint("principal_id", "kind", "key", name="uq_mind_beliefs_key"),)
 
 
 class Intention(UUIDPk, Base):

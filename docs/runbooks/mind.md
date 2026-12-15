@@ -7,7 +7,7 @@ no actions.
 ## How it works (`backend/app/mind/`)
 
 A beat task, `mind.pulse`, runs every `MIND_PULSE_SECONDS` (default 300) on the `agent` queue.
-It does six things for each person. Only step 5 uses a model. Everything else is plain code, so
+It does nine things for each person. Only step 8 uses a model. Everything else is plain code, so
 the mind still thinks with no model configured, once the daily budget is spent, or while the
 model is failing.
 
@@ -25,33 +25,39 @@ model is failing.
    Each happening has a dedupe key, so it is recorded once in `awareness_events`. Each event
    also records what it is about in `refs` (see "Situations" below).
 2. **Attend** (`attention.py`, plain rules). Each event gets a score from 0 to 100 and reasons.
-   Events below `MIND_THINK_THRESHOLD` (default 40) are logged but never sent to a model.
-3. **Bind** (`situations.py`, plain code). Live events that share a person, organisation, task,
+3. **Appraise** (`beliefs.py`, `goals.py`, plain code). The score moves with what is normal for
+   the person: repeats fade, the unusual stands out, and what touches a standing goal counts
+   for more. See "Appraisal" below. Events still below `MIND_THINK_THRESHOLD` (default 40) are
+   logged but never sent to a model.
+4. **Bind** (`situations.py`, plain code). Live events that share a person, organisation, task,
    approval, meeting or thread are grouped into situations. See "Situations" below.
-4. **Reason** (`reasoner.py`, plain rules). Rules turn situations into thoughts with
+5. **Focus** (`focus.py`, plain code). Situations compete for 4 places. Only what is in focus is
+   thought about, can alert, and reaches the chat. See "Focus" below.
+6. **Learn** (`feedback.py`, plain code). Earlier thoughts get an outcome (dismissed, acted on,
+   opened, ignored), and each rule a usefulness score that changes how much its notes count.
+   See "Learning from feedback" below.
+7. **Reason** (`reasoner.py`, `expectations.py`, recall in `reflection.py`; plain rules). Rules
+   turn the focused situations, and what should have happened but didn't, into thoughts with
    `source = rules`, at no cost. See "Built-in reasoning" below.
-5. **Think** (`loop.py`, optional). This step runs only when a model is configured, the spend is
-   within budget, and the rules left room: at most 3 thoughts a pulse in all. Up to 15 pending
-   events at or above the threshold go to the light model (Haiku, effort `low`, structured
-   output) in one call.
-   - The model also sees the 8 most recent thoughts, each marked with who wrote it, and is told
-     how many it may add. It adds what the rules missed and doesn't restate them.
-   - Its thoughts are stored with `source = model`.
-   - Event text is wrapped as untrusted data.
+8. **Voice** (`loop.py`, optional). Runs only when a model is configured and the spend is within
+   budget, and there is something new: rule notes from this pulse, or events worth a thought in
+   focus. One call to the light model (Haiku, effort `low`, structured output). See "The model
+   as an optional voice" below.
    - Spend is capped per person per day at `MIND_DAILY_BUDGET_USD` (default $0.20). It is
      tracked in Redis, with the `thoughts.cost_usd` sum as the floor.
    - Once the cap is reached, events wait for the model and expire after 6 hours. The rules
-     carry on in the meantime.
-6. **Surface.** A thought becomes a notification (kind `mind`, linking to `/app/mind`) only when
-   all of these hold:
-   - a rule or the model marks it as an alert;
+     carry on in the meantime, and their notes stand as written.
+9. **Surface.** After the model has had its say, a thought becomes a notification (kind `mind`,
+   linking to `/app/mind`) only when all of these hold:
+   - a rule or the model marks it as an alert, and the rule's past alerts were useful enough;
    - its score is at least `MIND_ALERT_THRESHOLD` (default 70);
    - it is between 08:00 and 21:00 in the person's time zone;
    - fewer than `MIND_MAX_ALERTS_PER_DAY` (default 6) alerts have gone out that day.
 
-**Chat:** up to 3 recent thoughts that are not dismissed (from the last 6 hours) appear in the
-chat agent's situation block, so the assistant knows what it has been thinking about. This is
-part of the per-turn block, so it does not affect prompt caching.
+**Chat:** what is in focus (with why) and up to 3 recent thoughts that are neither dismissed nor
+merged (from the last 6 hours) appear in the chat agent's situation block. So the assistant knows
+what it is attending to and can answer "what are you thinking about, and why?". This is part of
+the per-turn block, so it does not affect prompt caching.
 
 **Retention:** events are kept 30 days and thoughts 90 days. Closed situations are kept 30 days.
 Pruning runs once a day per person, inside the pulse.
@@ -91,6 +97,60 @@ grows. Situations left with no live events close.
 share, otherwise after its most important event. Its score is that of its strongest event, plus
 5 for each further kind of event.
 
+## Appraisal: what is normal, and what matters to the person
+
+**Baselines** (`beliefs.py`), recomputed at most hourly and kept in `mind_beliefs` (kind
+`baseline`, key `profile`):
+- important mail per local hour, weekdays and weekends apart, over the last 4 weeks (counted as
+  known after 7 days of history);
+- how long the person takes to decide an approval (median, 90th percentile, last 60 days);
+- how long the assistant's tasks take to finish;
+- on how many of the last 7 days a morning brief was written, and how many prep packs were made
+  in the last 14 days.
+
+**Adjusting each new event's score** (the reason is added to the event's reasons):
+
+| Adjustment | When | Change |
+|---|---|---|
+| Habituation | The same kind of event about the same person, organisation, device (or, for meetings, the same title) was seen 2 or more times this week | −5 per repeat after the first, at most −25 |
+| Surprise | An approval has waited longer than the person's 90th percentile and twice their median (with 5 or more past decisions) | +10 |
+| Goal | The event touches a standing goal (other than the thing it is about) | +10 |
+
+Never faded: overdue commitments, approvals, failed, paused or blocked tasks, self-checks, and
+mail that needs a reply, is flagged or is high priority.
+
+**Standing goals** (`goals.py`), read fresh every pulse:
+- open commitments the person owes, due within a week or overdue, and overdue ones owed to them;
+- today's meetings still to come (or started within the hour);
+- tasks the assistant is running.
+
+Each goal carries the references of the people and organisations it involves, built the same way
+as event references, so an email from Ravi touches "send Ravi the budget".
+
+## Focus (the global workspace)
+
+Each pulse every open situation gets a focus score:
+
+    score = importance/100 × urgency × goal × novelty
+
+- **Urgency:** ×1.5 for a meeting starting within 15 minutes, ×1.25 within the hour; ×1.2 for
+  something the person owes that is overdue, or an approval waiting a day; ×1.1 for a failed
+  task.
+- **Goal:** ×1.3 when the situation touches a standing goal.
+- **Novelty:** halves every 6 hours since the situation last changed, down to 0.4, so a situation
+  that has been sitting there makes way for new ones and comes back when something changes.
+
+The top 4 situations scoring at least 0.2 are in focus. A situation already in focus keeps its
+place unless another beats it by 15%, so focus does not flap. The score, factors and reasons are
+kept on the situation (`focus_rank`, `focus_score`, `why`).
+
+What focus decides:
+- Rules and recall think only about situations in focus.
+- The model sees only events in focus (or in no situation). Events in background situations stay
+  pending until their situation comes into focus or they age out.
+- The chat agent's situation block lists what is in focus and why.
+- The Mind page shows the focus, the goals behind it, and the background list.
+
 ## Built-in reasoning (no model)
 
 Each rule looks inside one situation:
@@ -109,21 +169,83 @@ Each rule looks inside one situation:
 | `approval_waiting` | An approval has waited 4 hours or more | concern | no |
 | `flagged_mail` | An email carries risk flags | concern | no |
 | `busy` | Several kinds of thing involve one person or organisation, and no other rule fired | observation | no |
+| `meeting_recall` | A meeting soon with people met before (from reflection) | observation, 55 | no |
+
+**Expectations** (`expectations.py`): what should have happened and didn't, or is out of the
+ordinary. These read the database and the baselines:
+
+| Rule | Fires when | Kind, score |
+|---|---|---|
+| `no_prep` | A meeting in focus with 2+ people starts within the prep lead time (`PREP_LEAD_MINUTES`) and has no prep pack, though prep packs were made in the last 14 days | concern, 65 |
+| `brief_missing` | An hour past the brief time (before 18:00) there is no brief today, though there was one on 3+ of the last 7 days | observation, 50 |
+| `device_silent` | A desktop has not been online for a day (a phone: 3 days), but was seen within 14 days | observation, 45 |
+| `task_slow` | A running task has taken 3× the usual task time (at least 30 min; 2 hours while still learning) | concern, 60 |
+| `unusual_mail` | 3+ important emails in the last hour, and at least 3× the usual for this hour plus 2 | observation, 60 |
 
 How a rule thought is recorded:
 - **Confidence:** 0.9 when the link is a person id, 0.75 when it rests only on a matching name.
 - **Repeats:** each thought stores a `rule_key`. The same key is not used again within 24 hours.
   Keys that encode a level (waiting hours vs a day) let a worsening situation be noted again.
-- **Order:** ideas are taken by score, at most 3 a pulse. The rest wait for the next pulse.
+- **Order:** ideas are taken by score, after the usefulness adjustment below, at most 3 a pulse.
+  The rest wait for the next pulse.
+- **Why:** each thought stores `why`: the situation, why it is in focus, the rule and its
+  confidence, any adjustments, and the events behind it with their reasons. The Mind page shows
+  it under "Why?".
 
-**Adding a rule:** write it in `reasoner.py`. It must return an `Idea` with a stable key, then
-add a test in `tests/test_mind_reasoning.py`.
+**Adding a rule:** write it in `reasoner.py` (pure, about one situation) or `expectations.py`
+(needs the database). It must return an `Idea` with a stable key. Add a label in
+`reflection.RULE_LABELS` and a test in `tests/test_mind_reasoning.py` or
+`tests/test_mind_awareness.py`.
+
+## Learning from feedback
+
+Every pulse, recent thoughts (last 3 days) without an outcome get one (`feedback.py`):
+
+| Outcome | When |
+|---|---|
+| `dismissed` | The person dismissed it (set at once) |
+| `acted` | Within 24 hours something it was about was dealt with: the commitment closed, the approval decided, the stuck or failed task moved on, the mail handled |
+| `opened` | After a day: its alert was opened (the notification was read), nothing else |
+| `ignored` | After a day: none of the above |
+| `merged` | The model folded it into a combined thought; not counted |
+
+Each rule (and `model` for the model's own thoughts) gets a usefulness score over 30 days:
+
+    score = (acted × 1 + opened × 0.5 − ignored × 0.2 − dismissed × 1) / notes
+
+Once a rule has 3 or more settled notes, its future notes gain up to +10 or lose up to −15
+importance (15 × score), and a score of −0.4 or less stops it alerting. Scores are kept in
+`mind_beliefs` (kind `rule`) and shown on the Mind page under "What I've learned". Rules the
+nightly reflection marked quiet (Phase C) keep that treatment instead; the two never stack.
+
+## The model as an optional voice
+
+The rules always run first. When the model runs, it sees:
+- what is in focus and why;
+- this pulse's rule notes, numbered;
+- the 8 most recent thoughts, each marked with who wrote it, and recently dismissed notes;
+- new events worth a thought, wrapped as untrusted data.
+
+It may do three things, all optional:
+- **Reword** a rule note. The rewrite is refused unless it keeps every number of the original
+  (times, dates, counts). The rule, key and alert are kept, and the original wording stays in
+  `why.rule_text`.
+- **Merge** two or more notes that are one story into one thought (`source = model`). The notes
+  get the outcome `merged` and leave the page and the chat. The combined thought alerts if the
+  model says so or any merged note would have.
+- **Add** thoughts the rules missed, within what is left of the 3 a pulse.
+
+Alerts go out after this step, so they carry the final wording. If the model is missing, over
+budget or fails, the rule notes stand as written.
+
 
 ## Cost
 
-One thought call is about 1–2k input tokens and a few hundred output tokens on Haiku, roughly
-$0.0002. A pulse with nothing above the threshold costs nothing. The worst case is a call every
-pulse: 288 calls a day, about $0.06, well under the $0.20 cap.
+One call is about 1–2k input tokens and a few hundred output tokens on Haiku, roughly $0.0002.
+A pulse with no new rule notes and nothing worth a thought in focus costs nothing. Rule notes are
+not repeated within a day, so most pulses make no call. The worst case is a call every pulse:
+288 calls a day, about $0.06, well under the $0.20 cap. Everything else in the pulse is plain
+code.
 
 ## Operating it
 
@@ -132,9 +254,11 @@ pulse: 288 calls a day, about $0.06, well under the $0.20 cap.
 - **"Think now"** on the Mind page (`POST /api/v1/mind/pulse`) runs one pulse for the person, at
   most once a minute.
 - **API:**
-  - `GET /api/v1/mind` returns state, thoughts (with `source`, `rule`, `confidence` and
-    `situation_id`), open situations and events.
-  - `POST /api/v1/mind/thoughts/{id}/dismiss` removes a thought from the chat's awareness.
+  - `GET /api/v1/mind` returns state, thoughts (with `source`, `rule`, `confidence`,
+    `situation_id`, `outcome` and `why`), open situations (focus first, with `focus_rank`,
+    `focus_score` and `why`), standing `goals`, rule usefulness (`rules`), `baselines` and events.
+  - `POST /api/v1/mind/thoughts/{id}/dismiss` removes a thought from the chat's awareness and
+    records the outcome `dismissed`.
 - **Metrics:** Prometheus `cos_llm_tokens_total{route="mind"}`.
 - **Database:**
   - Migration `0016` adds `awareness_events` and `thoughts`. It only adds tables, and
@@ -143,6 +267,10 @@ pulse: 288 calls a day, about $0.06, well under the $0.20 cap.
     `rule_key`, `confidence` and `situation_id` columns on `thoughts`. Existing thoughts get
     `source = model`, and `downgrade` drops all of these. Events recorded before 0018 have no
     references, so each stays a situation of its own until it ages out.
+  - Migration `0020` adds `mind_beliefs` (baselines and rule usefulness), the `outcome`,
+    `outcome_at` and `why` columns on `thoughts`, and `focus_rank`, `focus_score`, `focused_at`
+    and `why` on `situations`. It only adds things, and `downgrade` drops them. Baselines start
+    empty and fill in over the first week; until then the rules that need them stay silent.
 
 ## Phase B: promises, speaking first, autonomy
 
