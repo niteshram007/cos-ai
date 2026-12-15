@@ -9,17 +9,28 @@
 //!   `<server origin>/__desktop/<action>`: `on_navigation` cancels that navigation and handles
 //!   the action (`reauth`, `controls`, `permissions`, `activity`).
 //! - Navigation stays on the server origin. Links to any other origin open in the system browser.
+//! - The agent controls open as a panel on the right of this window: a second webview, labelled
+//!   `workspace-controls`, showing the bundled local UI. Only that webview has IPC (its own
+//!   capability, capabilities/controls.json, granted by webview label); the workspace page beside
+//!   it still has none, and the panel can only navigate within the bundled UI.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::webview::{DownloadEvent, NewWindowResponse};
-use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 use crate::runtime::{self, RuntimeState};
 
 pub const LABEL: &str = "workspace";
+/// The agent controls panel inside the workspace window (bundled local UI, with IPC).
+pub const CONTROLS: &str = "workspace-controls";
+/// Width of the controls panel, in logical pixels (never more than the window).
+const PANEL_WIDTH: f64 = 400.0;
 const POPUP_PREFIX: &str = "workspace-popup-";
 const TITLE: &str = "COS AI";
 const UA_TOKEN: &str = "ChiefOfStaffDesktop";
@@ -62,7 +73,7 @@ impl DesktopAction {
         }
     }
 
-    /// Route in the main (local) window.
+    /// Route in the local UI (the controls panel, or the main window as a fallback).
     fn route(self) -> &'static str {
         match self {
             Self::Reauth | Self::Controls => "home",
@@ -385,7 +396,7 @@ fn run_action(app: &AppHandle, action: DesktopAction) {
         other => {
             // Off the webview callback: window changes from inside it can re-enter the webview.
             let app = app.clone();
-            tauri::async_runtime::spawn(async move { show_main_at(&app, other.route()) });
+            tauri::async_runtime::spawn(async move { show_controls(&app, other.route()) });
         }
     }
 }
@@ -490,6 +501,115 @@ fn close_all(app: &AppHandle, forget: bool) {
         }
     }
     *app.state::<WorkspaceState>().origin.lock().expect("origin lock") = None;
+}
+
+// --- agent controls panel -------------------------------------------------------------------
+
+/// Shows the agent controls inside the workspace window, at a route of the local UI (`home`,
+/// `permissions`, `activity`). Without a workspace window (not open yet, or it failed), the
+/// controls window is shown instead.
+pub fn show_controls(app: &AppHandle, route: &str) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        show_main_at(app, route);
+        return;
+    };
+    show_window(&window);
+    if let Some(panel) = app.get_webview(CONTROLS) {
+        let _ = panel.show();
+        layout_controls(app);
+        let _ = app.emit_to(CONTROLS, "navigate", route.to_string());
+        let _ = panel.set_focus();
+        return;
+    }
+    if let Err(err) = add_controls(app, &window, route) {
+        log::warn!("could not open the agent controls panel: {err}");
+        show_main_at(app, route);
+    }
+}
+
+/// The panel's close button: hides it (it keeps its state for the next time).
+pub fn hide_controls(app: &AppHandle) {
+    if let Some(panel) = app.get_webview(CONTROLS) {
+        let _ = panel.hide();
+    }
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.set_focus();
+    }
+}
+
+/// Whether a navigation of the controls panel stays inside the bundled UI.
+fn is_local_ui(url: &Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) => true,                     // macOS, Linux
+        ("http" | "https", Some("tauri.localhost")) => true,      // Windows
+        ("http", Some("127.0.0.1")) => cfg!(debug_assertions) && url.port() == Some(1420), // dev
+        _ => false,
+    }
+}
+
+fn add_controls(app: &AppHandle, window: &WebviewWindow, route: &str) -> tauri::Result<()> {
+    let route = serde_json::to_string(route).unwrap_or_else(|_| "\"home\"".into());
+    let builder = WebviewBuilder::new(CONTROLS, WebviewUrl::App("index.html".into()))
+        // Tells the local UI it is the panel (no "Open workspace", a close button, no update
+        // checks: the main window does those) and which screen to start on.
+        .initialization_script(format!("window.__COS_PANEL__ = {{ route: {route} }};"))
+        .on_navigation(|url| {
+            let ok = is_local_ui(url);
+            if !ok {
+                log::warn!("controls panel: blocked navigation to {}", redact(url));
+            }
+            ok
+        });
+    let (position, size) = panel_bounds(window);
+    let host = window.as_ref().window();
+    let panel = host.add_child(builder, position, size)?;
+    #[cfg(target_os = "linux")]
+    pack_beside(app, &host);
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
+    let _ = panel.set_focus();
+    Ok(())
+}
+
+/// Right-hand strip of the window, in logical pixels.
+fn panel_bounds(window: &WebviewWindow) -> (LogicalPosition<f64>, LogicalSize<f64>) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let inner = window
+        .inner_size()
+        .map(|s| s.to_logical::<f64>(scale))
+        .unwrap_or(LogicalSize::new(1200.0, 820.0));
+    let width = PANEL_WIDTH.min(inner.width);
+    (LogicalPosition::new(inner.width - width, 0.0), LogicalSize::new(width, inner.height))
+}
+
+/// Keeps the panel on the right edge when the workspace window is resized. On macOS and Windows
+/// the panel floats over the page's right edge; on Linux it sits beside the page (pack_beside).
+pub fn layout_controls(app: &AppHandle) {
+    #[cfg(not(target_os = "linux"))]
+    if let (Some(window), Some(panel)) = (app.get_webview_window(LABEL), app.get_webview(CONTROLS)) {
+        let (position, size) = panel_bounds(&window);
+        let _ = panel.set_position(position);
+        let _ = panel.set_size(size);
+    }
+    #[cfg(target_os = "linux")]
+    let _ = app; // GTK lays the panel out itself
+}
+
+/// Linux: tauri puts every webview of a window in one vertical GTK box, ignoring positions.
+/// Turn the box horizontal and give the panel (the last webview added) a fixed width, so the
+/// page keeps the rest of the window. Hiding the panel gives the page the full width again.
+#[cfg(target_os = "linux")]
+fn pack_beside(app: &AppHandle, host: &tauri::Window) {
+    let host = host.clone();
+    let _ = app.run_on_main_thread(move || {
+        use gtk::prelude::*;
+        let Ok(vbox) = host.default_vbox() else { return };
+        vbox.set_orientation(gtk::Orientation::Horizontal);
+        if let Some(panel) = vbox.children().last() {
+            panel.set_size_request(PANEL_WIDTH as i32, -1);
+            vbox.set_child_packing(panel, false, true, 0, gtk::PackType::Start);
+        }
+    });
 }
 
 // --- lifecycle ------------------------------------------------------------------------------
@@ -619,6 +739,21 @@ mod tests {
         assert!(win.ends_with(" ChiefOfStaffDesktop/0.2.0"));
         let linux = compose_user_agent("linux", "x86_64", None, "0.2.0");
         assert!(linux.contains("(X11; Linux x86_64)") && linux.ends_with(" ChiefOfStaffDesktop/0.2.0"));
+    }
+
+    #[test]
+    fn controls_panel_stays_in_the_bundled_ui() {
+        let local = |u: &str| is_local_ui(&Url::parse(u).unwrap());
+        assert!(local("tauri://localhost/index.html#/permissions"));
+        assert!(local("http://tauri.localhost/index.html"));
+        assert!(local("https://tauri.localhost/index.html"));
+        assert!(!local("https://172.16.5.123/app"));
+        assert!(!local("https://tauri.localhost.evil.example/"));
+        assert!(!local("tauri://evil/index.html"));
+        assert!(!local("file:///etc/passwd"));
+        assert_eq!(local("http://127.0.0.1:1420/"), cfg!(debug_assertions));
+        assert!(!local("http://127.0.0.1:8080/"));
+        assert_eq!(DesktopAction::Permissions.route(), "permissions");
     }
 
     #[test]

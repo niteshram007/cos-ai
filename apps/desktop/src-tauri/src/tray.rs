@@ -1,4 +1,4 @@
-//! System tray: open the workspace or the agent controls, record a meeting, stop or resume the
+//! System tray: open the workspace or the agent controls (a panel inside the workspace), record a meeting, stop or resume the
 //! agent, quit.
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -34,7 +34,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "workspace" => crate::workspace::open_in_background(app),
-            "open" => crate::show_main(app),
+            "open" => crate::workspace::show_controls(app, "home"),
             "stop" => runtime::post_async(
                 app,
                 "/stop",

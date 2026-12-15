@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Webview, WindowEvent};
 
 use runtime::RuntimeState;
 
@@ -38,9 +38,21 @@ struct RuntimeInfo {
     secret: String,
 }
 
-fn ensure_main(window: &WebviewWindow) -> Result<(), String> {
-    // Defence in depth: capabilities already restrict these commands to the main window.
-    if window.label() == MAIN {
+// Defence in depth: capabilities already restrict each command to the webviews below.
+
+/// The main (local) window only.
+fn ensure_main(webview: &Webview) -> Result<(), String> {
+    if webview.label() == MAIN {
+        Ok(())
+    } else {
+        Err("forbidden".into())
+    }
+}
+
+/// The bundled local UI: the main window or the agent controls panel in the workspace window.
+/// Never the workspace page itself (remote content), whose label is `workspace`.
+fn ensure_local(webview: &Webview) -> Result<(), String> {
+    if webview.label() == MAIN || webview.label() == workspace::CONTROLS {
         Ok(())
     } else {
         Err("forbidden".into())
@@ -97,47 +109,58 @@ fn handle_deep_links(app: &AppHandle, urls: &[tauri::Url]) {
 // --- commands (main window only) ---------------------------------------------------------
 
 #[tauri::command]
-fn runtime_info(window: WebviewWindow, state: State<'_, RuntimeState>) -> Result<RuntimeInfo, String> {
-    ensure_main(&window)?;
+fn runtime_info(webview: Webview, state: State<'_, RuntimeState>) -> Result<RuntimeInfo, String> {
+    ensure_main(&webview)?;
     Ok(RuntimeInfo { port: state.port(), secret: state.secret.clone() })
 }
 
 #[tauri::command]
 async fn runtime_call(
-    window: WebviewWindow,
+    webview: Webview,
     state: State<'_, RuntimeState>,
     method: String,
     path: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    ensure_main(&window)?;
+    ensure_local(&webview)?;
     runtime::call(&state, &method, &path, body).await
 }
 
 #[tauri::command]
 async fn runtime_thumbnail(
-    window: WebviewWindow,
+    webview: Webview,
     state: State<'_, RuntimeState>,
     id: String,
 ) -> Result<String, String> {
-    ensure_main(&window)?;
+    ensure_local(&webview)?;
     runtime::thumbnail(&state, &id).await
 }
 
 #[tauri::command]
-fn take_pending_pair(window: WebviewWindow, pending: State<'_, PendingPair>) -> Result<Option<PairLink>, String> {
-    ensure_main(&window)?;
+fn take_pending_pair(webview: Webview, pending: State<'_, PendingPair>) -> Result<Option<PairLink>, String> {
+    ensure_main(&webview)?;
     Ok(pending.0.lock().expect("pending pair lock").take())
 }
 
 /// Opens (or shows) the workspace window; called by the local UI after sign-in and from Home.
-/// The workspace is the app: once it is open, the local controls window steps aside (it stays
-/// reachable from the tray's "Agent controls" and the workspace's `/__desktop/controls`).
+/// The workspace is the app: once it is open, the local controls window steps aside. The agent
+/// controls then open as a panel inside the workspace (tray "Agent controls", the workspace's
+/// `/__desktop/controls`).
 #[tauri::command]
-async fn open_workspace(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
-    ensure_main(&window)?;
+async fn open_workspace(webview: Webview, app: AppHandle) -> Result<(), String> {
+    ensure_main(&webview)?;
     workspace::open(&app).await?;
-    let _ = window.hide();
+    hide_main(&app);
+    Ok(())
+}
+
+/// The controls panel's close button.
+#[tauri::command]
+fn close_controls(webview: Webview, app: AppHandle) -> Result<(), String> {
+    if webview.label() != workspace::CONTROLS {
+        return Err("forbidden".into());
+    }
+    workspace::hide_controls(&app);
     Ok(())
 }
 
@@ -209,19 +232,26 @@ pub fn run() {
             runtime_thumbnail,
             take_pending_pair,
             open_workspace,
+            close_controls,
             app_platform,
             prompt::record_prompt_info,
             prompt::answer_record_prompt
         ])
-        .on_window_event(|window, event| {
+        .on_window_event(|window, event| match event {
             // Closing the main or workspace window keeps the agent running in the tray (Quit is in
             // the tray); the workspace keeps its page and session for the next "Open workspace".
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == MAIN || window.label() == workspace::LABEL {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            WindowEvent::CloseRequested { api, .. }
+                if window.label() == MAIN || window.label() == workspace::LABEL =>
+            {
+                api.prevent_close();
+                let _ = window.hide();
             }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+                if window.label() == workspace::LABEL =>
+            {
+                workspace::layout_controls(window.app_handle());
+            }
+            _ => {}
         })
         .setup(|app| {
             let handle = app.handle().clone();

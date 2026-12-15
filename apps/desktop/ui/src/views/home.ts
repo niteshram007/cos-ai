@@ -1,6 +1,6 @@
 import { runtime, shell, type RecordingStatus, type Status } from "../api";
 import { confirmDialog, h, orb, setOrbState } from "../dom";
-import { stopShortcutLabel, type Ctx, type View } from "../shared";
+import { panel, stopShortcutLabel, type Ctx, type View } from "../shared";
 
 export function homeView(ctx: Ctx): View {
   const dot = h("span", { class: "dot", "aria-hidden": "true" });
@@ -256,13 +256,16 @@ export function homeView(ctx: Ctx): View {
       ),
       driving,
       haltedBanner,
-      h(
-        "div",
-        { class: "workspace-cta" },
-        openWorkspace,
-        h("p", { class: "hint" }, "Command, Memory, Tasks and your documents, in their own window."),
-        workspaceMessage,
-      ),
+      // Inside the workspace window, the workspace is already open beside this panel.
+      panel()
+        ? null
+        : h(
+            "div",
+            { class: "workspace-cta" },
+            openWorkspace,
+            h("p", { class: "hint" }, "Command, Memory, Tasks and your documents, in their own window."),
+            workspaceMessage,
+          ),
       recordCard,
       h(
         "div",

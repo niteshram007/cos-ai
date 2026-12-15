@@ -3,7 +3,9 @@
 // the local agent runtime with an in-memory fake, so every local screen can be checked in a
 // normal browser without building or installing the app. Production builds drop this code.
 //
-// URL options: ?state=signin | home | live | stopped   ?server=https://your-server
+// URL options: ?state=signin | home | live | stopped | starting (runtime not answering yet)
+//              ?server=https://your-server
+//              ?panel=1 shows the agent controls panel of the workspace window (view it ~400 px wide)
 // Sign-in: password "wrong" fails; password "mfa" asks for a code ("000000" is a wrong code).
 
 type Json = Record<string, unknown>;
@@ -97,6 +99,7 @@ function install(): void {
     transformCallback: () => ++callbackId,
     unregisterCallback: () => undefined,
     invoke: async (cmd: string, args: Json = {}) => {
+      if (cmd === "runtime_call" && state === "starting") throw new Error("runtime not started");
       if (cmd === "runtime_call") return runtimeCall(String(args.method), String(args.path), (args.body as Json) ?? null);
       if (cmd === "app_platform") return status.platform;
       if (cmd === "take_pending_pair") return null;
@@ -105,12 +108,23 @@ function install(): void {
         return null;
       }
       if (cmd === "runtime_thumbnail") return "";
+      if (cmd === "close_controls") {
+        document.body.style.opacity = "0.3"; // stands in for the shell hiding the panel
+        return null;
+      }
       if (cmd.startsWith("plugin:event|listen")) return ++callbackId;
       if (cmd.startsWith("plugin:")) return null; // updater, notifications, opener…
       return null;
     },
   };
   (window as unknown as Json).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+  if (params.get("panel")) {
+    (window as unknown as Json).__COS_PANEL__ = { route: "home" };
+    ((window as unknown as Json).__TAURI_INTERNALS__ as Json).metadata = {
+      currentWindow: { label: "workspace" },
+      currentWebview: { windowLabel: "workspace", label: "workspace-controls" },
+    };
+  }
 
   const badge = document.createElement("div");
   badge.textContent = "Browser preview · demo runtime";

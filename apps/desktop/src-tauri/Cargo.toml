@@ -14,7 +14,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+# "unstable": a second webview inside the workspace window (the agent controls panel).
+tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
@@ -42,3 +43,7 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Lays the controls panel beside the workspace page (tauri packs Linux webviews in a GTK box).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

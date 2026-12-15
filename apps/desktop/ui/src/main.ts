@@ -2,10 +2,11 @@ import "./devmock"; // browser preview only (dev mode outside Tauri); must run f
 import "./styles.css";
 
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 import { runtime, shell, type Status } from "./api";
 import { clear, h, orb, setOrbState } from "./dom";
-import type { Ctx, Route, View } from "./shared";
+import { panel, type Ctx, type Route, type View } from "./shared";
 import { checkForUpdates, UPDATE_INTERVAL_MS } from "./updates";
 import { aboutView } from "./views/about";
 import { activityView } from "./views/activity";
@@ -21,6 +22,9 @@ const NAV: { route: Route; label: string }[] = [
   { route: "about", label: "About" },
 ];
 
+const inPanel = panel() !== null;
+document.documentElement.classList.toggle("in-panel", inPanel);
+
 const app = document.getElementById("app")!;
 const nav = h("nav", { class: "nav", "aria-label": "Main" });
 const main = h("main", { id: "main", tabindex: -1 });
@@ -33,7 +37,7 @@ let view: View | null = null;
 let current: Route | null = null;
 
 function routeFromHash(): Route {
-  const r = location.hash.replace(/^#\/?/, "") as Route;
+  const r = (location.hash.replace(/^#\/?/, "") || panel()?.route || "") as Route;
   return ["home", "permissions", "activity", "about", "pair"].includes(r) ? r : "home";
 }
 
@@ -59,9 +63,57 @@ function renderNav(active: Route) {
     );
   }
   if (status?.halted) nav.append(h("span", { class: "tag tag-failed nav-tag" }, "stopped"));
+  if (inPanel) {
+    nav.append(
+      h(
+        "button",
+        {
+          class: "btn nav-close",
+          type: "button",
+          "aria-label": "Close agent controls",
+          title: "Close",
+          onclick: () => void shell.closeControls().catch(() => undefined),
+        },
+        "×",
+      ),
+    );
+  }
+}
+
+/** Before the runtime first answers (the app is still starting): a plain starting screen, not the
+ * controls. A signed-in computer then opens the workspace and this window hides again. */
+function startingView(): View {
+  const presence = orb(96);
+  setOrbState(presence, "idle");
+  const slow = h(
+    "p",
+    { class: "muted", hidden: true },
+    "This is taking longer than usual. If nothing changes, choose Quit in the COS AI tray menu and open the app again.",
+  );
+  const timer = window.setTimeout(() => (slow.hidden = false), 45_000);
+  return {
+    el: h(
+      "section",
+      { class: "starting", role: "status" },
+      presence,
+      h("h1", {}, "Starting COS AI…"),
+      h("p", { class: "muted" }, "Your workspace opens in a moment."),
+      slow,
+    ),
+    dispose: () => window.clearTimeout(timer),
+  };
 }
 
 function show(route: Route, ctx: Ctx, force = false) {
+  if (!status && !inPanel && route !== "about") {
+    view?.dispose?.();
+    current = null;
+    view = startingView();
+    clear(main);
+    main.append(view.el);
+    nav.hidden = true;
+    return;
+  }
   // Until paired, only the pair and about screens make sense.
   if (status && !status.paired && route !== "about") route = "pair";
   if (status?.paired && route === "pair") route = "home";
@@ -94,7 +146,7 @@ async function boot() {
     refresh: async () => {
       try {
         const next = await runtime.status();
-        const pairedChanged = Boolean(next.paired) !== Boolean(status?.paired);
+        const pairedChanged = status === null || Boolean(next.paired) !== Boolean(status.paired);
         status = next;
         runtimeUp = true;
         offline.hidden = true;
@@ -103,21 +155,33 @@ async function boot() {
         if (current) renderNav(current);
       } catch {
         runtimeUp = false;
-        offline.hidden = false;
+        // While the app is still starting, the starting screen says so already.
+        offline.hidden = status === null && !inPanel;
       }
     },
   };
 
   window.addEventListener("hashchange", () => show(routeFromHash(), ctx));
-  // The shell asks for a screen when the workspace window navigates to /__desktop/<action>.
-  await listen<string>("navigate", (e) => {
-    const route = e.payload as Route;
-    if (["home", "permissions", "activity", "about", "pair"].includes(route)) ctx.navigate(route);
-  });
+  // The shell asks for a screen when the workspace navigates to /__desktop/<action>. Listen
+  // only to requests addressed to this webview: the controls window and the panel each get their own.
+  let label = "main";
+  try {
+    label = getCurrentWebview().label;
+  } catch {
+    // browser preview
+  }
+  await listen<string>(
+    "navigate",
+    (e) => {
+      const route = e.payload as Route;
+      if (["home", "permissions", "activity", "about", "pair"].includes(route)) ctx.navigate(route);
+    },
+    { target: label },
+  );
   await listen("runtime-ready", () => void ctx.refresh());
   await listen("runtime-stopped", () => {
     runtimeUp = false;
-    offline.hidden = false;
+    offline.hidden = status === null && !inPanel;
   });
 
   await ctx.refresh();
@@ -129,9 +193,12 @@ async function boot() {
   };
   window.setTimeout(poll, STATUS_POLL_MS);
 
-  // Updates: once shortly after launch, then every 6 hours. Never installs without asking.
-  window.setTimeout(() => void checkForUpdates({ quiet: true }), 10_000);
-  window.setInterval(() => void checkForUpdates({ quiet: true }), UPDATE_INTERVAL_MS);
+  // Updates: once shortly after launch, then every 6 hours. Never installs without asking. The
+  // controls window does this (it lives as long as the app); the panel would only ask twice.
+  if (!inPanel) {
+    window.setTimeout(() => void checkForUpdates({ quiet: true }), 10_000);
+    window.setInterval(() => void checkForUpdates({ quiet: true }), UPDATE_INTERVAL_MS);
+  }
 }
 
 void boot();

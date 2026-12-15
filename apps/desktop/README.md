@@ -46,12 +46,24 @@ attempt. Errors come back as `{"detail", "reason"}` with `reason` one of `wrong_
 
 **Workspace window.** After sign-in, and at every launch on a signed-in computer, the shell opens
 the `workspace` window (1200×820): the server's web app (Command chat, Memory, Tasks, documents).
-The main window starts hidden and stays reachable from the tray (**Agent controls**); on an
-unpaired computer the main window (sign-in screen) is shown instead. Whenever the workspace opens
-(after sign-in, from **Open workspace**, or at launch) the main window hides itself, so only the
-workspace is on screen. If the runtime is slow to start (over 12 s), the main window appears
-meanwhile and is hidden again once the workspace opens. Closing either window hides
-it; the app keeps running in the tray.
+The main window starts hidden; on an unpaired computer it is shown instead (the sign-in screen).
+Whenever the workspace opens (after sign-in, from **Open workspace**, or at launch) the main
+window hides itself, so only the workspace is on screen. If the runtime is slow to start (over
+12 s), the main window appears meanwhile with a "Starting COS AI…" screen (not the controls) and
+is hidden again once the workspace opens. Closing either window hides it; the app keeps running
+in the tray.
+
+**Agent controls inside the workspace.** The tray's **Agent controls** and the workspace's
+Settings → This computer (`/__desktop/controls`, `/permissions`, `/activity`) open the local
+screens (Home, Permissions, Activity, About) as a 400 px panel on the right of the workspace
+window, with a × to close it. The panel is a second webview in that window (Tauri's `unstable`
+multi-webview), labelled `workspace-controls`, loading the bundled UI with
+`window.__COS_PANEL__` set. It has its own capability (`capabilities/controls.json`, granted by
+webview label; no `take_pending_pair`, `open_workspace` or `runtime_info`) and can only navigate
+within the bundled UI; the workspace page beside it still has no IPC. On macOS and Windows the
+panel floats over the page's right edge; on Linux, where Tauri stacks a window's webviews in one
+GTK box, the shell turns that box horizontal so the panel sits beside the page. Without a
+workspace window (e.g. it failed to open) the controls window is shown as before.
 
 1. The shell asks the runtime for `POST /workspace-link` (through the `runtime_call` allowlist).
 2. The runtime gets a device access token (Ed25519 challenge → `/token`, cached; on `401` it
@@ -143,7 +155,9 @@ Before the first real release, replace the two placeholders in `src-tauri/tauri.
   `make desktop-ui-preview` and open http://127.0.0.1:1420 in a browser. A demo runtime stands
   in for the shell and agent runtime; it is only active in Vite dev mode outside Tauri and is
   not in the installers. The page accepts these URL options:
-  - `?state=signin|home|live|stopped` picks the starting screen.
+  - `?state=signin|home|live|stopped|starting` picks the starting screen (`starting`: the
+    runtime has not answered yet).
+  - `?panel=1` shows the agent controls panel of the workspace window (view it ~400 px wide).
   - `?server=https://…` sets the server that "Open workspace" opens.
   - In the demo, any password except `wrong` signs in.
 - **The real app from source, without installing:** `make desktop-sidecar && make desktop-dev`.

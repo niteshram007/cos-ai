@@ -166,4 +166,6 @@ export const shell = {
   platform: () => invoke<string>("app_platform"),
   /** Opens (or shows) the workspace window: the user's Chief of Staff web app. */
   openWorkspace: () => invoke<void>("open_workspace"),
+  /** Hides the agent controls panel (only from the panel inside the workspace window). */
+  closeControls: () => invoke<void>("close_controls"),
 };

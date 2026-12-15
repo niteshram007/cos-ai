@@ -1,0 +1,43 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "workspace-controls",
+  "description": "The bundled local UI shown as the agent controls panel inside the workspace window. Granted to that webview only (by webview label), never to the workspace page beside it, which shows remote content and has no capability.",
+  "webviews": [
+    "workspace-controls"
+  ],
+  "platforms": [
+    "macOS",
+    "windows",
+    "linux"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://*"
+        },
+        {
+          "url": "http://localhost:*"
+        },
+        {
+          "url": "http://127.0.0.1:*"
+        },
+        {
+          "url": "x-apple.systempreferences:*"
+        }
+      ]
+    },
+    "updater:default",
+    "process:allow-restart",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled",
+    "allow-runtime-call",
+    "allow-runtime-thumbnail",
+    "allow-app-platform",
+    "allow-close-controls"
+  ]
+}

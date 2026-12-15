@@ -2,6 +2,14 @@ import type { Status } from "./api";
 
 export type Route = "home" | "permissions" | "activity" | "about" | "pair";
 
+/** Set by the shell (an initialization script) when this UI is the agent controls panel inside
+ * the workspace window, rather than the stand-alone controls window. */
+type Panel = { route?: string };
+
+export function panel(): Panel | null {
+  return (window as unknown as { __COS_PANEL__?: Panel }).__COS_PANEL__ ?? null;
+}
+
 export type View = {
   el: HTMLElement;
   /** Called with every fresh /status poll. */

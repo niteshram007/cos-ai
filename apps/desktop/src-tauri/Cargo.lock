@@ -520,6 +520,7 @@ name = "chief-of-staff-desktop"
 version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
+ "gtk",
  "hex",
  "log",
  "rand 0.8.8",

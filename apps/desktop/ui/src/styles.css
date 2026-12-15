@@ -67,6 +67,15 @@ a { color: var(--accent); }
 .nav a.active { color: var(--text-strong); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--border); }
 .nav[hidden] { display: none; }
 .nav-tag { margin-left: auto; }
+.nav-close { margin-left: auto; padding: 4px 10px; font-size: 20px; line-height: 1; }
+.nav-tag + .nav-close { margin-left: 4px; }
+/* The agent controls panel inside the workspace window: narrow, beside the workspace page. */
+.in-panel #app { padding: 0 14px 28px; }
+.in-panel .nav { gap: 2px; flex-wrap: nowrap; }
+.in-panel .nav .brand { margin-right: 4px; }
+.in-panel .nav .brand-text { display: none; }
+.in-panel .nav a { padding: 6px 9px; }
+.in-panel body { border-left: 1px solid var(--border); }
 
 /* --- Orb (the agent's presence) ---------------------------------------------------------- */
 .orb { position: relative; flex: none; width: var(--size, 28px); height: var(--size, 28px); }
@@ -230,3 +239,5 @@ select option { background: #ffffff; }
 .record-card .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0 4px; }
 .record-card .row input { flex: 1 1 200px; min-width: 0; }
 .record-card .catch-up { white-space: pre-wrap; font-size: 0.875rem; margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: rgb(124 92 255 / 0.08); }
+.starting { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 18vh 0 0; }
+.starting h1 { margin: 12px 0 0; }
