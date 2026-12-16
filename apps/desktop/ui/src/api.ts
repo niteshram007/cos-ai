@@ -106,6 +106,11 @@ async function call<T>(method: "GET" | "POST" | "PUT", path: string, body?: unkn
   return res.body as T;
 }
 
+export type BrowserSignInStatus = {
+  state: "idle" | "waiting" | "pairing" | "paired" | "failed";
+  message?: string;
+};
+
 export const runtime = {
   status: () => call<Status>("GET", "/status"),
   pair: (server_url: string, code: string, device_name: string) =>
@@ -116,6 +121,14 @@ export const runtime = {
    */
   pairPassword: (server_url: string, email: string, password: string, device_name: string, code?: string) =>
     call<unknown>("POST", "/pair-password", { server_url, email, password, device_name, ...(code ? { code } : {}) }),
+  /**
+   * "Sign in with Microsoft": returns the server's sign-in URL to open in the system browser. The
+   * browser comes back to a one-shot listener on this computer; poll `pairBrowserStatus`.
+   */
+  pairBrowser: (server_url: string, device_name: string) =>
+    call<{ url: string }>("POST", "/pair-browser", { server_url, device_name }),
+  pairBrowserStatus: () => call<BrowserSignInStatus>("GET", "/pair-browser"),
+  pairBrowserCancel: () => call<BrowserSignInStatus>("POST", "/pair-browser/cancel"),
   unpair: () => call<unknown>("POST", "/unpair"),
   settings: () => call<Settings>("GET", "/settings"),
   saveSettings: (s: Settings) => call<Settings>("PUT", "/settings", s),

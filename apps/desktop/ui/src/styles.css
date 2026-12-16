@@ -241,3 +241,16 @@ select option { background: #ffffff; }
 .record-card .catch-up { white-space: pre-wrap; font-size: 0.875rem; margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: rgb(124 92 255 / 0.08); }
 .starting { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 18vh 0 0; }
 .starting h1 { margin: 12px 0 0; }
+
+/* Sign in with Microsoft (pair view) */
+.signin-alt { display: flex; flex-direction: column; gap: 10px; }
+.signin-alt[hidden] { display: none; }
+.signin-or { display: flex; align-items: center; gap: 10px; margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+.signin-or::before, .signin-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.btn-microsoft { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; }
+.ms-logo { display: grid; grid-template-columns: 7px 7px; gap: 1px; }
+.ms-logo > span { width: 7px; height: 7px; }
+.ms-logo > span:nth-child(1) { background: #f25022; }
+.ms-logo > span:nth-child(2) { background: #7fba00; }
+.ms-logo > span:nth-child(3) { background: #00a4ef; }
+.ms-logo > span:nth-child(4) { background: #ffb900; }

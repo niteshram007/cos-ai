@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { RuntimeError, runtime, shell, type PairLink } from "../api";
 import { clear, h, orb } from "../dom";
@@ -7,8 +8,11 @@ import { defaultDeviceName, type Ctx, type View } from "../shared";
 const CODE = /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 
-/** "mfa": the password was right and two-step verification is on, so ask for a code. */
-type Mode = "password" | "code" | "mfa";
+/**
+ * "mfa": the password was right and two-step verification is on, so ask for a code.
+ * "browser": "Sign in with Microsoft" is waiting for the system browser to come back.
+ */
+type Mode = "password" | "code" | "mfa" | "browser";
 
 /** 6 digits, or a recovery code grouped as XXXX-XXXX-XXXX-XXXX. */
 function normaliseCode(raw: string, recovery: boolean): string {
@@ -122,10 +126,30 @@ export function pairView(ctx: Ctx): View {
   });
 
   const submit = h("button", { class: "btn btn-primary", type: "submit" }, "Sign in");
-  const switcher = h("button", { class: "btn-link form-switch", type: "button", onclick: () => setMode(mode === "password" ? "code" : "password") });
+  const switcher = h("button", {
+    class: "btn-link form-switch",
+    type: "button",
+    onclick: () => (mode === "browser" ? void cancelBrowser() : setMode(mode === "password" ? "code" : "password")),
+  });
   const title = h("h1", { id: "pair-title" });
   const lead = h("p", { class: "lead" });
   const fields = h("div", { class: "form" });
+
+  // "Sign in with Microsoft": the server's sign-in opens in the system browser, which hands a
+  // one-time pairing code back to this computer (see cos_runtime/browser_signin.py).
+  const msLogo = h("span", { class: "ms-logo", "aria-hidden": "true" }, h("span"), h("span"), h("span"), h("span"));
+  const microsoft = h(
+    "button",
+    { class: "btn btn-microsoft", type: "button", onclick: () => void startMicrosoft() },
+    msLogo,
+    "Sign in with Microsoft",
+  );
+  const alternatives = h("div", { class: "signin-alt" }, h("p", { class: "signin-or" }, h("span", {}, "or")), microsoft);
+  let browserUrl = "";
+  let poll: number | undefined;
+  let checking = false;
+  let finished = false;
+  const reopen = h("button", { class: "btn-link", type: "button", onclick: () => void openBrowser() }, "Open the browser again");
 
   const showError = (message: string, offerCode = false) => {
     clear(error);
@@ -141,12 +165,97 @@ export function pairView(ctx: Ctx): View {
 
   const submitLabel = () => (mode === "password" ? "Sign in" : mode === "code" ? "Pair this computer" : "Verify");
 
+  const stopPolling = () => {
+    if (poll !== undefined) window.clearInterval(poll);
+    poll = undefined;
+  };
+
+  async function openBrowser() {
+    try {
+      await openUrl(browserUrl);
+    } catch (err) {
+      showError(`Couldn't open your browser. Open this address in it: ${browserUrl} (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
+  async function signedIn() {
+    finished = true;
+    await ctx.refresh();
+    ctx.navigate("home");
+    // Signed in: show the workspace (Home has "Open workspace" if this fails).
+    void shell.openWorkspace().catch(() => undefined);
+  }
+
+  async function startMicrosoft() {
+    error.hidden = true;
+    const serverUrl = server.value.trim().replace(/\/+$/, "");
+    const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(serverUrl);
+    if (!serverUrl.startsWith("https://") && !local) {
+      showError("The server address must start with https://");
+      server.focus();
+      return;
+    }
+    const deviceName = name.value.trim() || defaultDeviceName(ctx.platform);
+    microsoft.disabled = true;
+    try {
+      browserUrl = (await runtime.pairBrowser(serverUrl, deviceName)).url;
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+      return;
+    } finally {
+      microsoft.disabled = false;
+    }
+    setMode("browser");
+    await openBrowser();
+    stopPolling();
+    poll = window.setInterval(() => void checkBrowser(), 1500);
+  }
+
+  async function checkBrowser() {
+    if (checking) return;
+    checking = true;
+    try {
+      const state = await runtime.pairBrowserStatus();
+      if (state.state === "paired") {
+        stopPolling();
+        await signedIn();
+      } else if (state.state === "failed") {
+        stopPolling();
+        setMode("password");
+        showError(state.message ?? "Sign-in with Microsoft didn't finish. Try again.");
+      } else if (state.state === "idle" && mode === "browser") {
+        stopPolling();
+        setMode("password");
+      }
+    } catch {
+      // The runtime is briefly busy (it is pairing): ask again on the next tick.
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function cancelBrowser() {
+    stopPolling();
+    setMode("password");
+    await runtime.pairBrowserCancel().catch(() => undefined);
+  }
+
   function setMode(next: Mode) {
     mode = next;
     error.hidden = true;
     clear(fields);
     if (mode !== "mfa") pending = null;
-    if (mode === "mfa") {
+    submit.hidden = mode === "browser";
+    alternatives.hidden = mode !== "password";
+    if (mode === "browser") {
+      title.textContent = "Continue in your browser";
+      lead.textContent = "Sign in with your Microsoft work account in the browser window that just opened. This window carries on by itself when you're done.";
+      fields.append(
+        h("p", { class: "hint" }, "Signing in connects this computer to your account, the same as signing in here with a password."),
+        reopen,
+      );
+      switcher.textContent = "Cancel";
+    } else if (mode === "mfa") {
       title.textContent = "Two-step verification";
       fields.append(mfaLabel, mfaCode, mfaHint, recoveryToggle);
       setRecovery(false);
@@ -195,6 +304,7 @@ export function pairView(ctx: Ctx): View {
 
   const onSubmit = async (e: Event) => {
     e.preventDefault();
+    if (mode === "browser") return;
     error.hidden = true;
     if (submit.disabled) return;
     const serverUrl = server.value.trim().replace(/\/+$/, "");
@@ -246,10 +356,7 @@ export function pairView(ctx: Ctx): View {
     try {
       await attempt();
       pending = null;
-      await ctx.refresh();
-      ctx.navigate("home");
-      // Signed in: show the workspace (Home has "Open workspace" if this fails).
-      void shell.openWorkspace().catch(() => undefined);
+      await signedIn();
     } catch (err) {
       const reason = err instanceof RuntimeError ? err.reason : null;
       const message = err instanceof Error ? err.message : String(err);
@@ -280,7 +387,7 @@ export function pairView(ctx: Ctx): View {
     }
   };
 
-  const form = h("form", { class: "card form", novalidate: true, onsubmit: onSubmit }, fields, error, submit, switcher);
+  const form = h("form", { class: "card form", novalidate: true, onsubmit: onSubmit }, fields, error, submit, alternatives, switcher);
 
   return {
     el: h(
@@ -294,6 +401,8 @@ export function pairView(ctx: Ctx): View {
       password.value = "";
       pending = null;
       unlisten?.();
+      stopPolling();
+      if (mode === "browser" && !finished) void runtime.pairBrowserCancel().catch(() => undefined);
     },
   };
 }

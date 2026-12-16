@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from cos_runtime.browser_signin import BrowserSignIn
 from cos_runtime.client import PairingError, Revoked, ServerError
 from cos_runtime.runtime import Runtime
 from cos_runtime.tools.base import ToolError
@@ -31,6 +32,11 @@ class PairPasswordBody(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
     # Authenticator (or recovery) code when the account has two-step verification.
     code: str | None = Field(default=None, max_length=32)
+    device_name: str = Field(min_length=1, max_length=128)
+
+
+class PairBrowserBody(BaseModel):
+    server_url: str = Field(min_length=8, max_length=300)
     device_name: str = Field(min_length=1, max_length=128)
 
 
@@ -120,6 +126,29 @@ def create_app(runtime: Runtime, secret: str) -> FastAPI:
                 status_code=status.HTTP_502_BAD_GATEWAY,
             )
         return JSONResponse({"device_id": device_id})
+
+    browser_signin = BrowserSignIn(runtime.client.pair)
+
+    @app.post("/pair-browser")
+    async def pair_browser(body: PairBrowserBody) -> dict[str, str]:
+        """Start "Sign in with Microsoft": returns the server sign-in URL for the system browser;
+        the browser comes back to a one-shot loopback listener with a pairing code."""
+        if runtime.paired:
+            raise HTTPException(status.HTTP_409_CONFLICT, "already paired; unpair first")
+        server_url = body.server_url.strip().rstrip("/")
+        local = server_url.startswith(("http://localhost", "http://127.0.0.1"))
+        if not (server_url.startswith("https://") or local):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "the server address must use https")
+        return {"url": await browser_signin.start(server_url, body.device_name.strip())}
+
+    @app.get("/pair-browser")
+    async def pair_browser_status() -> dict[str, Any]:
+        return browser_signin.status()
+
+    @app.post("/pair-browser/cancel")
+    async def pair_browser_cancel() -> dict[str, Any]:
+        await browser_signin.cancel()
+        return browser_signin.status()
 
     @app.post("/workspace-link")
     async def workspace_link() -> dict[str, str]:

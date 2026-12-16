@@ -54,6 +54,8 @@ function install(): void {
   const ok = (body: unknown) => ({ status: 200, body });
   const fail = (status: number, detail: string, reason: string) => ({ status, body: { detail, reason } });
   const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  let browserPolls = -1;
+  let browserServer = server;
 
   async function runtimeCall(method: string, rawPath: string, body: Json | null) {
     const path = rawPath.split("?")[0];
@@ -89,6 +91,19 @@ function install(): void {
       }
       Object.assign(status, { paired: true, server_url: body?.server_url ?? server, device_name: body?.device_name ?? "Demo computer" });
       return ok({ device_id: "demo-device" });
+    }
+    // "Sign in with Microsoft": the demo browser finishes after a few polls.
+    if (method === "POST" && path === "/pair-browser") {
+      browserPolls = 0;
+      browserServer = String(body?.server_url ?? server);
+      return ok({ url: `${browserServer}/api/v1/auth/login?next=%2Flink-desktop` });
+    }
+    if (method === "POST" && path === "/pair-browser/cancel") return ok({ state: (browserPolls = -1, "idle") });
+    if (method === "GET" && path === "/pair-browser") {
+      if (browserPolls < 0) return ok({ state: "idle" });
+      if (++browserPolls < 3) return ok({ state: "waiting" });
+      Object.assign(status, { paired: true, server_url: browserServer, device_name: "Demo computer" });
+      return ok({ state: "paired" });
     }
     if (method === "POST" && path === "/workspace-link") return ok({ url: `${server}/app`, server_url: server });
     return fail(404, `demo runtime has no ${method} ${path}`, "error");

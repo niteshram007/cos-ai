@@ -17,6 +17,11 @@ authenticates to and talks to the Chief of Staff cloud. The server side is imple
    ```
    The endpoint is rate-limited to 10 attempts per minute per IP.
 
+   Desktop "Sign in with Microsoft" uses the same code: the web page `/link-desktop` creates it for
+   the account signed in through Microsoft and hands it to the desktop app's one-shot loopback
+   listener (`http://127.0.0.1:<port>/callback`, guarded by a random `state`). See
+   `apps/desktop/README.md` (Sign-in).
+
 ## 2. Authentication (every connection)
 ```http
 POST /api/v1/devices/{device_id}/challenge            → {"nonce": "..."}            (valid 2 min, single use)

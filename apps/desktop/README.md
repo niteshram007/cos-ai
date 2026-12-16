@@ -44,6 +44,26 @@ attempt. Errors come back as `{"detail", "reason"}` with `reason` one of `wrong_
 `suspended`, `password_disabled` (the UI offers the pairing code), `rate_limited`, `unreachable`.
 "Use a pairing code instead" switches to the old code form (`POST /pair`).
 
+**Sign in with Microsoft.** The same screen has a **Sign in with Microsoft** button (loopback
+redirect, RFC 8252; code in `cos_runtime/browser_signin.py`):
+
+1. The UI calls the runtime's `POST /pair-browser` (`{server_url, device_name}`). The runtime
+   starts a one-shot listener on `127.0.0.1` (OS-chosen port), makes a random `state`, and returns
+   `<server>/api/v1/auth/login?next=/link-desktop?port=<port>&state=<state>`, which the UI opens in
+   the system browser (`opener` plugin).
+2. The person signs in with Microsoft in the browser. The server's existing callback sends them to
+   the web page `/link-desktop`, which creates a pairing code for the signed-in account
+   (`POST /api/v1/devices/pairing-codes`, allowed for desktop-only members) and navigates to
+   `http://127.0.0.1:<port>/callback?state=…&code=…`.
+3. The listener accepts the code only with the matching `state`, closes, and pairs exactly like
+   `POST /pair`. The UI polls `GET /pair-browser` (`waiting`, `pairing`, `paired`, `failed` with
+   a message) and opens the workspace when paired; `POST /pair-browser/cancel` ends the attempt.
+
+The listener gives up after 10 minutes (the pairing code's lifetime), never logs the request
+(it carries the code), and checks the `Host` header. It is separate from the runtime's local API,
+which needs the per-launch bearer secret that a browser cannot send. The app registration's
+callback must be on the **Web** platform (the server redeems the Microsoft code with its secret).
+
 **Workspace window.** After sign-in, and at every launch on a signed-in computer, the shell opens
 the `workspace` window (1200×820): the server's web app (Command chat, Memory, Tasks, documents).
 The main window starts hidden; on an unpaired computer it is shown instead (the sign-in screen).
