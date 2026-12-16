@@ -116,8 +116,32 @@ work and lets the app read and act on mail, calendar and Teams.
   without restarting nginx gave about 55 s of 502s (12:18:30–12:19:23 UTC). Only the desktop
   app's reconnects and health checks were affected, and the desktop reconnected by itself.
   Rollback: copy the backup over `.env.prod`, recreate `api worker beat`, restart nginx.
-- **2026-12-16 (not deployed yet):** desktop "Sign in with Microsoft" button: the runtime's
+- **2026-12-16 (code):** desktop "Sign in with Microsoft" button: the runtime's
   loopback listener (`cos_runtime/browser_signin.py`), the web page `/link-desktop`, and the
-  sign-in screen. Needs the web app deployed (for `/link-desktop`) and a new desktop build. The
+  sign-in screen. The
   app registration's callback must be on the **Web** platform; on "Mobile and desktop
   applications" Microsoft rejects the code exchange with `AADSTS700025`.
+- **2026-12-16, 15:55 UTC:** deployed release `20261216-155505-6f49a44` (branch
+  `release/2026-12-16-entra-signin`): the proxy fixes above, the sync guard, `/link-desktop`,
+  plus the earlier undeployed `1e986be` (migration **0020**: adds `mind_beliefs` and columns on
+  `thoughts` and `situations`) and `d7e3a6b` (desktop only). Deployed from a clean worktree.
+  Before: `20261214-113242-f515258`, migration 0019. Backup taken first and copied to
+  `~/cos/shared/predeploy-20261216/` (`cos-20261216T155447Z.dump`, checksum checked), with both
+  release manifests. Checked after: health, sign-in methods, Microsoft login redirect,
+  `/link-desktop`, migration 0020, no errors or 5xx in api, worker, beat and nginx.
+  Tests on the release commit: backend 364 passed, 1 known failure (expired fixture date in
+  `test_generate_brief_and_apis`); runtime 170 passed; web and desktop type checks, web lint and
+  production build clean.
+  Rollback: `scripts/deploy.sh rollback` (back to f515258; 0020 can stay, the old code ignores
+  it). Restore the dump only if data is damaged (`docs/runbooks/backup-restore.md`).
+- **2026-12-16, 16:00 UTC:** published desktop **0.5.2** for Linux (`.deb` and AppImage, signed
+  updates from `https://cos.mindteck.com`). macOS and Windows have no downloads yet; Android stays
+  0.1.1. Rollback: copy `latest.json.bak` and `desktop-latest.json.bak` from
+  `~/cos/shared/predeploy-20261216/` back to `~/cos/shared/releases/latest.json` and
+  `releases/desktop/latest.json`.
+- **2026-12-16:** the desktop app on the release build PC ("My Linux computer", device
+  `702ac638-…`) gets 401 "bad signature" since the deploy. Not caused by the deploy: a local test
+  runtime, run with its own `COS_DATA_DIR` but the OS keyring, saved its test key over the
+  installed app's key (the keyring entry `ChiefOfStaff/device_private_key` is shared by every
+  runtime on the computer). The old key can't be recovered: sign that computer in again, then
+  remove the old device in Devices. Test runtimes must set `COS_CREDENTIAL_BACKEND=file`.
