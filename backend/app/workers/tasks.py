@@ -102,11 +102,25 @@ def process_notification(
 
 
 # --- sync --------------------------------------------------------------------
+NOT_CONFIGURED = {"skipped": "microsoft 365 not configured"}
+
+
+def microsoft_ready() -> bool:
+    """Every Graph call needs the app registration and a client credential. Without them a sync
+    can only fail, and retrying won't help, so sync work is skipped until they are set."""
+    settings = get_settings()
+    return settings.entra_configured and bool(
+        settings.entra_client_secret or settings.entra_client_cert_path
+    )
+
+
 class SyncBusy(Exception):
     pass
 
 
 async def _sync(principal_id: str, source: str) -> dict[str, Any]:
+    if not microsoft_ready():
+        return dict(NOT_CONFIGURED)
     async with worker_redis() as redis:
         lock_key = f"synclock:{principal_id}:{source}"
         if not await redis.set(lock_key, "1", nx=True, ex=SYNC_LOCK_SECONDS):
@@ -146,6 +160,8 @@ def sync_run(self: Any, principal_id: str, source: str) -> dict[str, Any]:
 
 
 async def _delta_all() -> int:
+    if not microsoft_ready():
+        return 0
     async with worker_session() as db:
         pairs = (
             await db.execute(select(SyncState.principal_id, SyncState.source).distinct())
@@ -163,6 +179,8 @@ def delta_all() -> int:
 
 
 async def _connect(principal_id: str) -> dict[str, Any]:
+    if not microsoft_ready():
+        return dict(NOT_CONFIGURED)
     async with worker_session() as db, worker_redis() as redis:
         principal = await db.get(Principal, uuid.UUID(principal_id))
         if principal is None:
