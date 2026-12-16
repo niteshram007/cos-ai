@@ -19,7 +19,6 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
@@ -59,9 +58,7 @@ OnTick = Callable[[], Awaitable[bool]]  # return False to close
 
 
 def origin_allowed(origin: str, settings: Settings) -> bool:
-    allowed = urlsplit(settings.public_base_url)
-    got = urlsplit(origin)
-    return (got.scheme, got.netloc) == (allowed.scheme, allowed.netloc)
+    return settings.origin_allowed(origin)
 
 
 async def _pump(

@@ -532,7 +532,7 @@ def client_ip(request: Request) -> str:
 
 def _same_origin(request: Request, settings: SettingsDep) -> None:
     origin = request.headers.get("origin")
-    if origin and origin.rstrip("/") != settings.public_base_url.rstrip("/"):
+    if origin and not settings.origin_allowed(origin):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-site sign-in refused")
 
 

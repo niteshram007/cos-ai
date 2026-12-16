@@ -886,9 +886,55 @@ async function failure(res: Response): Promise<ApiError> {
   return new ApiError(res.status, detail);
 }
 
+/**
+ * Behind the Microsoft Entra application proxy, the proxy's own sign-in for this site expires
+ * from time to time. Background requests are then redirected to login.microsoftonline.com, which
+ * the browser refuses to follow (cross-origin), so they fail with a network error and the page
+ * stops working. A full page load lets Entra renew the sign-in (usually without asking) and
+ * return here. Reloads at most once a minute, and only when a redirect is what's in the way
+ * (not when the network is simply down).
+ */
+const SIGN_IN_RELOAD_KEY = "cos.signInReloadAt";
+const SIGN_IN_RELOAD_GAP_MS = 60_000;
+let signInCheck: Promise<void> | null = null;
+
+export function recoverProxySignIn(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  signInCheck ??= (async () => {
+    try {
+      const probe = await fetch("/api/v1/auth/me", { credentials: "same-origin", redirect: "manual", cache: "no-store" });
+      if (probe.type !== "opaqueredirect") return;
+      let last = 0;
+      try {
+        last = Number(window.sessionStorage.getItem(SIGN_IN_RELOAD_KEY) ?? 0);
+        if (Date.now() - last < SIGN_IN_RELOAD_GAP_MS) return;
+        window.sessionStorage.setItem(SIGN_IN_RELOAD_KEY, String(Date.now()));
+      } catch {
+        /* storage unavailable: still reload once */
+      }
+      window.location.reload();
+    } catch {
+      /* offline: nothing to renew */
+    } finally {
+      signInCheck = null;
+    }
+  })();
+  return signInCheck;
+}
+
+/** fetch, checking for an expired proxy sign-in when the request fails at the network level. */
+async function send(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } catch (err) {
+    void recoverProxySignIn();
+    throw err;
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
-  const res = await fetch(path, {
+  const res = await send(path, {
     ...init,
     method,
     headers: headersFor(method, init),
@@ -910,7 +956,7 @@ async function request<T>(path: string, init: RequestInit = {}, retried = false)
 /** POST and parse a Server-Sent Events response, calling onEvent for each event. */
 async function streamEvents(path: string, body: unknown, onEvent: (e: ChatEvent) => void) {
   const init: RequestInit = { method: "POST", body: JSON.stringify(body) };
-  const res = await fetch(path, {
+  const res = await send(path, {
     ...init,
     headers: headersFor("POST", init),
     credentials: "same-origin",

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { liveEventsUrl, type LiveEvent } from "@cos/api-client";
+import { liveEventsUrl, recoverProxySignIn, type LiveEvent } from "@cos/api-client";
 
 type Listener = (event: LiveEvent) => void;
 type LiveContext = { connected: boolean; subscribe: (listener: Listener) => () => void };
@@ -51,6 +51,8 @@ export function LiveEventsProvider({ children }: { children: React.ReactNode }) 
       };
       ws.onclose = () => {
         setConnected(false);
+        // Repeated failures to connect may mean the Entra proxy's sign-in expired.
+        if (attempt >= 2) void recoverProxySignIn();
         schedule();
       };
       ws.onerror = () => ws?.close();

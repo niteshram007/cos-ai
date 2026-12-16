@@ -4,11 +4,25 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 CsvList = Annotated[list[str], NoDecode]
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def _origin_key(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of a URL or Origin, with the default port filled in."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
+    except ValueError:
+        return None
+    if not parts.scheme or not parts.hostname or port is None:
+        return None
+    return parts.scheme.lower(), parts.hostname.lower(), port
 
 
 class Settings(BaseSettings):
@@ -20,6 +34,11 @@ class Settings(BaseSettings):
     # Public HTTPS origin that Microsoft Graph and the browser reach (Nginx). In local
     # development this is your dev-tunnel URL, e.g. https://abc123.devtunnels.ms
     public_base_url: str = "http://localhost:8080"
+    # Other addresses people open the web app at, comma-separated: e.g. the internal
+    # https://172.16.5.123 when PUBLIC_BASE_URL is the Microsoft Entra application proxy address
+    # (or the other way round). Sign-in and live updates accept these origins too; links and
+    # Microsoft sign-in redirects still use PUBLIC_BASE_URL.
+    additional_origins: CsvList = Field(default_factory=list)
     log_level: str = "INFO"
 
     # --- Data stores -------------------------------------------------------
@@ -236,6 +255,7 @@ class Settings(BaseSettings):
     @field_validator(
         "graph_delegated_scopes",
         "allowed_user_emails",
+        "additional_origins",
         "allowed_user_oids",
         "admin_emails",
         "mail_sync_folders",
@@ -296,6 +316,13 @@ class Settings(BaseSettings):
     @property
     def authority(self) -> str:
         return f"https://login.microsoftonline.com/{self.entra_tenant_id}"
+
+    def origin_allowed(self, origin: str) -> bool:
+        """Whether a browser Origin is this app: PUBLIC_BASE_URL or one of ADDITIONAL_ORIGINS."""
+        got = _origin_key(origin)
+        return got is not None and any(
+            got == _origin_key(o) for o in [self.public_base_url, *self.additional_origins]
+        )
 
     @property
     def oauth_redirect_uri(self) -> str:

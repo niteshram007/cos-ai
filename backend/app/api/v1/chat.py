@@ -40,6 +40,7 @@ from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
 from app.api.deps import CurrentSession, DbDep, RedisDep, SettingsDep
 from app.connectors.microsoft.factory import delegated_graph_client
+from app.core.sse import with_keepalive
 from app.db.models import Conversation, ConversationMessage, Document, Principal, Task
 from app.db.session import get_sessionmaker
 from app.documents.service import api_block, reference_block
@@ -290,7 +291,7 @@ async def chat(
                         log.warning("conversation.updated not published", exc_info=True)
 
     return StreamingResponse(
-        stream(),
+        with_keepalive(stream()),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
