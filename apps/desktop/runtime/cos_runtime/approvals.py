@@ -109,7 +109,7 @@ class ApprovalVerifier:
         log.critical(
             "SECURITY: the server presented a DIFFERENT approval-signing key than the one pinned "
             "at pairing. Keeping the pinned key; approvals signed with the new key will be "
-            "refused. Unpair and pair again only if your administrator rotated the key."
+            "refused. Sign out and sign in again only if your administrator rotated the key."
         )
         return False
 

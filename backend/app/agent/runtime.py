@@ -216,7 +216,11 @@ class ChatAgent:
         if tool is None:
             return {**result, "is_error": True, "content": f"Unknown tool {block.get('name')!r}"}
         try:
-            content = await run_tool(tool, ctx, block.get("input"))
+            # A savepoint per tool: a failing query rolls back only this tool's work, so the
+            # conversation (and the rest of the turn) can still be saved. A tool that commits
+            # its own work (actions, tasks) still does: that commits through the savepoint.
+            async with ctx.db.begin_nested():
+                content = await run_tool(tool, ctx, block.get("input"))
             ok = True
         except ToolInputError as exc:
             content, ok = str(exc), False

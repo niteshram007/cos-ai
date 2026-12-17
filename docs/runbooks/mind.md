@@ -390,8 +390,8 @@ not worth that, so the call is made directly.
   after speech ends, or after 30 s at most, and posts the clip to `POST /api/v1/voice/transcribe`.
 - **Transcription:** the API puts the clip on the `voice` queue and waits up to
   `VOICE_TIMEOUT_SECONDS` for the answer on a Redis list (`voice:result:<job>`). The `voice`
-  service runs the same faster-whisper model as meeting recordings (`STT_MODEL`, already in the
-  `stt-models` volume; `VOICE_STT_MODEL` overrides it) with concurrency 1.
+  service runs faster-whisper `small` (`VOICE_STT_MODEL`; kept small for speed and the voice
+  container's 1.5 GB) from the `stt-models` volume, with concurrency 1.
 - **Privacy:** clips are decoded and transcribed in memory and never stored. Task results carry
   no spoken words.
 - **Limits:** a clip is at most 2 MB (`VOICE_MAX_BYTES`) and 60 s of audio. Each person can send

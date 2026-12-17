@@ -4,6 +4,17 @@ import type { View } from "../shared";
 
 const POLL_MS = 3000;
 
+const AREA: Record<string, string> = { fs: "Files", doc: "Documents", browser: "Browser", app: "Apps", screen: "Screen", shell: "Command" };
+
+/** "fs_move" -> "Files · Move": plain words instead of internal tool names. */
+function actionLabel(tool: string): string {
+  const [head, ...rest] = tool.split("_");
+  const verb = rest.join(" ");
+  const area = AREA[head];
+  if (!area) return tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  return verb ? `${area} · ${verb.replace(/^./, (c) => c.toUpperCase())}` : area;
+}
+
 /** Thumbnails are immutable per activity row, so cache the data URLs for the app's lifetime. */
 const thumbCache = new Map<string, Promise<string | null>>();
 
@@ -29,7 +40,7 @@ export function activityView(): View {
       void thumbnail(a.id).then((src) => {
         if (src) {
           img.src = src;
-          img.alt = `Screenshot taken during ${a.tool}`;
+          img.alt = `Screenshot taken during: ${a.summary}`;
           img.hidden = false;
         }
       });
@@ -45,7 +56,7 @@ export function activityView(): View {
         h(
           "div",
           { class: "activity-head" },
-          h("span", { class: "tool-name" }, a.tool),
+          h("span", { class: "tool-name" }, actionLabel(a.tool)),
           state ? h("span", { class: `tag tag-${state}` }, state) : null,
           h("time", { datetime: a.ts ?? "" }, fmtTime(a.ts)),
         ),
@@ -78,7 +89,7 @@ export function activityView(): View {
       "section",
       { class: "view", "aria-labelledby": "activity-title" },
       h("h1", { id: "activity-title" }, "Activity"),
-      h("p", { class: "lead" }, "Everything the agent did on this computer in the last 7 days. Kept only on this computer."),
+      h("p", { class: "lead" }, "What the assistant did on this computer in the last 7 days. This record stays on this computer."),
       message,
       list,
     ),

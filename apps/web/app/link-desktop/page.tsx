@@ -27,7 +27,7 @@ function LinkDesktop() {
   const [phase, setPhase] = useState<Phase>(() =>
     valid
       ? { kind: "working" }
-      : { kind: "error", message: "This link is incomplete. Start again from the COS AI desktop app." },
+      : { kind: "error", message: "This link is incomplete. Start again from the Chief of Staff desktop app." },
   );
   const started = useRef(false);
 
@@ -64,18 +64,18 @@ function LinkDesktop() {
 
   const error = phase.kind === "error";
   return (
-    <div className="w-full max-w-md animate-fade-up rounded-2xl border border-line bg-white p-8 text-center shadow-[0_1px_2px_rgb(0_0_0/0.04),0_16px_40px_-20px_rgb(0_0_0/0.15)]">
+    <div className="w-full max-w-md rounded-lg border border-line bg-white p-8 text-center shadow-sm">
       <div className="mb-6 flex justify-center">
         <Orb size={44} state={error ? "idle" : "speaking"} />
       </div>
       <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-        {error ? "This computer wasn't connected" : "Connecting the COS AI app"}
+        {error ? "This computer wasn't connected" : "Connecting the Chief of Staff app"}
       </h1>
       <p className="mt-3 text-sm text-slate-500">
         {phase.kind === "error"
           ? phase.message
           : phase.kind === "returning"
-            ? `Signed in as ${phase.email}. Returning to the desktop app… If nothing happens, check that COS AI is still open on this computer and start again there.`
+            ? `Signed in as ${phase.email}. Returning to the desktop app… If nothing happens, check that Chief of Staff is still open on this computer and start again there.`
             : "Checking your sign-in…"}
       </p>
     </div>

@@ -1,4 +1,4 @@
-//! The "COS AI is controlling your computer" banner: a small always-on-top window at the
+//! The "Chief of Staff is controlling your computer" banner: a small always-on-top window at the
 //! top of the primary screen, click-through and never focused, shown only while the runtime
 //! reports `computer_control_active`, or (with other text) while a meeting is being recorded.
 //! It loads a static local page and has no IPC permissions.
@@ -11,7 +11,7 @@ const HEIGHT: f64 = 40.0;
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("banner.html".into()))
-        .title("COS AI — agent active")
+        .title("Chief of Staff — working on this computer")
         .inner_size(WIDTH, HEIGHT)
         .resizable(false)
         .decorations(false)

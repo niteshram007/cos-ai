@@ -7,9 +7,7 @@ import { CodeConfirmForm, MfaSetupFlow, RecoveryCodes } from "@/components/mfa";
 import {
   api,
   ApiError,
-  desktopAction,
   errorText,
-  type Integrations,
   type MfaStatus,
   type Preferences,
   type SourceName,
@@ -411,86 +409,6 @@ function TeamsChannelsCard() {
   );
 }
 
-function ThisComputerCard() {
-  const items: { action: "controls" | "permissions" | "activity"; title: string; detail: string; tone: string }[] = [
-    { action: "controls", title: "Agent controls", detail: "Stop or resume the agent on this computer, open the workspace, unpair", tone: "text-rose-700" },
-    { action: "permissions", title: "Permissions", detail: "Folders it may use, what it may do on its own, and what always needs your OK", tone: "text-brand-700" },
-    { action: "activity", title: "Activity", detail: "Everything the agent did on this computer in the last 7 days", tone: "text-sky-700" },
-  ];
-  return (
-    <Card title="This computer">
-      <p className="mb-3 text-sm text-slate-500">
-        These settings are kept on this computer and enforced here, even if the server asks for more.
-      </p>
-      <div className="grid gap-2 sm:grid-cols-3">
-        {items.map((i) => (
-          <button
-            key={i.action}
-            onClick={() => desktopAction(i.action)}
-            className="rounded-xl border border-line bg-slate-50/60 p-3 text-left transition hover:border-line-strong hover:bg-white hover:shadow-[0_2px_8px_-2px_rgb(0_0_0/0.06)]"
-          >
-            <div className={`text-sm font-medium ${i.tone}`}>{i.title}</div>
-            <div className="mt-1 text-xs text-slate-500">{i.detail}</div>
-          </button>
-        ))}
-      </div>
-    </Card>
-  );
-}
-
-const RULE_TOOLS: Record<string, string> = {
-  send_email: "Send email",
-  draft_email: "Draft email",
-  schedule_meeting: "Schedule meeting",
-  respond_to_invite: "Respond to invitation",
-  post_teams_message: "Teams message",
-  task_plan: "Task plan",
-  device_tool: "Device action",
-};
-
-/** Actions you chose to let through without asking (moved here from the old Approvals page). */
-function AutoApprovalRules() {
-  const [rules, setRules] = useState<{ tool: string; scope: string }[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api.policy().then((r) => setRules(r.auto_allow)).catch(() => setRules([]));
-  }, []);
-  return (
-    <Card title="Auto-approval rules">
-      <p className="mb-3 text-sm text-slate-500">External recipients and flagged threads always need your approval, whatever the rules say.</p>
-      {error && <ErrorBox>{error}</ErrorBox>}
-      {rules === null ? (
-        <p className="text-sm text-slate-500">Loading…</p>
-      ) : rules.length === 0 ? (
-        <p className="text-sm text-slate-500">No rules. Every action waits for you.</p>
-      ) : (
-        <ul className="divide-y divide-line">
-          {rules.map((r, i) => (
-            <li key={`${r.tool}-${i}`} className="flex items-center justify-between gap-2 py-2 text-sm">
-              <span>
-                {RULE_TOOLS[r.tool] ?? r.tool} — {r.scope === "internal_only" ? "internal recipients only" : r.scope}
-              </span>
-              <button
-                className={btn}
-                onClick={async () => {
-                  setError(null);
-                  try {
-                    setRules((await api.deletePolicyRule(i)).auto_allow);
-                  } catch (err) {
-                    setError(errorText(err, "Could not remove the rule."));
-                  }
-                }}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
-  );
-}
-
 function PasswordCard() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -605,7 +523,7 @@ function SecurityCard() {
             {status?.required && <Pill tone="info">Required</Pill>}
           </div>
           <p className="mt-1 text-sm text-slate-500">
-            When you sign in with your email and password, COS AI also asks for a 6-digit code from an authenticator app
+            When you sign in with your email and password, Chief of Staff also asks for a 6-digit code from an authenticator app
             on your phone.
           </p>
           {status?.enabled && (
@@ -640,7 +558,7 @@ function SecurityCard() {
       {status?.enabled && left <= 3 && (
         <div
           role="status"
-          className={`mt-3 rounded-xl border p-3 text-sm ${left === 0 ? "border-rose-200 bg-rose-50 text-rose-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}
+          className={`mt-3 rounded-md border p-3 text-sm ${left === 0 ? "border-rose-200 bg-rose-50 text-rose-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}
         >
           {left === 0 ? "You have no recovery codes left." : `Only ${left} recovery code${left === 1 ? "" : "s"} left.`} Make new ones so
           you can still sign in if you lose your phone.
@@ -835,162 +753,15 @@ function MeetingsCard() {
 }
 
 /** Personal API tokens (external API + MCP server) and outbound webhooks. */
-function IntegrationsCard() {
-  const [data, setData] = useState<Integrations | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [name, setName] = useState("Claude");
-  const [withTranscripts, setWithTranscripts] = useState(false);
-  const [shown, setShown] = useState<{ label: string; value: string } | null>(null);
-  const [hook, setHook] = useState({ name: "Slack", url: "", format: "slack" as "slack" | "json" });
-  const reload = useCallback(() => {
-    api
-      .integrations()
-      .then(setData)
-      .catch((e) => setError(errorText(e)));
-  }, []);
-  useEffect(() => {
-    let live = true;
-    api
-      .integrations()
-      .then((d) => live && setData(d))
-      .catch((e) => live && setError(errorText(e)));
-    return () => {
-      live = false;
-    };
-  }, []);
-  const run = async (fn: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await fn();
-    } catch (e) {
-      setError(errorText(e));
-    }
-    reload();
-  };
-  if (!data) return error ? <ErrorBox>{error}</ErrorBox> : null;
-  return (
-    <Card title="Integrations">
-      <div className="space-y-5 text-sm">
-        {error && <ErrorBox>{error}</ErrorBox>}
-        {shown && (
-          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-900">
-            <p className="font-medium">{shown.label}: copy it now, it won&apos;t be shown again.</p>
-            <code className="mt-1 block break-all text-xs">{shown.value}</code>
-          </div>
-        )}
-        <section>
-          <h3 className="font-medium">API tokens and MCP</h3>
-          <p className="text-xs text-slate-500">
-            Read-only access to your meetings, notes, commitments and search for tools such as Claude. MCP server:{" "}
-            <code className="break-all">{data.mcp_url}</code> (send the token as a Bearer header).
-          </p>
-          {data.api_tokens_enabled ? (
-            <>
-              <ul className="my-2 space-y-1">
-                {data.tokens.map((t) => (
-                  <li key={t.id} className="flex flex-wrap items-center gap-2">
-                    <code>{t.prefix}…</code>
-                    <span>{t.name}</span>
-                    <span className="text-xs text-slate-500">
-                      {t.scopes.join(", ")}
-                      {t.expires_at ? ` · expires ${new Date(t.expires_at).toLocaleDateString()}` : ""}
-                      {t.last_used_at ? ` · used ${new Date(t.last_used_at).toLocaleDateString()}` : " · never used"}
-                    </span>
-                    <button className="ml-auto text-xs text-red-700 hover:underline" onClick={() => void run(() => api.revokeToken(t.id))}>
-                      Revoke
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <div className="flex flex-wrap items-center gap-2">
-                <input value={name} onChange={(e) => setName(e.target.value)} className={`${input} w-48`} aria-label="Token name" />
-                <label className="flex items-center gap-1 text-xs">
-                  <input type="checkbox" checked={withTranscripts} onChange={(e) => setWithTranscripts(e.target.checked)} />
-                  include full transcripts
-                </label>
-                <button
-                  className={btn}
-                  onClick={() =>
-                    void run(async () => {
-                      const t = await api.createToken(name, withTranscripts ? ["read", "transcripts"] : ["read"]);
-                      setShown({ label: "Your new token", value: t.token });
-                    })
-                  }
-                >
-                  Create token
-                </button>
-              </div>
-            </>
-          ) : (
-            <p className="text-xs text-slate-500">Turned off on this server.</p>
-          )}
-        </section>
-        <section>
-          <h3 className="font-medium">Webhooks</h3>
-          {!data.webhooks_enabled ? (
-            <p className="text-xs text-slate-500">
-              Turned off on this server: webhooks send meeting notes outside it. An administrator can enable them (OUTBOUND_WEBHOOKS_ENABLED).
-            </p>
-          ) : (
-            <>
-              <p className="text-xs text-slate-500">Posts meeting notes and the weekly digest to Slack or any https endpoint (signed JSON).</p>
-              <ul className="my-2 space-y-1">
-                {data.webhooks.map((w) => (
-                  <li key={w.id} className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium">{w.name}</span>
-                    <span className="truncate text-xs text-slate-500">
-                      {w.host} · {w.format} · {w.events.join(", ")}
-                      {w.last_status ? ` · last: ${w.last_status}` : ""}
-                    </span>
-                    <button className="ml-auto text-xs hover:underline" onClick={() => void run(() => api.testWebhook(w.id))}>
-                      Send test
-                    </button>
-                    <button className="text-xs text-red-700 hover:underline" onClick={() => void run(() => api.deleteWebhook(w.id))}>
-                      Delete
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <div className="flex flex-wrap items-center gap-2">
-                <input value={hook.name} onChange={(e) => setHook({ ...hook, name: e.target.value })} className={`${input} w-32`} aria-label="Webhook name" />
-                <input value={hook.url} onChange={(e) => setHook({ ...hook, url: e.target.value })} placeholder="https://hooks.slack.com/services/…" className={`${input} min-w-0 flex-1`} aria-label="Webhook URL" />
-                <select value={hook.format} onChange={(e) => setHook({ ...hook, format: e.target.value as "slack" | "json" })} className={`${input} w-28`} aria-label="Format">
-                  <option value="slack">Slack</option>
-                  <option value="json">JSON</option>
-                </select>
-                <button
-                  className={btn}
-                  onClick={() =>
-                    void run(async () => {
-                      const w = await api.createWebhook({ ...hook, events: data.webhook_events });
-                      setShown({ label: "Signing secret", value: w.secret });
-                      setHook({ ...hook, url: "" });
-                    })
-                  }
-                >
-                  Add webhook
-                </button>
-              </div>
-            </>
-          )}
-        </section>
-      </div>
-    </Card>
-  );
-}
-
 export default function SettingsPage() {
   const me = useMe();
   return (
     <>
       <h1 className="mb-6 text-2xl font-semibold tracking-tight text-slate-900">Settings</h1>
       <div className="grid grid-cols-1 gap-6">
-        {me.client === "desktop" && <ThisComputerCard />}
         <SecurityCard />
         {me.has_password && <PasswordCard />}
-        <AutoApprovalRules />
         <MeetingsCard />
-        <IntegrationsCard />
         <Sources />
         {me.microsoft_connected && <PreferencesCard />}
         {me.microsoft_connected && <TeamsChannelsCard />}

@@ -119,8 +119,9 @@ services:
       resources: { limits: { cpus: "2", memory: 3g } }
 
   # Meeting recordings -> transcripts (speech-to-text on this server; audio never leaves it).
-  # One recording at a time, capped so the live app keeps its CPU: on 2 vCPUs the "small" model
-  # needs ~9 minutes per hour of audio (spikes/stt/results/2026-12-08-server.json).
+  # One recording at a time, capped so the live app keeps its CPU: on 2 vCPUs "large-v3-turbo"
+  # needs ~33 minutes per hour of audio and peaks at ~2.2 GB, inside the 3 GB cap
+  # (spikes/stt/results/2026-12-08-server.json). Recordings over ~2 h get close to the cap.
   transcriber:
     <<: *backend
     build: { context: ../backend, target: transcriber }

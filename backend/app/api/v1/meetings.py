@@ -23,8 +23,33 @@ from app.recordings.service import MEETING_SOURCES
 router = APIRouter(prefix="/meetings", tags=["meetings"])
 
 
+def _attendees(e: SourceItem, names: dict[uuid.UUID, Any]) -> list[dict[str, Any]]:
+    """Attendees with their reply to the invitation (Outlook's "accepted", "tentativelyAccepted",
+    "declined", "none"...) and which one organised the meeting."""
+    responses = (e.extra or {}).get("attendee_responses") or {}
+    out = []
+    for pid in e.participant_person_ids:
+        p = names.get(pid)
+        if p is None:
+            continue
+        email = p.emails[0] if p.emails else None
+        out.append(
+            {
+                "name": p.display_name,
+                "email": email,
+                "response": responses.get(email.lower()) if email else None,
+                "is_organizer": pid == e.author_person_id,
+            }
+        )
+    # Organizer first, then everyone else in name order.
+    out.sort(key=lambda a: (not a["is_organizer"], (a["name"] or a["email"] or "").lower()))
+    return out
+
+
 def _event_summary(e: SourceItem, m: Meeting | None, names: dict[uuid.UUID, Any]) -> dict[str, Any]:
-    x = e.extra
+    x = e.extra or {}
+    attendees = _attendees(e, names)
+    organizer = next((a for a in attendees if a["is_organizer"]), None)
     return {
         "id": str(e.id),
         # "calendar", or "adhoc_meeting" for a conversation recorded without a calendar event
@@ -38,15 +63,25 @@ def _event_summary(e: SourceItem, m: Meeting | None, names: dict[uuid.UUID, Any]
         "location": x.get("location"),
         "response": x.get("response"),
         "web_link": e.web_link,
-        "attendees": [
-            {"name": p.display_name, "email": p.emails[0] if p.emails else None}
-            for pid in e.participant_person_ids
-            if (p := names.get(pid))
-        ],
+        "is_all_day": bool(x.get("is_all_day")),
+        "show_as": x.get("show_as"),
+        "organizer": {"name": organizer["name"], "email": organizer["email"]}
+        if organizer
+        else None,
+        "attendees": attendees,
         "transcript_status": m.transcript_status if m else None,
         "has_prep": bool(m and m.prep),
         "has_digest": bool(m and m.digest),
     }
+
+
+# The calendar asks for a week (or a month on wide screens); anything longer is refused.
+MAX_RANGE = timedelta(days=62)
+
+
+def _aware(d: datetime) -> datetime:
+    """A date-time without an offset is taken as UTC."""
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
 @router.get("")
@@ -55,15 +90,33 @@ async def list_meetings(
     db: DbDep,
     when: Literal["upcoming", "past"] = "upcoming",
     days: int = Query(default=7, ge=1, le=60),
+    start: datetime | None = Query(default=None, description="With `end`: meetings in a range"),
+    end: datetime | None = None,
 ) -> dict[str, Any]:
+    """Upcoming or past meetings for the next/last `days` days, or, with `start` and `end`
+    (ISO 8601 with a UTC offset), every meeting overlapping that range in time order (the
+    calendar view; `when` and `days` are then ignored)."""
     now = datetime.now(timezone.utc)
-    start, end = (
-        (now, now + timedelta(days=days))
-        if when == "upcoming"
-        else (now - timedelta(days=days), now)
-    )
+    ranged = start is not None or end is not None
+    if ranged:
+        if start is None or end is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "give both start and end, or neither"
+            )
+        start, end = _aware(start), _aware(end)
+        if end <= start or end - start > MAX_RANGE:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"end must be after start, at most {MAX_RANGE.days} days later",
+            )
+    else:
+        start, end = (
+            (now, now + timedelta(days=days))
+            if when == "upcoming"
+            else (now - timedelta(days=days), now)
+        )
     events = await events_between(db, session.principal_uuid, start, end, sources=MEETING_SOURCES)
-    if when == "past":
+    if not ranged and when == "past":
         events = [e for e in events if (e.ends_at or e.occurred_at) <= now]
         events.reverse()
     meetings = {

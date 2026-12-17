@@ -21,7 +21,6 @@ import { useLiveEvents } from "@/components/LiveEvents";
 import { Orb, type OrbState } from "@/components/Orb";
 import { useMe } from "@/components/Authed";
 import { useWorkspace } from "@/components/Workspace";
-import { fmtCost } from "@/components/ContextPanel";
 import {
   ActivityLine,
   APPROVAL_TOOLS,
@@ -50,13 +49,6 @@ const ACCEPT = ".pdf,.docx,.xlsx,.txt,.md,.csv,.json,.png,.jpg,.jpeg,.webp,.gif"
 const VOICE_KEY = "cos.voiceReplies";
 const HANDS_FREE_KEY = "cos.handsFree";
 const CONTINUE_WITHIN_MS = 12 * 60 * 60 * 1000; // offer to continue a conversation this recent
-
-const ROUTE_LABEL: Record<RouteTier, string | null> = {
-  local: "Instant reply · no AI cost",
-  light: "Quick answer",
-  standard: null,
-  deep: "Deep work",
-};
 
 const TONE_DOT: Record<string, string> = {
   warn: "bg-amber-400",
@@ -129,6 +121,8 @@ function CopyButton({ text }: { text: string }) {
 }
 
 // --- page ---------------------------------------------------------------------------------
+const MODEL_KEY = "cos.chatModel";
+
 export default function CommandPage() {
   const router = useRouter();
   const me = useMe();
@@ -140,6 +134,29 @@ export default function CommandPage() {
   const [tasks, setTasks] = useState<Record<string, Task>>({});
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // Model for new messages: "auto" lets the server choose; the person's choice is remembered.
+  const [model, setModel] = useState<string>(() =>
+    typeof window === "undefined" ? "auto" : (localStorage.getItem(MODEL_KEY) ?? "auto"),
+  );
+  const [models, setModels] = useState<{ id: string; label: string }[]>([]);
+  useEffect(() => {
+    let live = true;
+    api
+      .chatModels()
+      .then((d) => {
+        if (!live) return;
+        setModels(d.models);
+        setModel((m) => (m === "auto" || d.models.some((x) => x.id === m) ? m : "auto"));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const chooseModel = (id: string) => {
+    setModel(id);
+    localStorage.setItem(MODEL_KEY, id);
+  };
   const [error, setError] = useState<string | null>(null);
   const [voiceReplies, setVoiceReplies] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
@@ -410,6 +427,7 @@ export default function CommandPage() {
           },
           documentIds,
           clientId.current || undefined,
+          model,
         );
         speaker?.flush();
       } catch (err) {
@@ -432,7 +450,7 @@ export default function CommandPage() {
         reloadUsage();
       }
     },
-    [busy, pending, router, tts, adoptConversation, reloadConversations, reloadBriefing, reloadUsage],
+    [busy, pending, router, tts, adoptConversation, reloadConversations, reloadBriefing, reloadUsage, model],
   );
 
   const onVoice = useCallback(
@@ -508,8 +526,9 @@ export default function CommandPage() {
     (a) => a.conversation_id && a.conversation_id === conversationId && !messages.some((m) => m.parts?.some((p) => p.kind === "step" && p.step.approval?.id === a.id)),
   );
   const canSend = !busy && !stt.listening && !pending.some((p) => p.status === "uploading") && (!!input.trim() || pending.some((p) => p.status === "ready"));
-  const routeText = lastRoute ? ROUTE_LABEL[lastRoute.tier] : null;
-  const footer = [routeText, ws.usage ? `Today ${fmtCost(ws.usage.today.cost_usd)}` : null].filter(Boolean).join(" · ");
+  // Which model answered the last message (no cost or tier jargon; admins see usage in the console).
+  const answeredBy = lastRoute?.model ? (models.find((m) => m.id === lastRoute.model)?.label ?? lastRoute.model) : null;
+  const footer = answeredBy ? `Answered by ${answeredBy.replace(/^Claude /, "")}` : "";
 
   const composer = (
     <div className="w-full">
@@ -536,7 +555,7 @@ export default function CommandPage() {
             attachFiles(e.clipboardData.files);
           }
         }}
-        className={`rounded-[20px] border bg-white shadow-[0_1px_2px_rgb(0_0_0/0.04),0_6px_20px_-10px_rgb(0_0_0/0.12)] transition focus-within:border-line-strong focus-within:shadow-[0_1px_2px_rgb(0_0_0/0.04),0_8px_28px_-10px_rgb(0_0_0/0.18)] ${
+        className={`rounded-[20px] border bg-white shadow-sm transition focus-within:border-line-strong focus-within:shadow-sm ${
           stt.listening ? "border-glow-500/60 ring-3 ring-glow-400/15" : dragging ? "border-brand-300 ring-3 ring-brand-500/10" : "border-line"
         }`}
       >
@@ -589,8 +608,8 @@ export default function CommandPage() {
             rows={1}
             maxLength={4000}
             readOnly={stt.listening}
-            placeholder={stt.listening ? "Listening…" : "Message COS AI…"}
-            aria-label="Message COS AI"
+            placeholder={stt.listening ? "Listening…" : "Message Chief of Staff…"}
+            aria-label="Message Chief of Staff"
             className="max-h-52 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[15px] leading-[22px] text-slate-900 placeholder:text-slate-400 focus:outline-none [field-sizing:content] focus-visible:outline-none"
           />
           {stt.supported && (
@@ -607,6 +626,22 @@ export default function CommandPage() {
               {stt.listening && <span className="absolute inset-0 animate-ping rounded-full bg-glow-400/20" />}
               {stt.listening ? <IconStop className="h-[18px] w-[18px]" /> : <IconMic className="h-[18px] w-[18px]" />}
             </button>
+          )}
+          {models.length > 0 && (
+            <select
+              value={model}
+              onChange={(e) => chooseModel(e.target.value)}
+              aria-label="Model"
+              title="Model for your next messages"
+              className="h-9 shrink-0 cursor-pointer appearance-none rounded-md bg-transparent px-2 text-[13px] text-slate-600 hover:bg-black/[0.05] hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+            >
+              <option value="auto">Auto</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label.replace(/^Claude /, "")}
+                </option>
+              ))}
+            </select>
           )}
           <button
             type="submit"
@@ -688,7 +723,7 @@ export default function CommandPage() {
         />
       )}
       {dragging && (
-        <div className="pointer-events-none absolute inset-3 z-20 flex animate-fade-in items-center justify-center rounded-2xl border-2 border-dashed border-brand-300 bg-brand-50/70 text-sm font-medium text-brand-800">
+        <div className="pointer-events-none absolute inset-3 z-20 flex animate-fade-in items-center justify-center rounded-lg border-2 border-dashed border-brand-300 bg-brand-50/70 text-sm font-medium text-brand-800">
           Drop files to attach them
         </div>
       )}
@@ -696,22 +731,22 @@ export default function CommandPage() {
       {empty ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-4">
           <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col justify-center py-8">
-            <div className="flex animate-fade-up items-center gap-3">
+            <div className="flex items-center gap-3">
               <Orb state={orbState} size={30} />
               <h1 className="text-[26px] font-medium tracking-tight text-slate-900 sm:text-[30px]">{briefing?.greeting ?? `Hello, ${firstName}`}</h1>
             </div>
-            <p className="mt-1.5 animate-fade-up pl-[42px] text-[15px] text-slate-500" style={{ animationDelay: "40ms" }}>
+            <p className="mt-1.5 pl-[42px] text-[15px] text-slate-500" style={{ animationDelay: "40ms" }}>
               {stt.listening || wake.armed ? "I'm listening…" : "What should we work on?"}
             </p>
             {error && (
-              <div role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+              <div role="alert" className="mt-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
                 {error}
               </div>
             )}
-            <div className="mt-6 animate-fade-up" style={{ animationDelay: "80ms" }}>
+            <div className="mt-6" style={{ animationDelay: "80ms" }}>
               {composer}
             </div>
-            <div className="mt-4 flex animate-fade-up flex-wrap gap-2" style={{ animationDelay: "120ms" }}>
+            <div className="mt-4 flex flex-wrap gap-2" style={{ animationDelay: "120ms" }}>
               {recent && recent.id !== conversationId && (
                 <button
                   onClick={() => selectConversation(recent.id)}
@@ -734,9 +769,9 @@ export default function CommandPage() {
               ))}
             </div>
             {briefing && briefing.attention.length > 0 && (
-              <div className="mt-8 animate-fade-up" style={{ animationDelay: "160ms" }}>
+              <div className="mt-8" style={{ animationDelay: "160ms" }}>
                 <h2 className="mb-2 text-[13px] font-medium text-slate-500">Needs your attention</h2>
-                <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-white">
+                <ul className="divide-y divide-line overflow-hidden rounded-md border border-line bg-white">
                   {briefing.attention.slice(0, 4).map((a, i) => (
                     <li key={`${a.title}-${i}`}>
                       <Link href={a.link} className="group flex items-center gap-3 px-3.5 py-2.5 transition hover:bg-slate-50">
@@ -774,7 +809,7 @@ export default function CommandPage() {
                 const lastMsg = i === messages.length - 1;
                 if (m.role === "user")
                   return (
-                    <div key={i} className="flex animate-fade-up justify-end">
+                    <div key={i} className="flex justify-end">
                       <div className="flex max-w-[85%] flex-col items-end gap-1.5">
                         {m.attachments && m.attachments.length > 0 && (
                           <div className="flex flex-wrap justify-end gap-1.5">
@@ -798,7 +833,7 @@ export default function CommandPage() {
                 const tail = parts[parts.length - 1];
                 const thinking = lastMsg && busy && (!tail || (tail.kind === "step" && tail.step.status === "done"));
                 return (
-                  <div key={i} className={`animate-fade-up ${m.kind === "notice" ? "rounded-xl border-l-2 border-brand-300 bg-white py-2.5 pr-3 pl-4" : ""}`}>
+                  <div key={i} className={` ${m.kind === "notice" ? "rounded-md border-l-2 border-brand-300 bg-white py-2.5 pr-3 pl-4" : ""}`}>
                     {m.kind === "notice" && <div className="mb-0.5 text-[12px] font-medium text-brand-700">Update</div>}
                     {parts.map((p, k) =>
                       p.kind === "text" ? (
@@ -837,12 +872,12 @@ export default function CommandPage() {
                 );
               })}
               {inlineApprovals.map((a) => (
-                <div key={a.id} className="animate-fade-up">
+                <div key={a.id} className="">
                   <ApprovalNotice a={a} decided={decisions[a.id]} onDecide={decide} />
                 </div>
               ))}
               {error && (
-                <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
                   {error}
                 </div>
               )}

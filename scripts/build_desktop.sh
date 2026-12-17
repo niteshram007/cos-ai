@@ -153,6 +153,8 @@ if [[ "$OS" == Darwin ]]; then
     -o "apps/desktop/src-tauri/binaries/cos-audio-mac-$triple" apps/desktop/mac-audio/main.swift \
     || die "the macOS audio helper didn't compile (Xcode 15 or newer is needed: xcode-select -p, softwareupdate)"
 fi
+# The sign-in screen starts with this server's address filled in.
+export VITE_DEFAULT_SERVER="$SERVER"
 if [[ $SIGNED == 1 ]]; then
   TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
     npm run build -w @cos/desktop -- --config "$override"

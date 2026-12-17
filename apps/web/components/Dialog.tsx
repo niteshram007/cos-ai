@@ -81,7 +81,7 @@ export function Dialog({
         aria-labelledby={titleId}
         aria-describedby={description ? descId : undefined}
         tabIndex={-1}
-        className={`relative flex max-h-[92dvh] w-full animate-fade-up flex-col overflow-y-auto rounded-t-2xl border border-line bg-white p-5 shadow-[0_24px_60px_-20px_rgb(0_0_0/0.35)] focus:outline-none sm:rounded-2xl ${
+        className={`relative flex max-h-[92dvh] w-full flex-col overflow-y-auto rounded-t-2xl border border-line bg-white p-5 shadow-sm focus:outline-none sm:rounded-lg ${
           wide ? "sm:max-w-lg" : "sm:max-w-md"
         }`}
       >

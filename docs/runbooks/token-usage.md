@@ -16,7 +16,7 @@ Where usage is recorded:
 | --- | --- |
 | Chat turns | `conversation_messages.meta` (`usage`, `model`, `tier`) |
 | Background tasks | `tasks.usage` (`steps`, `tokens`, `cost_usd`) |
-| Daily reports | `reports.usage` |
+| Daily reports (not scheduled since 2026-12-17) | `reports.usage` |
 | Everything else (extraction, digests, briefs) | Prometheus `cos_llm_tokens_total` only, in-process; it resets when a worker restarts |
 
 ## Limits in place

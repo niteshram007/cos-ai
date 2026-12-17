@@ -4,68 +4,50 @@ export type OrbState = "idle" | "thinking" | "listening" | "speaking";
 
 const LABEL: Record<OrbState, string> = {
   idle: "Ready",
-  thinking: "Thinking",
+  thinking: "Working",
   listening: "Listening",
   speaking: "Speaking",
 };
 
-/** The agent's presence and COS AI's brand mark: a living orb whose motion follows what it is doing. */
+/**
+ * Chief of Staff's mark: a plain monogram. While the assistant is working, listening or
+ * speaking, a thin ring around it shows activity (small sizes show a simple spinner instead).
+ * The name is kept for the existing call sites.
+ */
 export function Orb({ state = "idle", size = 160 }: { state?: OrbState; size?: number }) {
   const active = state !== "idle";
-  const cyan = state === "listening" || state === "speaking";
+  if (active && size <= 16) {
+    return (
+      <span
+        role="img"
+        aria-label={LABEL[state]}
+        className="inline-block shrink-0 animate-spin rounded-full border-2 border-slate-300 border-t-brand-600"
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+  const ring = Math.max(2, Math.round(size / 14));
   return (
-    <div
+    <span
       role="img"
-      aria-label={`Agent status: ${LABEL[state]}`}
-      className="relative shrink-0"
+      aria-label={active ? LABEL[state] : "Chief of Staff"}
+      className="relative inline-flex shrink-0 items-center justify-center"
       style={{ width: size, height: size }}
     >
-      {/* Halo */}
-      <div
-        className={`absolute -inset-[25%] rounded-full blur-2xl transition-colors duration-700 animate-orb-breathe ${
-          cyan ? "bg-glow-400/25" : "bg-brand-400/20"
-        }`}
-        style={{ animationDuration: active ? "1.6s" : "5s" }}
-      />
-      {/* Spinning energy ring */}
-      <div
-        className={`absolute inset-0 rounded-full ${active ? "animate-orb-spin-fast" : "animate-orb-spin"}`}
-        style={{
-          background: cyan
-            ? "conic-gradient(from 0deg, #16c6ee, #8cf2ff, #7c5cff, #16c6ee)"
-            : "conic-gradient(from 0deg, #7c5cff, #46e3ff, #a38cff, #5536dc, #7c5cff)",
-          mask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
-          WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
-          opacity: 0.9,
-        }}
-      />
-      {/* Core sphere */}
-      <div
-        className="absolute inset-[7%] overflow-hidden rounded-full"
-        style={{
-          background:
-            "radial-gradient(circle at 32% 28%, rgb(255 255 255 / 0.95), transparent 30%), radial-gradient(circle at 50% 55%, #f1edff 0%, #cfc3ff 75%, #b3a2ff 100%)",
-          boxShadow: "inset 0 0 18px rgb(124 92 255 / 0.35), inset 0 -6px 14px rgb(22 198 238 / 0.22), 0 1px 3px rgb(85 54 220 / 0.18)",
-        }}
-      >
-        <div
-          className={`absolute -inset-1/4 opacity-60 ${active ? "animate-orb-spin-fast" : "animate-orb-spin"}`}
-          style={{
-            background: cyan
-              ? "conic-gradient(from 90deg, transparent, rgb(22 198 238 / 0.6), transparent 40%, rgb(124 92 255 / 0.45), transparent 75%)"
-              : "conic-gradient(from 90deg, transparent, rgb(106 74 245 / 0.55), transparent 40%, rgb(22 198 238 / 0.35), transparent 75%)",
-            filter: `blur(${Math.max(2, size / 16)}px)`,
-            animationDirection: "reverse",
-          }}
+      {active && (
+        <span
+          aria-hidden="true"
+          className="absolute animate-pulse rounded-[28%] border-brand-300"
+          style={{ inset: -ring * 1.5, borderWidth: ring }}
         />
-        {state === "thinking" && (
-          <div className="absolute inset-[30%] rounded-full bg-brand-500/40 blur-md animate-orb-breathe" style={{ animationDuration: "0.9s" }} />
-        )}
-      </div>
-    </div>
+      )}
+      <span
+        aria-hidden="true"
+        className="flex h-full w-full items-center justify-center rounded-[24%] bg-brand-800 font-semibold tracking-tight text-white select-none"
+        style={{ fontSize: Math.max(7, size * 0.4), letterSpacing: "-0.02em" }}
+      >
+        {size >= 14 ? "CS" : ""}
+      </span>
+    </span>
   );
-}
-
-export function orbLabel(state: OrbState): string {
-  return LABEL[state];
 }

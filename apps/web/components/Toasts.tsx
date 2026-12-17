@@ -73,7 +73,7 @@ function Toast({ n, onClose, onOpen }: { n: NotificationEvent; onClose: (id: str
 
   return (
     <li
-      className="pointer-events-auto relative w-full animate-fade-up overflow-hidden rounded-xl border border-line bg-white shadow-[0_12px_32px_-10px_rgb(0_0_0/0.22),0_2px_6px_rgb(0_0_0/0.05)]"
+      className="pointer-events-auto relative w-full overflow-hidden rounded-md border border-line bg-white shadow-sm"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocus={() => setPaused(true)}

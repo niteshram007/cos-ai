@@ -89,7 +89,7 @@ export function Menu({
           id={id}
           role="menu"
           aria-label={label}
-          className={`absolute z-50 min-w-44 animate-fade-in rounded-xl border border-line bg-white p-1 shadow-[0_12px_32px_-8px_rgb(0_0_0/0.18),0_2px_6px_rgb(0_0_0/0.05)] ${
+          className={`absolute z-50 min-w-44 animate-fade-in rounded-md border border-line bg-white p-1 shadow-sm ${
             align === "right" ? "right-0" : "left-0"
           } ${direction === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5"} ${menuClassName}`}
         >

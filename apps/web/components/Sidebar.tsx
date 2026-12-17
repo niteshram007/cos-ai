@@ -8,7 +8,6 @@ import { Menu } from "@/components/Menu";
 import { Orb } from "@/components/Orb";
 import { useWorkspace } from "@/components/Workspace";
 import {
-  IconAdmin,
   IconChevronDown,
   IconCommitments,
   IconDevices,
@@ -21,7 +20,6 @@ import {
   IconMemory,
   IconMind,
   IconPlus,
-  IconReport,
   IconSearch,
   IconSettings,
   IconSidebar,
@@ -35,15 +33,12 @@ type NavItem = { href: string; label: string; icon: (p: { className?: string }) 
 export const NAV: NavItem[] = [
   // Meetings works without Microsoft 365 too: desktop recordings and uploads land there.
   { href: "/app/meetings", label: "Meetings", icon: IconMeetings },
-  { href: "/app/shared", label: "Shared with me", icon: IconMeetings },
   { href: "/app/library", label: "Library", icon: IconLibrary },
   { href: "/app/mind", label: "Mind", icon: IconMind },
   { href: "/app/memory", label: "Memory", icon: IconMemory },
-  { href: "/app/reports", label: "Reports", icon: IconReport },
   { href: "/app/devices", label: "Devices", icon: IconDevices },
   { href: "/app/settings", label: "Settings", icon: IconSettings },
 ];
-export const ADMIN: NavItem = { href: "/app/admin", label: "Admin", icon: IconAdmin };
 export const MICROSOFT: NavItem[] = [
   { href: "/app/today", label: "Today", icon: IconToday },
   { href: "/app/commitments", label: "Commitments", icon: IconCommitments },
@@ -112,7 +107,7 @@ function ConversationRow({ c, active, disabled, onOpen }: { c: ConversationSumma
             }}
             onFocus={(e) => e.currentTarget.select()}
             aria-label="Conversation name"
-            className="w-full rounded-lg border border-brand-300 bg-white px-2.5 py-[6px] text-[14px] text-slate-900 shadow-[0_0_0_3px_rgb(124_92_255/0.12)] focus:outline-none"
+            className="w-full rounded-lg border border-brand-300 bg-white px-2.5 py-[6px] text-[14px] text-slate-900 shadow-sm focus:outline-none"
           />
         </form>
       </li>
@@ -199,7 +194,8 @@ export function Sidebar({
     const list = [...(ws.conversations ?? [])].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
     return q ? list.filter((c) => (c.title ?? "untitled").toLowerCase().includes(q)) : list;
   }, [ws.conversations, query]);
-  const nav = me.role === "admin" ? [...NAV, ADMIN] : NAV;
+  // Administration is in a browser (the admin console), not in the workspace.
+  const nav = NAV;
 
   const closeSearch = () => {
     setSearching(false);
@@ -220,7 +216,7 @@ export function Sidebar({
         </button>
         <Link href="/app" onClick={() => { ws.selectConversation(null); navigate(); }} className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-1">
           <Orb size={18} />
-          <span className="text-[14px] font-semibold tracking-tight text-slate-900">COS AI</span>
+          <span className="text-[14px] font-semibold tracking-tight text-slate-900">Chief of Staff</span>
         </Link>
         <span
           className={`ml-auto h-1.5 w-1.5 shrink-0 rounded-full ${ws.connected ? "bg-emerald-500" : "bg-slate-300"}`}
@@ -302,7 +298,7 @@ export function Sidebar({
               aria-controls="agent-conversations"
               className="flex items-center gap-1 rounded-md px-2.5 py-1 text-[13px] font-medium text-slate-600 transition hover:text-slate-900"
             >
-              Agent
+              Conversations
               <IconChevronDown className={`h-3.5 w-3.5 transition-transform duration-200 ${agentOpen ? "" : "-rotate-90"}`} />
             </button>
             <button
@@ -357,7 +353,7 @@ export function Sidebar({
               </span>
               <span className="min-w-0 flex-1 leading-tight">
                 <span className="block truncate text-[13px] font-medium text-slate-800">{name}</span>
-                <span className="block truncate text-[11.5px] text-slate-500">COS AI{me.role === "admin" ? " · Admin" : ""}</span>
+                <span className="block truncate text-[11.5px] text-slate-500">Chief of Staff{me.role === "admin" ? " · Admin" : ""}</span>
               </span>
               <IconChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
             </>

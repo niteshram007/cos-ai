@@ -1,7 +1,7 @@
 "use client";
 
 export const btn =
-  "rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-[0_1px_0_rgb(0_0_0/0.03)] transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-40";
+  "rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-40";
 export const btnPrimary =
   "rounded-lg bg-slate-900 px-3.5 py-1.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-40";
 export const input =
@@ -26,7 +26,7 @@ export function Badge({ tone = "neutral", children }: { tone?: Tone; children: R
 
 export function ErrorBox({ children }: { children: React.ReactNode }) {
   return (
-    <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm break-words text-rose-800">
+    <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 p-3 text-sm break-words text-rose-800">
       {children}
     </div>
   );

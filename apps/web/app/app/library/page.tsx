@@ -77,7 +77,7 @@ export default function LibraryPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Library</h1>
           <p className="mt-1 max-w-xl text-sm text-slate-500">
-            Documents COS AI can read in any conversation or task. Drop files anywhere on this page.
+            Documents Chief of Staff can read in any conversation or task. Drop files anywhere on this page.
           </p>
         </div>
         <div className="flex w-full gap-2 sm:w-auto">
@@ -105,7 +105,7 @@ export default function LibraryPage() {
       {error && <ErrorBox>{error}</ErrorBox>}
 
       <div
-        className={`rounded-2xl border border-dashed p-5 text-center text-sm transition ${
+        className={`rounded-lg border border-dashed p-5 text-center text-sm transition ${
           dragging ? "border-brand-300 bg-brand-50 text-brand-800" : "border-line-strong text-slate-500"
         }`}
       >
@@ -118,7 +118,7 @@ export default function LibraryPage() {
 
       {!docs && !error && <p className="text-sm text-slate-500">Loading…</p>}
       {docs && docs.length === 0 && (
-        <div className="rounded-2xl border border-line bg-white p-10 text-center">
+        <div className="rounded-lg border border-line bg-white p-10 text-center">
           <p className="text-lg font-medium text-slate-800">{query ? "Nothing matches" : "Your library is empty"}</p>
           <p className="mt-1 text-sm text-slate-500">
             {query ? "Try other words." : "Upload contracts, plans, reports or spreadsheets, then ask about them."}
@@ -130,7 +130,7 @@ export default function LibraryPage() {
         {docs?.map((d) => (
           <li
             key={d.id}
-            className="group flex flex-col rounded-2xl border border-line bg-white p-4 shadow-[0_1px_2px_rgb(0_0_0/0.03)] transition hover:border-line-strong hover:shadow-[0_4px_14px_-6px_rgb(0_0_0/0.1)]"
+            className="group flex flex-col rounded-lg border border-line bg-white p-4 shadow-sm transition hover:border-line-strong hover:shadow-sm"
           >
             <div className="flex items-start gap-3">
               <DocIcon kind={d.kind} />

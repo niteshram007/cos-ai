@@ -89,7 +89,7 @@ export function Markdown({ text, citations }: { text: string; citations: Record<
     if (/^\s*```/.test(line)) {
       if (code) {
         blocks.push(
-          <pre key={blocks.length} className="my-3 overflow-x-auto rounded-xl border border-line bg-slate-50 px-4 py-3 font-mono text-[13px] leading-relaxed text-slate-800">
+          <pre key={blocks.length} className="my-3 overflow-x-auto rounded-md border border-line bg-slate-50 px-4 py-3 font-mono text-[13px] leading-relaxed text-slate-800">
             <code>{code.join("\n")}</code>
           </pre>,
         );
@@ -136,7 +136,7 @@ export function Markdown({ text, citations }: { text: string; citations: Record<
   // An unterminated fence (still streaming): show what has arrived.
   if (code)
     blocks.push(
-      <pre key={blocks.length} className="my-3 overflow-x-auto rounded-xl border border-line bg-slate-50 px-4 py-3 font-mono text-[13px] leading-relaxed text-slate-800">
+      <pre key={blocks.length} className="my-3 overflow-x-auto rounded-md border border-line bg-slate-50 px-4 py-3 font-mono text-[13px] leading-relaxed text-slate-800">
         <code>{(code as string[]).join("\n")}</code>
       </pre>,
     );

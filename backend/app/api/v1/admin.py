@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -28,7 +29,18 @@ from app.auth.access import (
 from app.auth.mfa import disable_mfa, mfa_enabled
 from app.auth.passwords import WeakPassword, clear_failures, hash_password
 from app.auth.sessions import revoke_all_sessions
-from app.db.models import AccessGrant, AuditLog, Device, Principal
+from app.db.models import (
+    AccessGrant,
+    ApiToken,
+    AuditLog,
+    Conversation,
+    ConversationMessage,
+    Device,
+    Principal,
+    Reflection,
+    Report,
+    Thought,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -378,3 +390,122 @@ async def audit(
             for e, email in rows
         ]
     }
+
+
+# --- Usage and API access (admin console) ----------------------------------------------------
+
+
+@router.get("/usage")
+async def usage(
+    admin: AdminDep, db: DbDep, period: Literal["today", "month"] = "month"
+) -> dict[str, Any]:
+    """AI usage per person since the start of today or of this month (UTC): chat replies,
+    tokens and estimated cost, plus the background assistant's (Mind) cost."""
+    from app.api.v1.agent import _add, _empty_usage  # shared with the personal usage view
+
+    now = datetime.now(timezone.utc)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "month":
+        start = start.replace(day=1)
+    people: dict[uuid.UUID, dict[str, Any]] = {}
+
+    def person(pid: uuid.UUID) -> dict[str, Any]:
+        if pid not in people:
+            people[pid] = {**_empty_usage(), "replies": 0, "background_cost_usd": 0.0}
+        return people[pid]
+
+    rows = await db.execute(
+        select(Conversation.principal_id, ConversationMessage.meta)
+        .join(Conversation, Conversation.id == ConversationMessage.conversation_id)
+        .where(ConversationMessage.role == "assistant", ConversationMessage.created_at >= start)
+    )
+    for pid, meta in rows:
+        meta = meta or {}
+        if meta.get("kind") == "notice":
+            continue
+        p = person(pid)
+        _add(p, meta.get("model"), meta.get("usage"))
+        if meta.get("text"):
+            p["replies"] += 1
+    for pid, model, rep_usage in await db.execute(
+        select(Report.principal_id, Report.model, Report.usage).where(Report.created_at >= start)
+    ):
+        _add(person(pid), model, rep_usage)
+    for table in (Thought, Reflection):
+        for pid, spent in await db.execute(
+            select(table.principal_id, func.coalesce(func.sum(table.cost_usd), 0.0))
+            .where(table.created_at >= start)
+            .group_by(table.principal_id)
+        ):
+            person(pid)["background_cost_usd"] += float(spent or 0.0)
+
+    names = {
+        p.id: p
+        for p in await db.scalars(select(Principal).where(Principal.id.in_(list(people))))
+    } if people else {}
+    out = []
+    for pid, u in people.items():
+        p = names.get(pid)
+        out.append(
+            {
+                "principal_id": str(pid),
+                "email": p.email if p else None,
+                "name": p.display_name if p else None,
+                "replies": u["replies"],
+                "input_tokens": u["input_tokens"],
+                "output_tokens": u["output_tokens"],
+                "cache_read_tokens": u["cache_read_tokens"],
+                "cost_usd": round(u["cost_usd"] + u["background_cost_usd"], 4),
+                "background_cost_usd": round(u["background_cost_usd"], 4),
+            }
+        )
+    out.sort(key=lambda r: r["cost_usd"], reverse=True)
+    totals = {
+        k: (round(sum(r[k] for r in out), 4) if k.endswith("usd") else sum(r[k] for r in out))
+        for k in ("replies", "input_tokens", "output_tokens", "cost_usd")
+    }
+    return {"period": period, "since": start.isoformat(), "people": out, "totals": totals}
+
+
+@router.get("/api-tokens")
+async def api_tokens(admin: AdminDep, db: DbDep) -> dict[str, Any]:
+    """Every person's API tokens (never the token itself), newest first."""
+    from app.api.v1.integrations import _token_view
+
+    rows = await db.execute(
+        select(ApiToken, Principal.email, Principal.display_name)
+        .join(Principal, Principal.id == ApiToken.principal_id)
+        .order_by(ApiToken.created_at.desc())
+    )
+    return {
+        "tokens": [
+            {
+                **_token_view(t),
+                "owner_email": email,
+                "owner_name": name,
+                "revoked_at": t.revoked_at.isoformat() if t.revoked_at else None,
+            }
+            for t, email, name in rows
+        ]
+    }
+
+
+@router.delete("/api-tokens/{token_id}")
+async def revoke_api_token(token_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+    """Revoke anyone's API token (it stops working at once)."""
+    row = await db.get(ApiToken, token_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(timezone.utc)
+        await write_audit(
+            db,
+            action="admin.api_token_revoked",
+            actor_type="user",
+            actor_id=str(admin.id),
+            principal_id=row.principal_id,
+            target=str(row.id),
+            details={"name": row.name},
+        )
+        await db.commit()
+    return {"revoked": True}

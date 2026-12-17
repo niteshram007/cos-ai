@@ -235,7 +235,7 @@ function Today() {
       </p>
 
       {notConnected && (
-        <div className="mt-6 rounded-xl border border-brand-100 bg-brand-50 p-4 text-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="mt-6 rounded-md border border-brand-100 bg-brand-50 p-4 text-sm dark:border-slate-800 dark:bg-slate-900">
           Connect Outlook mail and calendar to get started.{" "}
           <Link href="/app/settings" className="font-medium text-brand-700 underline dark:text-brand-100">
             Go to Settings

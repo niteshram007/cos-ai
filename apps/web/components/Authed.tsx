@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { LiveEventsProvider } from "@/components/LiveEvents";
+import { AdminConsole } from "@/components/AdminConsole";
 import { api, ApiError, desktopAction, inDesktopApp, onMfaSetupRequired, type Me } from "@cos/api-client";
 import { DesktopOnly } from "@/components/DesktopOnly";
 import { IdleSignOut } from "@/components/IdleSignOut";
@@ -69,6 +70,8 @@ export function Authed({ children }: { children: React.ReactNode }) {
 
   // Desktop app sessions are kept by the app itself; only web sessions sign out when idle.
   const idle = me.client !== "desktop" && !inDesktopApp() && (me.idle_minutes ?? 0) > 0;
+  // In a browser the web app is the admin console; the assistant itself lives in the desktop app.
+  const adminConsole = me.role === "admin" && me.client !== "desktop" && !inDesktopApp();
   return (
     <MeContext.Provider value={me}>
       <SessionContext.Provider value={{ refresh, logout }}>
@@ -78,6 +81,10 @@ export function Authed({ children }: { children: React.ReactNode }) {
             <DesktopOnly me={me} onLogout={logout} />
           ) : me.mfa_setup_required ? (
             <MfaSetupGate me={me} onDone={refresh} onLogout={logout} />
+          ) : adminConsole ? (
+            <AdminConsole me={me} onLogout={logout}>
+              {children}
+            </AdminConsole>
           ) : (
             <LiveEventsProvider>
               <AppShell me={me} onLogout={logout}>

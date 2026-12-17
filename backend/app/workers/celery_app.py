@@ -59,7 +59,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_time_limit=15 * 60,
     task_soft_time_limit=14 * 60,
-    broker_transport_options={"visibility_timeout": 3600},
+    # Redis hands an unacknowledged task out again after this long. Transcription is acknowledged
+    # late and may run up to TRANSCRIBE_TIME_LIMIT (3 h), so this must be longer than that.
+    broker_transport_options={"visibility_timeout": 4 * 60 * 60},
     task_serializer="json",
     accept_content=["json"],
     timezone="UTC",
@@ -72,8 +74,8 @@ celery_app.conf.update(
         "meeting-prep": {"task": "intel.prep_upcoming", "schedule": 5 * 60},
         "meeting-digest-sweep": {"task": "intel.digest_sweep", "schedule": 15 * 60},
         "daily-briefs": {"task": "intel.daily_briefs", "schedule": 10 * 60},
-        "daily-reports": {"task": "reports.due", "schedule": 10 * 60},
-        "weekly-digests": {"task": "reports.weekly_due", "schedule": 30 * 60},
+        # Reports (reports.due, reports.weekly_due) are retired from the product: not scheduled.
+        # The tasks and /api/v1/reports stay for compatibility and on-demand use.
         "follow-through": {"task": "followthrough.run", "schedule": 30 * 60},
         "mind-pulse": {"task": "mind.pulse", "schedule": settings.mind_pulse_seconds},
         "mind-reflect": {"task": "mind.reflect", "schedule": 60 * 60},

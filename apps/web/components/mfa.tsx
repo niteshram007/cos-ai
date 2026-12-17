@@ -97,7 +97,7 @@ export function CodeField({
         <p id={hintId} className="mt-1 text-xs text-slate-500">
           {recovery
             ? "One of the codes you saved when you turned on two-step verification. Each works once."
-            : "Open your authenticator app and enter the 6-digit code it shows for COS AI."}
+            : "Open your authenticator app and enter the 6-digit code it shows for Chief of Staff."}
         </p>
       )}
       {onRecoveryChange && (
@@ -195,7 +195,7 @@ export function RecoveryCodes({
   useEffect(() => heading.current?.focus(), []);
 
   const asText = [
-    `COS AI recovery codes for ${email}`,
+    `Chief of Staff recovery codes for ${email}`,
     `Made ${new Date().toLocaleString()}`,
     "",
     "Use one of these to sign in if you can't get a code from your authenticator app.",
@@ -216,7 +216,7 @@ export function RecoveryCodes({
       </p>
       <ol
         aria-label="Recovery codes"
-        className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-xl border border-line bg-slate-50 p-3 font-mono text-[13.5px] tracking-wide text-slate-900 select-all sm:grid-cols-2"
+        className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-md border border-line bg-slate-50 p-3 font-mono text-[13.5px] tracking-wide text-slate-900 select-all sm:grid-cols-2"
       >
         {codes.map((c) => (
           <li key={c}>{c}</li>
@@ -304,7 +304,7 @@ export function MfaSetupFlow({
     } catch (err) {
       setCode("");
       if (err instanceof ApiError && err.status === 410) {
-        setNotice("Setting up took too long, so here's a new QR code. Remove the old COS AI entry from your app, scan this one, and enter the new code.");
+        setNotice("Setting up took too long, so here's a new QR code. Remove the old Chief of Staff entry from your app, scan this one, and enter the new code.");
         setSetup(null);
         await start();
       } else if (err instanceof ApiError && err.status === 409) {
@@ -346,12 +346,12 @@ export function MfaSetupFlow({
         <li>
           <span className="font-medium text-slate-900">2. Scan this QR code with the app.</span>
           <div className="mt-2 flex flex-col items-start gap-3 sm:flex-row sm:items-center">
-            <div className="flex h-44 w-44 shrink-0 items-center justify-center rounded-xl border border-line bg-white p-2">
+            <div className="flex h-44 w-44 shrink-0 items-center justify-center rounded-md border border-line bg-white p-2">
               {setup ? (
                 // eslint-disable-next-line @next/next/no-img-element -- an inline SVG from the API, shown as a data: image
                 <img
                   src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr_svg)}`}
-                  alt="QR code to add COS AI to your authenticator app"
+                  alt="QR code to add Chief of Staff to your authenticator app"
                   className="h-full w-full"
                 />
               ) : loadError ? null : (
@@ -381,7 +381,7 @@ export function MfaSetupFlow({
         </li>
       </ol>
       <div aria-live="polite">
-        {notice && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{notice}</p>}
+        {notice && <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{notice}</p>}
       </div>
       {loadError && (
         <div className="space-y-2">

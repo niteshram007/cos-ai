@@ -267,7 +267,7 @@ export function TaskBar() {
           ref={pop}
           role="dialog"
           aria-label={open.kind === "task" ? "Task details" : "Approval"}
-          className="fixed z-50 animate-fade-in rounded-xl border border-line bg-white p-3.5 shadow-[0_16px_40px_-12px_rgb(0_0_0/0.22),0_2px_6px_rgb(0_0_0/0.05)]"
+          className="fixed z-50 animate-fade-in rounded-md border border-line bg-white p-3.5 shadow-sm"
           style={{ top: pos.top, left: pos.left, width: pos.width }}
         >
           <button

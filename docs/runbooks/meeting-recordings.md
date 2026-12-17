@@ -29,7 +29,8 @@ never sent to a third party. Only the redacted transcript text goes to the LLM, 
    - Chunks are sealed with the same envelope encryption as library documents, under
      `DOCUMENTS_DIR/recordings/<principal>/<recording>/`.
 3. **Transcriber** (`transcriber` service, queue `transcribe`, `backend/app/recordings/`):
-   faster-whisper `small` (int8, 2 threads). Each segment is labelled by comparing the two
+   faster-whisper `large-v3-turbo` (int8, 2 threads, beam 1), hinted with the meeting's subject,
+   organizer and attendee names so names and terms come out right. Each segment is labelled by comparing the two
    channels: microphone-dominant means the user, otherwise "Other participants" (or the other
    attendee's name in a 1:1). The transcript becomes a `transcript` item linked to:
    - the calendar event it overlaps (at least 25 % of the recording, or 5 minutes), so the
@@ -109,7 +110,9 @@ transcription VM or a GPU (see the master plan's spike results).
 | Setting | Default | Meaning |
 |---|---|---|
 | `RECORDINGS_ENABLED` | `true` | Off: new recordings and uploads are refused (409). |
-| `STT_MODEL` | `small` | faster-whisper model; `large-v3-turbo` is more accurate but ~4× slower on CPU. |
+| `STT_MODEL` | `large-v3-turbo` | faster-whisper model for meetings (~33 min per audio hour on 2 vCPUs, ~2.2 GB peak). `small` is ~4× faster and less accurate. |
+| `STT_BEAM_SIZE` | `1` | Beam search width; higher is slower. |
+| `STT_CONTEXT_PROMPT` | `true` | Pass the meeting subject and attendee names to the transcriber as hints. |
 | `STT_THREADS` | `2` | CPU threads for one transcription. |
 | `STT_LANGUAGE` | (detect) | e.g. `en` to skip language detection. |
 | `RECORDING_AUDIO_RETENTION_DAYS` | `30` | Raw audio is deleted after this; transcripts stay (`0` = keep). |
@@ -142,7 +145,8 @@ transcription VM or a GPU (see the master plan's spike results).
    **Note:** production currently runs images built from 67ce412 plus uncommitted changes, so
    this deploy also ships everything committed since (the vulnerability patch, the desktop
    0.5.1 changes). Test the full set first.
-3. The first transcription downloads the `small` model (~0.5 GB) into the `stt-models` volume.
+3. The first transcription downloads the model into the `stt-models` volume (`large-v3-turbo`
+   ~1.6 GB; `small`, used for voice clips, ~0.5 GB).
 4. Check: `scripts/deploy.sh status` shows `transcriber` running. Upload a short audio file
    under Meetings, and it appears under Past meetings with a transcript within a few minutes.
 5. Desktop: the record button needs desktop **0.5.1** (rebuild and publish per

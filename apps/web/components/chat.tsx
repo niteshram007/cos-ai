@@ -143,7 +143,7 @@ export function ActivityLine({ step, task }: { step: Step; task?: Task }) {
                 Tool <code className="rounded bg-slate-100 px-1 py-px font-mono text-[11.5px] text-slate-600">{step.tool}</code>
               </>
             ) : (
-              "Agent event"
+              "Assistant step"
             )}
             {secs !== null && ` · ${secs < 10 ? secs.toFixed(1) : Math.round(secs)} s`}
           </p>
@@ -159,7 +159,7 @@ const LIVE_STATES = ["created", "planning", "ready", "running", "retry"];
 export function TaskCard({ task }: { task: Task }) {
   const live = LIVE_STATES.includes(task.state);
   return (
-    <Link href={`/app/tasks/${task.id}`} className="mt-1.5 mb-2 block rounded-xl border border-line bg-white p-3 transition hover:border-line-strong hover:shadow-[0_2px_8px_-2px_rgb(0_0_0/0.06)]">
+    <Link href={`/app/tasks/${task.id}`} className="mt-1.5 mb-2 block rounded-md border border-line bg-white p-3 transition hover:border-line-strong hover:shadow-sm">
       <div className="flex items-center gap-2.5">
         <span
           className={`h-2 w-2 shrink-0 rounded-full ${live ? "animate-pulse bg-brand-500" : task.state === "completed" ? "bg-emerald-500" : ["failed", "rejected"].includes(task.state) ? "bg-rose-500" : "bg-amber-400"}`}
@@ -217,7 +217,7 @@ export function DocumentCard({ d }: { d: LibraryDocument }) {
   const [open, setOpen] = useState(false);
   const previewId = useId();
   return (
-    <div className={`mt-1.5 mb-2 rounded-xl border border-line bg-white transition ${open ? "max-w-full" : "max-w-md"}`}>
+    <div className={`mt-1.5 mb-2 rounded-md border border-line bg-white transition ${open ? "max-w-full" : "max-w-md"}`}>
       <div className="flex items-center gap-3 p-3">
         <DocIcon kind={d.kind} />
         <div className="min-w-0 flex-1">
@@ -272,7 +272,7 @@ export function ApprovalNotice({ a, decided, onDecide }: {
     }
   };
   return (
-    <div className="mt-1.5 mb-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-sm text-amber-950">
+    <div className="mt-1.5 mb-2 rounded-md border border-amber-200 bg-amber-50/70 p-3 text-sm text-amber-950">
       <div className="flex items-start gap-2.5">
         <IconShield className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
         <div className="min-w-0 flex-1">

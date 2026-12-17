@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "COS AI",
+        "title": "Chief of Staff",
         "width": 980,
         "height": 700,
         "minWidth": 420,
@@ -52,8 +52,8 @@
     "targets": "all",
     "publisher": "Chief of Staff",
     "category": "Productivity",
-    "shortDescription": "COS AI, your AI chief of staff",
-    "longDescription": "Runs the COS AI agent on your computer: files, documents, browser and apps, under permission controls you set. Pairs with your COS AI account.",
+    "shortDescription": "Chief of Staff for Mindteck",
+    "longDescription": "Runs the Chief of Staff assistant on your computer: files, documents, browser and apps, under permission controls you set. Pairs with your COS AI account.",
     "copyright": "\u00a9 Chief of Staff",
     "icon": [
       "icons/32x32.png",

@@ -3,47 +3,44 @@
 @source "../../../packages/ui/src";
 
 /*
- * COS AI is light only. Older pages still carry `dark:` variants; bind them to an attribute that is
+ * Chief of Staff is light only. Older pages still carry `dark:` variants; bind them to an attribute that is
  * never set so they stay inert even when the operating system prefers dark.
  */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme {
-  /* Calm neutral grey with a hint of warmth (the slate name is kept so existing pages follow). */
-  --color-slate-50: #fafaf9;
-  --color-slate-100: #f4f4f2;
-  --color-slate-200: #e8e7e4;
-  --color-slate-300: #d6d5d1;
-  --color-slate-400: #a3a29d;
-  --color-slate-500: #75746f;
-  --color-slate-600: #575652;
-  --color-slate-700: #41403c;
-  --color-slate-800: #2a2a27;
-  --color-slate-900: #1b1b19;
-  --color-slate-950: #0e0e0d;
-
-  /* One accent: brand violet. */
-  --color-brand-50: #f4f1ff;
-  --color-brand-100: #e9e3ff;
-  --color-brand-200: #d4c9ff;
-  --color-brand-300: #b5a3ff;
-  --color-brand-400: #9479ff;
-  --color-brand-500: #7c5cff;
-  --color-brand-600: #6a4af5;
-  --color-brand-700: #5536dc;
-  --color-brand-800: #4329b0;
-  --color-brand-900: #33228a;
-  /* Cyan, used only inside the orb for listening/speaking. */
-  --color-glow-300: #8cf2ff;
-  --color-glow-400: #46e3ff;
-  --color-glow-500: #16c6ee;
-
+  /* Cool, neutral greys (the slate name is kept so existing pages follow). */
+  --color-slate-50: #f8f9fb;
+  --color-slate-100: #f1f3f6;
+  --color-slate-200: #e3e7ec;
+  --color-slate-300: #cdd3db;
+  --color-slate-400: #98a1ad;
+  --color-slate-500: #6b7380;
+  --color-slate-600: #4d5562;
+  --color-slate-700: #374050;
+  --color-slate-800: #222a36;
+  --color-slate-900: #141a24;
+  --color-slate-950: #0a0e15;
+  /* One accent: corporate navy blue. */
+  --color-brand-50: #eef3fb;
+  --color-brand-100: #dbe6f6;
+  --color-brand-200: #b9cdec;
+  --color-brand-300: #8eaedd;
+  --color-brand-400: #5f88c9;
+  --color-brand-500: #3a69b3;
+  --color-brand-600: #28559c;
+  --color-brand-700: #1f447f;
+  --color-brand-800: #183564;
+  --color-brand-900: #12284b;
+  /* Listening/speaking states use the accent too (kept as glow-* for existing classes). */
+  --color-glow-300: #8eaedd;
+  --color-glow-400: #5f88c9;
+  --color-glow-500: #3a69b3;
   /* Surfaces */
-  --color-canvas: #faf9f7;
+  --color-canvas: #f6f7f9;
   --color-surface: #ffffff;
-  --color-line: #ebe9e5;
-  --color-line-strong: #dddbd6;
-
+  --color-line: #e5e8ec;
+  --color-line-strong: #d3d8df;
   --font-sans: var(--font-inter), "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: var(--font-inter), "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 

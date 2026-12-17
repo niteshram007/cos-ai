@@ -412,9 +412,10 @@ export default function AdminPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">Admin</h1>
+        <h1 className="text-2xl font-semibold">People</h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-          Only the people listed here can sign in to COS AI, on the web or in the desktop app.
+          Only the people listed here can sign in. Administrators manage this console in a browser; everyone uses the
+          assistant in the desktop app.
         </p>
       </div>
       {error && <ErrorBox>{error}</ErrorBox>}

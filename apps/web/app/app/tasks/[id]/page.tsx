@@ -148,7 +148,7 @@ export default function TaskDetailPage() {
               <ApprovalNotice key={a.id} a={a} decided={decisions[a.id]} onDecide={decide} />
             ))}
           {!ws.approvals.some((a) => a.task_id === task.id || waiting.some((st) => st.approval_id === a.id)) && (
-            <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Waiting for your approval.</p>
+            <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Waiting for your approval.</p>
           )}
         </div>
       )}

@@ -23,7 +23,7 @@ function FactRow({ fact, onSave, onDelete, onPin }: {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(fact.content);
   return (
-    <li className="group flex items-start gap-3 rounded-xl px-3 py-2.5 transition hover:bg-slate-50">
+    <li className="group flex items-start gap-3 rounded-md px-3 py-2.5 transition hover:bg-slate-50">
       <span className={`mt-2 h-1.5 w-1.5 shrink-0 rounded-full ${fact.pinned ? "bg-brand-600" : "bg-slate-300"}`} aria-hidden="true" />
       <div className="min-w-0 flex-1">
         {editing ? (
@@ -108,7 +108,7 @@ export default function MemoryPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Memory</h1>
           <p className="mt-1 text-sm text-slate-500">
-            What COS AI knows about you. It learns from your conversations and uses this every time you talk.
+            What Chief of Staff knows about you. It learns from your conversations and uses this every time you talk.
             Edit anything, pin what must never be forgotten.
           </p>
         </div>
@@ -122,7 +122,7 @@ export default function MemoryPage() {
             setContent("");
           });
         }}
-        className="flex flex-col gap-2 rounded-2xl border border-line bg-white p-3 shadow-[0_1px_2px_rgb(0_0_0/0.03)] sm:flex-row"
+        className="flex flex-col gap-2 rounded-lg border border-line bg-white p-3 shadow-sm sm:flex-row"
       >
         <select value={category} onChange={(e) => setCategory(e.target.value as KnowledgeCategory)} aria-label="Category" className={`${input} sm:w-40`}>
           {CATS.map((c) => (
@@ -152,9 +152,9 @@ export default function MemoryPage() {
 
       {!facts && !error && <p className="text-sm text-slate-500">Loading…</p>}
       {facts && facts.length === 0 && (
-        <div className="rounded-2xl border border-dashed border-line-strong bg-white/60 p-10 text-center">
+        <div className="rounded-lg border border-dashed border-line-strong bg-white/60 p-10 text-center">
           <p className="text-lg font-medium text-slate-800">Nothing remembered yet</p>
-          <p className="mt-1 text-sm text-slate-500">Talk to COS AI about how you work, your team and your goals. It will remember.</p>
+          <p className="mt-1 text-sm text-slate-500">Talk to Chief of Staff about how you work, your team and your goals. It will remember.</p>
         </div>
       )}
 
@@ -163,7 +163,7 @@ export default function MemoryPage() {
           const group = shown.filter((f) => f.category === c.key);
           if (!group.length) return null;
           return (
-            <section key={c.key} className="rounded-2xl border border-line bg-white p-4 shadow-[0_1px_2px_rgb(0_0_0/0.03)]">
+            <section key={c.key} className="rounded-lg border border-line bg-white p-4 shadow-sm">
               <div className="mb-2 flex items-baseline justify-between gap-2 px-3">
                 <h2 className="flex items-center gap-2 text-[15px] font-semibold text-slate-900">
                   <span className={`h-2 w-2 rounded-full ${c.tint}`} aria-hidden="true" />

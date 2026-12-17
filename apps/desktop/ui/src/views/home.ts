@@ -9,8 +9,8 @@ export function homeView(ctx: Ctx): View {
   const haltedBanner = h(
     "div",
     { class: "banner banner-warn", role: "status", hidden: true },
-    h("strong", {}, "Agent stopped. "),
-    "Nothing runs on this computer until you resume.",
+    h("strong", {}, "Paused. "),
+    "The assistant won't do anything on this computer until you resume.",
     h(
       "button",
       {
@@ -21,38 +21,17 @@ export function homeView(ctx: Ctx): View {
           await ctx.refresh();
         },
       },
-      "Resume agent",
+      "Resume",
     ),
   );
   const driving = h(
     "div",
     { class: "banner banner-danger", role: "status", hidden: true },
-    h("strong", {}, "The agent is controlling your computer. "),
-    `Press ${stopShortcutLabel(ctx.platform)} or the button below to stop it.`,
+    h("strong", {}, "The assistant is working on this computer. "),
+    `Press ${stopShortcutLabel(ctx.platform)} to stop it.`,
   );
   const message = h("p", { class: "muted", role: "status" });
   const presence = orb(112);
-
-  const stop = h(
-    "button",
-    {
-      class: "btn btn-stop",
-      type: "button",
-      onclick: async () => {
-        stop.disabled = true;
-        try {
-          await runtime.stop();
-          message.textContent = "Stopped. All running work on this computer was abandoned.";
-        } catch (err) {
-          message.textContent = `Could not reach the runtime: ${String(err)}`;
-        } finally {
-          stop.disabled = false;
-          await ctx.refresh();
-        }
-      },
-    },
-    "Stop agent",
-  );
 
   const workspaceMessage = h("p", { class: "error", role: "alert", hidden: true });
   const openWorkspace = h(
@@ -214,9 +193,9 @@ export function homeView(ctx: Ctx): View {
       type: "button",
       onclick: async () => {
         const ok = await confirmDialog({
-          title: "Unpair this computer?",
-          body: ["The agent will no longer be able to run tasks here until you pair again."],
-          confirmLabel: "Unpair",
+          title: "Sign out on this computer?",
+          body: ["You'll need to sign in with Microsoft again to use Chief of Staff here."],
+          confirmLabel: "Sign out",
           danger: true,
         });
         if (!ok) return;
@@ -225,13 +204,13 @@ export function homeView(ctx: Ctx): View {
         ctx.navigate("pair");
       },
     },
-    "Unpair",
+    "Sign out",
   );
 
   const update = (s: Status | null) => {
     const connected = Boolean(s?.connected);
     dot.className = `dot ${connected ? "dot-on" : "dot-off"}`;
-    connection.textContent = connected ? "Connected to COS AI" : "Not connected — retrying";
+    connection.textContent = connected ? "Connected to Chief of Staff" : "Not connected — retrying";
     device.textContent = s?.device_name
       ? `${s.device_name} · ${s.server_url ?? ""}`
       : "";
@@ -250,7 +229,7 @@ export function homeView(ctx: Ctx): View {
         "div",
         { class: "hero" },
         presence,
-        h("h1", { id: "home-title" }, "COS AI"),
+        h("h1", { id: "home-title" }, "Chief of Staff"),
         h("p", { class: "status-line" }, dot, connection),
         device,
       ),
@@ -263,17 +242,11 @@ export function homeView(ctx: Ctx): View {
             "div",
             { class: "workspace-cta" },
             openWorkspace,
-            h("p", { class: "hint" }, "Command, Memory, Tasks and your documents, in their own window."),
+            h("p", { class: "hint" }, "Chat, meetings, commitments and your documents, in their own window."),
             workspaceMessage,
           ),
       recordCard,
-      h(
-        "div",
-        { class: "card stop-card" },
-        stop,
-        h("p", { class: "hint" }, `Shortcut: ${stopShortcutLabel(ctx.platform)} · also in the tray menu`),
-        message,
-      ),
+      message,
       h("div", { class: "row" }, unpair),
     ),
     update,

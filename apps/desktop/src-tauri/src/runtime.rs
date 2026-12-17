@@ -176,7 +176,7 @@ fn handle_line(app: &AppHandle, line: &str) {
 
 const NOTIFY_PREFIX: &str = "COS_NOTIFY ";
 
-/// A COS AI alert relayed by the runtime: shown as a system notification unless the workspace
+/// A Chief of Staff alert relayed by the runtime: shown as a system notification unless the workspace
 /// window is focused (the in-app toast already shows it there).
 fn show_alert(app: &AppHandle, json: &str) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
@@ -339,7 +339,7 @@ pub fn discard_recording(app: &AppHandle) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let app = app.clone();
     app.dialog()
-        .message("The recording is deleted from this computer and from COS AI. This can't be undone.")
+        .message("The recording is deleted from this computer and from Chief of Staff. This can't be undone.")
         .title("Discard this recording?")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom("Discard".into(), "Keep recording".into()))

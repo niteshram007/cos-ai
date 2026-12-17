@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { RouteTier, Usage } from "@cos/api-client";
-import { fmtAgo } from "@cos/ui";
+import type { RouteTier } from "@cos/api-client";
 import { useWorkspace } from "@/components/Workspace";
 import { IconChevronRight, IconX } from "@/components/icons";
 
@@ -12,14 +11,6 @@ export const TIER_LABEL: Record<RouteTier, string> = {
   standard: "Standard",
   deep: "Deep",
 };
-const TIER_COLOR: Record<RouteTier, string> = {
-  local: "bg-emerald-400",
-  light: "bg-sky-400",
-  standard: "bg-brand-500",
-  deep: "bg-amber-400",
-};
-const TIERS: RouteTier[] = ["local", "light", "standard", "deep"];
-
 export function fmtCost(usd: number): string {
   if (usd === 0) return "$0.00";
   if (usd < 0.01) return "<$0.01";
@@ -53,44 +44,8 @@ function MoreLink({ href, children }: { href: string; children: React.ReactNode 
   );
 }
 
-function UsageBlock({ usage }: { usage: Usage }) {
-  const replies = TIERS.reduce((n, t) => n + (usage.by_tier[t] ?? 0), 0);
-  const tokens = usage.input_tokens + usage.output_tokens;
-  return (
-    <>
-      <div className="flex items-baseline justify-between">
-        <span className="text-[15px] font-medium text-slate-900">{fmtCost(usage.cost_usd)}</span>
-        <span className="text-[12px] text-slate-500">
-          {fmtTokens(tokens)} tokens · {usage.requests} request{usage.requests === 1 ? "" : "s"}
-        </span>
-      </div>
-      <div className="mt-2.5 flex h-1.5 overflow-hidden rounded-full bg-slate-100" aria-hidden="true">
-        {replies > 0 &&
-          TIERS.map((t) =>
-            usage.by_tier[t] ? <span key={t} className={TIER_COLOR[t]} style={{ width: `${(usage.by_tier[t] / replies) * 100}%` }} /> : null,
-          )}
-      </div>
-      <ul className="mt-2.5 space-y-1.5">
-        {TIERS.map((t) => (
-          <li key={t} className="flex items-center gap-2 text-[13px]">
-            <span className={`h-2 w-2 rounded-[3px] ${TIER_COLOR[t]}`} aria-hidden="true" />
-            <span className="text-slate-600">{TIER_LABEL[t]}</span>
-            <span className="ml-auto tabular-nums text-slate-800">{usage.by_tier[t] ?? 0}</span>
-          </li>
-        ))}
-      </ul>
-      {usage.cache_read_tokens > 0 && (
-        <p className="mt-2 text-[12px] text-slate-500">{fmtTokens(usage.cache_read_tokens)} tokens served from cache</p>
-      )}
-    </>
-  );
-}
-
-/** The right-hand context column: situation, memory, usage and the latest report. */
 export function ContextPanel({ onClose }: { onClose: () => void }) {
   const ws = useWorkspace();
-  const sit = ws.briefing?.situation;
-  const online = sit?.devices.filter((d) => d.online).length ?? 0;
   const approvals = ws.approvals.length;
 
   return (
@@ -106,43 +61,17 @@ export function ContextPanel({ onClose }: { onClose: () => void }) {
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <Section title="Situation">
-          {!sit ? (
-            <p className="text-[13px] text-slate-400">Loading…</p>
+        <Section title="Waiting for you">
+          {approvals === 0 ? (
+            <p className="text-[13px] text-slate-500">Nothing needs your approval.</p>
           ) : (
             <ul className="space-y-2 text-[13px]">
-              {sit.devices.length === 0 && (
-                <li className="flex items-center justify-between text-slate-600">
-                  No devices paired <MoreLink href="/app/devices">Pair</MoreLink>
-                </li>
-              )}
-              {sit.devices.map((d) => (
-                <li key={d.id} className="flex items-center gap-2.5">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${d.online ? "bg-emerald-500" : "bg-slate-300"}`} aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate text-slate-800">{d.name}</span>
-                  <span className={d.online ? "text-emerald-700" : "text-slate-400"}>{d.online ? "Online" : "Offline"}</span>
+              {ws.approvals.slice(0, 5).map((a) => (
+                <li key={a.id} className="truncate text-slate-700">
+                  {a.summary}
                 </li>
               ))}
-              {sit.devices.length > 1 && (
-                <li className="text-[12px] text-slate-500">
-                  {online} of {sit.devices.length} online
-                </li>
-              )}
-              <li className="flex items-center justify-between pt-1">
-                <span className="text-slate-700">Active tasks</span>
-                <span className="tabular-nums text-slate-800">{sit.active_tasks.length}</span>
-              </li>
-              {sit.active_tasks.slice(0, 3).map((t) => (
-                <li key={t.id} className="-mt-1 pl-3">
-                  <Link href={`/app/tasks/${t.id}`} className="block truncate text-[12px] text-slate-500 hover:text-slate-800">
-                    {t.title}
-                  </Link>
-                </li>
-              ))}
-              <li className="flex items-center justify-between">
-                <span className="text-slate-700">Approvals waiting</span>
-                <span className={`tabular-nums ${approvals ? "rounded-full bg-amber-100 px-1.5 font-medium text-amber-800" : "text-slate-800"}`}>{approvals}</span>
-              </li>
+              {approvals > 5 && <li className="text-[12px] text-slate-500">and {approvals - 5} more</li>}
             </ul>
           )}
         </Section>
@@ -159,21 +88,6 @@ export function ContextPanel({ onClose }: { onClose: () => void }) {
           </p>
         </Section>
 
-        <Section title="Usage today">
-          {ws.usage ? <UsageBlock usage={ws.usage.today} /> : <p className="text-[13px] text-slate-400">Not available</p>}
-          {ws.usage && <p className="mt-3 text-[12px] text-slate-500">This month {fmtCost(ws.usage.month.cost_usd)}</p>}
-        </Section>
-
-        <Section title="Latest report" action={<MoreLink href="/app/reports">All</MoreLink>}>
-          {ws.latestReport ? (
-            <Link href={`/app/reports?id=${encodeURIComponent(ws.latestReport.id)}`} className="block rounded-lg border border-line bg-white p-3 transition hover:border-line-strong">
-              <div className="truncate text-[13px] font-medium text-slate-900">{ws.latestReport.title}</div>
-              <div className="mt-0.5 text-[12px] text-slate-500">{fmtAgo(ws.latestReport.created_at)}</div>
-            </Link>
-          ) : (
-            <p className="text-[13px] text-slate-400">No reports yet. They arrive at 9 AM and 4 PM.</p>
-          )}
-        </Section>
       </div>
     </div>
   );

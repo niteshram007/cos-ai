@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Me, Notification } from "@cos/api-client";
 import { ContextPanel } from "@/components/ContextPanel";
 import { Menu } from "@/components/Menu";
-import { ADMIN, MICROSOFT, NAV, Sidebar } from "@/components/Sidebar";
+import { MICROSOFT, NAV, Sidebar } from "@/components/Sidebar";
 import { TaskBar } from "@/components/TaskBar";
 import { Toasts } from "@/components/Toasts";
 import { useWorkspace, WorkspaceProvider } from "@/components/Workspace";
@@ -78,7 +78,7 @@ function Bell({ notifications, onOpen, onMarkAll }: { notifications: Notificatio
         )}
       </button>
       {open && (
-        <div className="absolute right-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-1.5rem)] animate-fade-in overflow-hidden rounded-xl border border-line bg-white shadow-[0_12px_32px_-8px_rgb(0_0_0/0.18)]">
+        <div className="absolute right-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-1.5rem)] animate-fade-in overflow-hidden rounded-md border border-line bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
             <span className="text-sm font-medium text-slate-900">Notifications</span>
             {unread > 0 && (
@@ -129,8 +129,8 @@ function Bell({ notifications, onOpen, onMarkAll }: { notifications: Notificatio
 function pageLabel(pathname: string): string {
   if (pathname === "/app") return "Chat";
   if (pathname.startsWith("/app/tasks/")) return "Task";
-  const all = [...NAV, ADMIN, ...MICROSOFT];
-  return all.find((n) => pathname === n.href || pathname.startsWith(`${n.href}/`))?.label ?? "COS AI";
+  const all = [...NAV, ...MICROSOFT];
+  return all.find((n) => pathname === n.href || pathname.startsWith(`${n.href}/`))?.label ?? "Chief of Staff";
 }
 
 /** The conversation title with its ⌄ menu (rename inline, delete). */
@@ -170,7 +170,7 @@ function ChatTitle() {
             }
           }}
           aria-label="Conversation name"
-          className="w-full max-w-md rounded-lg border border-brand-300 bg-white px-2 py-1 text-[14px] text-slate-900 shadow-[0_0_0_3px_rgb(124_92_255/0.12)] focus:outline-none"
+          className="w-full max-w-md rounded-lg border border-brand-300 bg-white px-2 py-1 text-[14px] text-slate-900 shadow-sm focus:outline-none"
         />
       </form>
     );
@@ -217,7 +217,8 @@ function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; child
     const p = readPref(PANEL_KEY);
     /* eslint-disable react-hooks/set-state-in-effect */
     setCollapsed(readPref(SIDEBAR_KEY) === "collapsed");
-    setPanel(p === null ? xl.matches : p === "open" && xl.matches);
+    // Closed unless the person opened it before: the page itself is the focus.
+    setPanel(p === "open" && xl.matches);
     setWide(xl.matches);
     /* eslint-enable react-hooks/set-state-in-effect */
     const onChange = () => {
@@ -231,7 +232,7 @@ function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; child
   // Name the tab after the page. Next.js re-applies the default metadata title after client
   // navigations, so keep ours in place when the head changes.
   useEffect(() => {
-    const want = `${pageLabel(pathname)} · COS AI`;
+    const want = `${pageLabel(pathname)} · Chief of Staff`;
     const apply = () => {
       if (document.title !== want) document.title = want;
     };

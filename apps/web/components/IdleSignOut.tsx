@@ -116,7 +116,7 @@ export function IdleSignOut({ minutes }: { minutes: number }) {
       title="You'll be signed out"
       role="alertdialog"
       layer="top"
-      description="You haven't used COS AI for a while. To keep your account safe, you'll be signed out soon."
+      description="You haven't used Chief of Staff for a while. To keep your account safe, you'll be signed out soon."
     >
       <p className="text-sm text-slate-700">
         Signing out in <span className="font-semibold tabular-nums">{secondsLeft}</span> second{secondsLeft === 1 ? "" : "s"}.

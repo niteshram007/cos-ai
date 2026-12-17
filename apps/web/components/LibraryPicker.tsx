@@ -85,7 +85,7 @@ export function LibraryPicker({
         role="dialog"
         aria-modal="true"
         aria-labelledby="library-picker-title"
-        className="relative flex max-h-[85dvh] w-full animate-fade-up flex-col rounded-t-2xl border border-line bg-white shadow-[0_24px_60px_-20px_rgb(0_0_0/0.35)] sm:max-h-[min(640px,85dvh)] sm:max-w-lg sm:rounded-2xl"
+        className="relative flex max-h-[85dvh] w-full flex-col rounded-t-2xl border border-line bg-white shadow-sm sm:max-h-[min(640px,85dvh)] sm:max-w-lg sm:rounded-lg"
       >
         <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
           <h2 id="library-picker-title" className="text-[15px] font-semibold text-slate-900">

@@ -139,6 +139,27 @@ export type ApiTokenInfo = {
   last_used_at: string | null;
 };
 
+/** Admin console: AI usage per person (UTC day or month). */
+export type AdminUsageRow = {
+  principal_id: string;
+  email: string | null;
+  name: string | null;
+  replies: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  /** Chat plus background work, estimated. */
+  cost_usd: number;
+  background_cost_usd: number;
+};
+export type AdminUsage = {
+  period: "today" | "month";
+  since: string;
+  people: AdminUsageRow[];
+  totals: { replies: number; input_tokens: number; output_tokens: number; cost_usd: number };
+};
+export type AdminApiToken = ApiTokenInfo & { owner_email: string; owner_name: string | null; revoked_at: string | null };
+
 export type WebhookInfo = {
   id: string;
   name: string;
@@ -165,6 +186,7 @@ export type SharedReportSummary = {
   id: string;
   subject: string | null;
   start: string;
+  end?: string | null;
   owner: string;
   has_digest: boolean;
   include_transcript: boolean;
@@ -302,10 +324,23 @@ export type MeetingSummary = {
   location: string | null;
   response: string | null;
   web_link: string | null;
-  attendees: { name: string | null; email: string | null }[];
+  attendees: MeetingAttendee[];
   transcript_status: string | null;
   has_prep: boolean;
   has_digest: boolean;
+  /** All-day calendar entries (holidays, out of office). */
+  is_all_day?: boolean;
+  /** Outlook's free/busy: "busy", "tentative", "free", "oof", "workingElsewhere". */
+  show_as?: string | null;
+  organizer?: { name: string | null; email: string | null } | null;
+};
+
+export type MeetingAttendee = {
+  name: string | null;
+  email: string | null;
+  /** Reply to the invitation: "accepted", "tentativelyAccepted", "declined", "none"... */
+  response?: string | null;
+  is_organizer?: boolean;
 };
 
 export type PrepPack = {
@@ -568,8 +603,15 @@ export type Commitment = {
   status: "open" | "done" | "dismissed";
   origin: string;
   confidence: number | null;
-  source: { id: string; subject: string | null; web_link: string | null; source: string } | null;
+  source: { id: string; subject: string | null; web_link: string | null; source: string; occurred_at?: string | null } | null;
   created_at: string;
+  /** Detail fields (added for the two-pane commitments page; absent from older servers). */
+  counterparty_email?: string | null;
+  user_edited?: boolean;
+  /** The meeting it came from; `id` is the calendar item id that /app/meetings/<id> uses. */
+  meeting?: { id: string; subject: string | null; starts_at: string | null } | null;
+  updated_at?: string | null;
+  completed_at?: string | null;
 };
 
 export type Approval = {
@@ -1066,8 +1108,21 @@ export const api = {
       `/api/v1/chat/conversations/${id}`,
     ),
   /** `clientId`: this tab's id, echoed in `conversation.updated` so the sender can ignore it. */
-  chat: (message: string, conversationId: string | null, onEvent: (e: ChatEvent) => void, documentIds: string[] = [], clientId?: string) =>
-    streamEvents("/api/v1/chat", { message, conversation_id: conversationId, document_ids: documentIds, client_id: clientId ?? null }, onEvent),
+  /** `model`: "auto" (the server picks per message) or an id from `chatModels()`. */
+  chat: (
+    message: string,
+    conversationId: string | null,
+    onEvent: (e: ChatEvent) => void,
+    documentIds: string[] = [],
+    clientId?: string,
+    model: string = "auto",
+  ) =>
+    streamEvents(
+      "/api/v1/chat",
+      { message, conversation_id: conversationId, document_ids: documentIds, client_id: clientId ?? null, model },
+      onEvent,
+    ),
+  chatModels: () => request<{ default: string; models: { id: string; label: string }[] }>("/api/v1/chat/models"),
 
   // Voice input transcribed on the server (devices without speech recognition of their own)
   voice: () => request<{ server_transcription: boolean; max_seconds: number }>("/api/v1/voice"),
@@ -1106,6 +1161,11 @@ export const api = {
   // Phase 2
   meetings: (when: "upcoming" | "past", days = 7) =>
     request<{ meetings: MeetingSummary[] }>(`/api/v1/meetings?when=${when}&days=${days}`),
+  /** Every meeting overlapping [start, end) (ISO date-times, at most 62 days apart), in time order. */
+  meetingsBetween: (start: string, end: string) =>
+    request<{ meetings: MeetingSummary[] }>(
+      `/api/v1/meetings?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
+    ),
   meeting: (id: string) => request<MeetingDetail>(`/api/v1/meetings/${id}`),
   integrations: () => request<Integrations>("/api/v1/integrations"),
   createToken: (name: string, scopes: string[], days = 90) =>
@@ -1139,7 +1199,13 @@ export const api = {
     }),
   revokeShare: (id: string, shareId: string) =>
     request<{ revoked: boolean }>(`/api/v1/meetings/${id}/shares/${shareId}`, { method: "DELETE" }),
-  sharedWithMe: () => request<{ shared: SharedReportSummary[] }>("/api/v1/shared"),
+  /** Meeting reports colleagues shared with me; with a range, only meetings overlapping it. */
+  sharedWithMe: (range?: { start: string; end: string }) =>
+    request<{ shared: SharedReportSummary[] }>(
+      range
+        ? `/api/v1/shared?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`
+        : "/api/v1/shared",
+    ),
   sharedReport: (shareId: string) => request<SharedReport>(`/api/v1/shared/${shareId}`),
   /** Queue the digest's follow-up email to internal attendees; it waits in Approvals. */
   proposeRecap: (id: string, opts: { subject?: string; body?: string; to?: string[] } = {}) =>
@@ -1167,6 +1233,7 @@ export const api = {
   markHandled: (id: string) => request<{ handled: boolean }>(`/api/v1/inbox/${id}/handled`, { method: "POST" }),
   commitments: (status: "open" | "done" | "dismissed" | "all" = "open") =>
     request<Record<"i_owe" | "owed_to_me", Commitment[]>>(`/api/v1/commitments?status=${status}`),
+  commitment: (id: string) => request<Commitment>(`/api/v1/commitments/${encodeURIComponent(id)}`),
   updateCommitment: (id: string, patch: Partial<Pick<Commitment, "status" | "description" | "due_date">>) =>
     request<{ id: string; status: string }>(`/api/v1/commitments/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   createCommitment: (body: { direction: Commitment["direction"]; description: string; counterparty_name?: string | null; due_date?: string | null }) =>
@@ -1246,6 +1313,11 @@ export const api = {
   withdrawInvite: (id: string) => request<{ status: string }>(`/api/v1/admin/users/${id}`, { method: "DELETE" }),
   adminAudit: (scope: "access" | "all" = "access", limit = 100) =>
     request<{ events: AuditEvent[] }>(`/api/v1/admin/audit?scope=${scope}&limit=${limit}`),
+  adminUsage: (period: "today" | "month" = "month") =>
+    request<AdminUsage>(`/api/v1/admin/usage?period=${period}`),
+  adminApiTokens: () => request<{ tokens: AdminApiToken[] }>("/api/v1/admin/api-tokens"),
+  adminRevokeApiToken: (id: string) =>
+    request<{ revoked: boolean }>(`/api/v1/admin/api-tokens/${id}`, { method: "DELETE" }),
 
   browserTz,
 };

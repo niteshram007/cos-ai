@@ -52,7 +52,9 @@ _DEEP = re.compile(
 _DATA = re.compile(
     r"\b(my|me|mine|our|we|us|i)\b|\b(email|mail|inbox|calendar|meeting|schedule|remind|"
     r"approval|device|file|folder|library|document|memory|remember|forget|task|today|"
-    r"tomorrow|yesterday|this week|latest|news|current|price|weather|search|look up|find)\b",
+    r"tomorrow|yesterday|this week|latest|news|current|price|weather|search|look up|find|"
+    # People questions ("who is Karim?") need the tools that know your contacts and mail.
+    r"who|whom|whose|contact|colleague|person|people|team)\b",
     re.I,
 )
 _CONFIRM = re.compile(

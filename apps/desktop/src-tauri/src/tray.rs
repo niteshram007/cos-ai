@@ -9,9 +9,9 @@ use crate::runtime;
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let workspace = MenuItem::with_id(app, "workspace", "Open workspace", true, None::<&str>)?;
-    let open = MenuItem::with_id(app, "open", "Agent controls", true, None::<&str>)?;
-    let stop = MenuItem::with_id(app, "stop", "Stop agent", true, None::<&str>)?;
-    let resume = MenuItem::with_id(app, "resume", "Resume agent", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "This computer", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", "Pause assistant", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, "resume", "Resume assistant", true, None::<&str>)?;
     let record = MenuItem::with_id(app, "record_start", "Record meeting", true, None::<&str>)?;
     let record_stop =
         MenuItem::with_id(app, "record_stop", "Stop recording", true, None::<&str>)?;
@@ -30,7 +30,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("COS AI")
+        .tooltip("Chief of Staff")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "workspace" => crate::workspace::open_in_background(app),
@@ -38,7 +38,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "stop" => runtime::post_async(
                 app,
                 "/stop",
-                Some(("Agent stopped", "All agent activity is paused.")),
+                Some(("Assistant paused", "Nothing runs on this computer until you resume.")),
             ),
             "resume" => runtime::post_async(app, "/resume", None),
             "record_start" => runtime::recording_async(app, true),

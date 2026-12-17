@@ -90,6 +90,25 @@ class ChatRequest(BaseModel):
     # The sending tab's id: echoed in the `conversation.updated` live event so the tab that
     # sent the message can ignore it while the person's other devices refresh.
     client_id: str | None = Field(default=None, max_length=64)
+    # "auto" (or absent): the router picks the model per message. Otherwise one of
+    # GET /chat/models, used for this message with the full set of tools.
+    model: str | None = Field(default=None, max_length=64)
+
+
+MODEL_LABELS = {
+    "claude-opus-5-5": "Claude Opus 5.5",
+    "claude-sonnet-5-5": "Claude Sonnet 5.5",
+    "claude-haiku-5-5": "Claude Haiku 5.5",
+}
+
+
+@router.get("/models")
+async def chat_models(session: CurrentSession, settings: SettingsDep) -> dict[str, Any]:
+    """The models a person can choose in chat; "auto" is the default."""
+    return {
+        "default": "auto",
+        "models": [{"id": m, "label": MODEL_LABELS.get(m, m)} for m in settings.chat_models],
+    }
 
 
 def _sse(event: str, data: dict[str, Any]) -> bytes:
@@ -106,6 +125,9 @@ async def chat(
     enqueue_task: Annotated[Enqueue, Depends(get_task_enqueue)],
 ) -> StreamingResponse:
     principal_id = session.principal_uuid
+    chosen = None if body.model in (None, "", "auto") else body.model
+    if chosen is not None and chosen not in settings.chat_models:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown model")
     key = f"chatrate:{principal_id}"
     count = await redis.incr(key)
     if count == 1:
@@ -159,6 +181,9 @@ async def chat(
                 if settings.router_enabled
                 else Route("standard", "router disabled")
             )
+            if chosen is not None and decision.tier in ("local", "light"):
+                # A model the person picked answers every message, with tools.
+                decision = Route("standard", "model chosen")
             if decision.tier == "local" and decision.reply is not None:
                 # Answered on the server: no AI call, no tokens.
                 yield _sse("route", {"tier": "local", "model": None})
@@ -247,9 +272,12 @@ async def chat(
                         llm,
                         settings,
                         trim_tools(tools_for(CHAT_TOOLS, connected), situation, bool(attachments)),
+                        model=chosen,
                         effort=settings.deep_effort
                         if decision.tier == "deep"
                         else settings.chat_effort,
+                        # Haiku can't use the web search/fetch tool versions the agent sends.
+                        web_tools=False if chosen and "haiku" in chosen else None,
                     )
                 yield _sse(
                     "route",
@@ -257,7 +285,7 @@ async def chat(
                         "tier": decision.tier,
                         "model": settings.light_model
                         if decision.tier == "light"
-                        else settings.anthropic_model,
+                        else (chosen or settings.anthropic_model),
                     },
                 )
                 try:
@@ -271,6 +299,14 @@ async def chat(
                             if final is not None:
                                 final.meta["citations"] = event.data["citations"]
                         yield _sse(event.type, event.data)
+                except Exception:
+                    # Never end the stream silently: the person sees a clear message and the
+                    # turn so far is still saved below.
+                    log.exception("chat turn failed", extra={"tier": decision.tier})
+                    yield _sse(
+                        "error",
+                        {"message": "Something went wrong while answering. Please try again."},
+                    )
                 finally:
                     for r in records:
                         if r.role == "assistant":

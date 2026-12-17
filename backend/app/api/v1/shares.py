@@ -4,16 +4,18 @@ Rules (the phase 3 gate: nobody sees a report from a meeting they weren't invite
 - Only the meeting's owner shares, and only with the meeting's internal attendees.
 - A grantee sees a read-only report: the digest, plus the transcript only if the owner chose
   to include it. Never the audio, the prep pack or the owner's follow-up email draft.
+- The web app shows shared meetings in the recipient's own meetings calendar
+  (/app/meetings/shared/<share id>); the old "Shared with me" pages redirect there.
 - Revoking takes effect immediately. Every share, revoke and view is audited.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -120,8 +122,17 @@ async def share(
     grantees = list(
         await db.scalars(select(Principal).where(func.lower(Principal.email).in_(emails)))
     )
+    share_ids = {
+        email: sid
+        for email, sid in await db.execute(
+            select(MeetingShare.grantee_email, MeetingShare.id).where(
+                MeetingShare.meeting_id == meeting.id, MeetingShare.grantee_email.in_(emails)
+            )
+        )
+    }
     today = datetime.now(timezone.utc).date().isoformat()
     for g in grantees:
+        sid = share_ids.get((g.email or "").lower())
         await notify(
             db,
             g.id,
@@ -130,7 +141,7 @@ async def share(
                 f"{principal.display_name or principal.email} shared notes: "
                 f"{event.subject or 'meeting'}"
             ),
-            link="/app/shared",
+            link=f"/app/meetings/shared/{sid}" if sid else "/app/meetings",
             dedupe_key=f"share:{meeting.id}:{g.id}:{today}",
         )
     await db.commit()
@@ -209,18 +220,46 @@ async def _my_email(db: DbDep, session: CurrentSession) -> str:
     return me.email.lower()
 
 
+MAX_RANGE = timedelta(days=62)
+
+
+def _aware(d: datetime) -> datetime:
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
 @router.get("/shared")
-async def shared_with_me(session: CurrentSession, db: DbDep) -> dict[str, Any]:
+async def shared_with_me(
+    session: CurrentSession,
+    db: DbDep,
+    start: datetime | None = Query(default=None, description="With `end`: meetings in a range"),
+    end: datetime | None = None,
+) -> dict[str, Any]:
+    """Meeting reports shared with me, newest first; with `start` and `end`, only meetings
+    overlapping that range (the meetings calendar)."""
     email = await _my_email(db, session)
-    rows = await db.execute(
+    query = (
         select(MeetingShare, Meeting, SourceItem, Principal)
         .join(Meeting, Meeting.id == MeetingShare.meeting_id)
         .join(SourceItem, SourceItem.id == Meeting.calendar_item_id)
         .join(Principal, Principal.id == MeetingShare.owner_principal_id)
         .where(MeetingShare.grantee_email == email, MeetingShare.revoked_at.is_(None))
-        .order_by(SourceItem.occurred_at.desc())
-        .limit(200)
     )
+    if start is not None or end is not None:
+        if start is None or end is None:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "give both start and end, or neither"
+            )
+        start, end = _aware(start), _aware(end)
+        if end <= start or end - start > MAX_RANGE:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"end must be after start, at most {MAX_RANGE.days} days later",
+            )
+        query = query.where(
+            SourceItem.occurred_at < end,
+            func.coalesce(SourceItem.ends_at, SourceItem.occurred_at) > start,
+        )
+    rows = await db.execute(query.order_by(SourceItem.occurred_at.desc()).limit(200))
     shared = []
     for s, m, e, o in rows:
         if not await _still_attendee(db, s, e):
@@ -230,6 +269,7 @@ async def shared_with_me(session: CurrentSession, db: DbDep) -> dict[str, Any]:
                 "id": str(s.id),
                 "subject": e.subject,
                 "start": e.occurred_at.isoformat(),
+                "end": e.ends_at.isoformat() if e.ends_at else None,
                 "owner": o.display_name or o.email,
                 "has_digest": bool(m.digest),
                 "include_transcript": s.include_transcript,

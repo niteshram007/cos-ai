@@ -1,4 +1,4 @@
-//! The workspace window: the user's COS AI web app (Command chat, Memory, Tasks,
+//! The workspace window: the user's Chief of Staff web app (Command chat, Memory, Tasks,
 //! documents) from the paired server, signed in with a session bound to this device.
 //!
 //! - The runtime asks the server for a one-time sign-in link (`POST /workspace-link`, which calls
@@ -32,7 +32,7 @@ pub const CONTROLS: &str = "workspace-controls";
 /// Width of the controls panel, in logical pixels (never more than the window).
 const PANEL_WIDTH: f64 = 400.0;
 const POPUP_PREFIX: &str = "workspace-popup-";
-const TITLE: &str = "COS AI";
+const TITLE: &str = "Chief of Staff";
 const UA_TOKEN: &str = "ChiefOfStaffDesktop";
 /// A page that keeps asking to re-authenticate (or bouncing to /login) is not re-signed in more
 /// often than this, so a broken session can't loop.

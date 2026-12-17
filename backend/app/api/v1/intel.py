@@ -9,6 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
+from sqlalchemy.orm import aliased
 
 from app.api.deps import CurrentSession, DbDep
 from app.api.v1.chat import LLMDep
@@ -105,28 +106,60 @@ async def mark_handled(item_id: uuid.UUID, session: CurrentSession, db: DbDep) -
 
 
 # --- commitments -------------------------------------------------------------------
+def _iso(value: datetime | date | None) -> str | None:
+    return value.isoformat() if value else None
+
+
 def _commitment_dict(
-    c: Commitment, person: Person | None, src: SourceItem | None
+    c: Commitment,
+    person: Person | None,
+    src: SourceItem | None,
+    meeting_event: SourceItem | None = None,
 ) -> dict[str, Any]:
+    emails = list(person.emails or []) if person else []
     return {
         "id": str(c.id),
         "direction": c.direction,
         "description": c.description,
         "counterparty": (person.display_name if person else None) or c.counterparty_name,
-        "due_date": c.due_date.isoformat() if c.due_date else None,
+        "counterparty_email": emails[0] if emails else None,
+        "due_date": _iso(c.due_date),
         "status": c.status,
         "origin": c.origin,
         "confidence": c.confidence,
+        "user_edited": c.user_edited,
         "source": {
             "id": str(src.id),
             "subject": src.subject,
             "web_link": src.web_link,
             "source": src.source,
+            "occurred_at": _iso(src.occurred_at),
         }
         if src
         else None,
+        # The meeting it came from. `id` is the calendar item id the meeting page is keyed on.
+        "meeting": {
+            "id": str(meeting_event.id),
+            "subject": meeting_event.subject,
+            "starts_at": _iso(meeting_event.occurred_at),
+        }
+        if meeting_event
+        else None,
         "created_at": c.created_at.isoformat(),
+        "updated_at": _iso(c.updated_at),
+        "completed_at": _iso(c.completed_at),
     }
+
+
+def _commitments_query() -> Any:
+    meeting_event = aliased(SourceItem)
+    return (
+        select(Commitment, Person, SourceItem, meeting_event)
+        .outerjoin(Person, Person.id == Commitment.counterparty_person_id)
+        .outerjoin(SourceItem, SourceItem.id == Commitment.source_item_id)
+        .outerjoin(Meeting, Meeting.id == Commitment.meeting_id)
+        .outerjoin(meeting_event, meeting_event.id == Meeting.calendar_item_id)
+    )
 
 
 @router.get("/commitments")
@@ -137,21 +170,33 @@ async def list_commitments(
         default="open", alias="status"
     ),
 ) -> dict[str, Any]:
-    stmt = (
-        select(Commitment, Person, SourceItem)
-        .outerjoin(Person, Person.id == Commitment.counterparty_person_id)
-        .outerjoin(SourceItem, SourceItem.id == Commitment.source_item_id)
-        .where(Commitment.principal_id == session.principal_uuid)
-    )
+    stmt = _commitments_query().where(Commitment.principal_id == session.principal_uuid)
     if status_filter != "all":
         stmt = stmt.where(Commitment.status == status_filter)
     rows = await db.execute(
         stmt.order_by(Commitment.due_date.asc().nulls_last(), Commitment.created_at.desc())
     )
     out: dict[str, list[dict[str, Any]]] = {"i_owe": [], "owed_to_me": []}
-    for c, p, s in rows:
-        out.setdefault(c.direction, []).append(_commitment_dict(c, p, s))
+    for c, p, s, m in rows:
+        out.setdefault(c.direction, []).append(_commitment_dict(c, p, s, m))
     return out
+
+
+@router.get("/commitments/{commitment_id}")
+async def get_commitment(
+    commitment_id: uuid.UUID, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            _commitments_query().where(
+                Commitment.id == commitment_id,
+                Commitment.principal_id == session.principal_uuid,
+            )
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    return _commitment_dict(*row)
 
 
 class CommitmentIn(BaseModel):

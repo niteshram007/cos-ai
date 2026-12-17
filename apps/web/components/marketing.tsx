@@ -6,7 +6,7 @@ import { api } from "@cos/api-client";
 import { Orb } from "@/components/Orb";
 import { detectOs, fetchManifest, OS_LABELS, type OsKey, type ReleaseManifest } from "@/lib/releases";
 
-/** Top bar for public pages; shows "Open COS AI" when a session already exists. */
+/** Top bar for public pages; shows "Open Chief of Staff" when a session already exists. */
 export function PublicHeader() {
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => {
@@ -19,7 +19,7 @@ export function PublicHeader() {
     <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-4 md:px-8">
       <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight text-slate-900">
         <Orb size={22} />
-        <span>COS AI</span>
+        <span>Chief of Staff</span>
       </Link>
       <nav className="flex items-center gap-1 text-sm sm:gap-3">
         <Link href="/download" className="rounded-lg px-2 py-1.5 text-slate-600 hover:bg-black/[0.04] hover:text-slate-900">
@@ -27,7 +27,7 @@ export function PublicHeader() {
         </Link>
         {signedIn ? (
           <Link href="/app" className="rounded-lg bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-700">
-            Open COS AI
+            Open Chief of Staff
           </Link>
         ) : (
           <Link
@@ -46,7 +46,7 @@ export function PublicFooter() {
   return (
     <footer className="mx-auto w-full max-w-6xl border-t border-line px-4 py-8 text-xs text-slate-500 md:px-8">
       <div className="flex flex-col justify-between gap-2 sm:flex-row">
-        <span>COS AI · private beta · access is limited to approved accounts</span>
+        <span>Chief of Staff · Mindteck · for authorised employees</span>
         <span className="flex gap-4">
           <Link href="/download" className="hover:underline">
             Download
@@ -76,7 +76,7 @@ export function DownloadButton({ className = "" }: { className?: string }) {
   }, []);
   const release = os ? manifest?.platforms?.[os] : null;
   const base =
-    "inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-slate-700";
+    "inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-slate-700";
   if (os && release?.url) {
     return (
       <a href={release.url} className={`${base} ${className}`}>

@@ -8,7 +8,6 @@ import {
   type Briefing,
   type ConversationSummary,
   type Notification,
-  type Report,
   type Usage,
 } from "@cos/api-client";
 import { useLiveEvents, useLiveRefresh } from "@/components/LiveEvents";
@@ -34,8 +33,6 @@ type WorkspaceValue = {
   reloadBriefing: () => void;
   usage: { today: Usage; month: Usage } | null;
   reloadUsage: () => void;
-  latestReport: Report | null;
-  reportsVersion: number;
   approvals: Approval[];
   reloadApprovals: () => void;
   notifications: Notification[];
@@ -68,8 +65,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [chatBusy, setChatBusy] = useState(false);
   const [briefing, setBriefing] = useState<Briefing | null>(null);
   const [usage, setUsage] = useState<{ today: Usage; month: Usage } | null>(null);
-  const [latestReport, setLatestReport] = useState<Report | null>(null);
-  const [reportsVersion, setReportsVersion] = useState(0);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
 
@@ -82,9 +77,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const reloadUsage = useCallback(() => {
     api.usage().then(setUsage).catch(() => undefined);
   }, []);
-  const reloadReports = useCallback(() => {
-    api.reports(1).then((r) => setLatestReport(r.reports[0] ?? null)).catch(() => undefined);
-  }, []);
   const reloadApprovals = useCallback(() => {
     api.approvals("pending").then((r) => setApprovals(r.approvals)).catch(() => undefined);
   }, []);
@@ -96,8 +88,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     reloadConversations();
     reloadBriefing();
     reloadUsage();
-    reloadReports();
-  }, [reloadConversations, reloadBriefing, reloadUsage, reloadReports]);
+  }, [reloadConversations, reloadBriefing, reloadUsage]);
 
   const poll = useCallback(() => {
     reloadNotifications();
@@ -121,10 +112,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setNotifications((all) => (all.some((x) => x.id === n.id) ? all : [{ ...n, read: false }, ...all]));
     }
     if (e.type === "conversation.notice" || e.type === "conversation.updated") reloadConversations();
-    if (e.type === "report.created") {
-      reloadReports();
-      setReportsVersion((v) => v + 1);
-    }
     if (["task.updated", "conversation.notice", "approval.created", "device.status"].includes(e.type)) {
       if (briefingTimer.current) clearTimeout(briefingTimer.current);
       briefingTimer.current = setTimeout(reloadBriefing, 600);
@@ -187,8 +174,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       reloadBriefing,
       usage,
       reloadUsage,
-      latestReport,
-      reportsVersion,
       approvals,
       reloadApprovals,
       notifications,
@@ -209,8 +194,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       reloadBriefing,
       usage,
       reloadUsage,
-      latestReport,
-      reportsVersion,
       approvals,
       reloadApprovals,
       notifications,

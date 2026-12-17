@@ -12,12 +12,10 @@ import { aboutView } from "./views/about";
 import { activityView } from "./views/activity";
 import { homeView } from "./views/home";
 import { pairView } from "./views/pair";
-import { permissionsView } from "./views/permissions";
 
 const STATUS_POLL_MS = 2000;
 const NAV: { route: Route; label: string }[] = [
   { route: "home", label: "Home" },
-  { route: "permissions", label: "Permissions" },
   { route: "activity", label: "Activity" },
   { route: "about", label: "About" },
 ];
@@ -38,11 +36,11 @@ let current: Route | null = null;
 
 function routeFromHash(): Route {
   const r = (location.hash.replace(/^#\/?/, "") || panel()?.route || "") as Route;
-  return ["home", "permissions", "activity", "about", "pair"].includes(r) ? r : "home";
+  return ["home", "activity", "about", "pair"].includes(r) ? r : "home";
 }
 
 const brandOrb = orb(26);
-const brand = h("a", { class: "brand", href: "#/home", "aria-label": "COS AI home" }, brandOrb, h("span", { class: "brand-text" }, "COS AI"));
+const brand = h("a", { class: "brand", href: "#/home", "aria-label": "Chief of Staff home" }, brandOrb, h("span", { class: "brand-text" }, "Chief of Staff"));
 
 function renderNav(active: Route) {
   clear(nav);
@@ -88,7 +86,7 @@ function startingView(): View {
   const slow = h(
     "p",
     { class: "muted", hidden: true },
-    "This is taking longer than usual. If nothing changes, choose Quit in the COS AI tray menu and open the app again.",
+    "This is taking longer than usual. If nothing changes, choose Quit in the Chief of Staff tray menu and open the app again.",
   );
   const timer = window.setTimeout(() => (slow.hidden = false), 45_000);
   return {
@@ -96,7 +94,7 @@ function startingView(): View {
       "section",
       { class: "starting", role: "status" },
       presence,
-      h("h1", {}, "Starting COS AI…"),
+      h("h1", {}, "Starting Chief of Staff…"),
       h("p", { class: "muted" }, "Your workspace opens in a moment."),
       slow,
     ),
@@ -122,7 +120,6 @@ function show(route: Route, ctx: Ctx, force = false) {
   current = route;
   view =
     route === "pair" ? pairView(ctx)
-    : route === "permissions" ? permissionsView(ctx)
     : route === "activity" ? activityView()
     : route === "about" ? aboutView(ctx)
     : homeView(ctx);
@@ -174,7 +171,7 @@ async function boot() {
     "navigate",
     (e) => {
       const route = e.payload as Route;
-      if (["home", "permissions", "activity", "about", "pair"].includes(route)) ctx.navigate(route);
+      if (["home", "activity", "about", "pair"].includes(route)) ctx.navigate(route);
     },
     { target: label },
   );

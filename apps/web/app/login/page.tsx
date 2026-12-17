@@ -10,7 +10,7 @@ const ERRORS: Record<string, string> = {
   expired_or_invalid_state: "Your sign-in session expired. Please try again.",
   signin_failed: "Microsoft sign-in failed. Please try again.",
   wrong_tenant: "That account is not in your organisation's tenant.",
-  not_allowed: "This account is not authorised to use COS AI.",
+  not_allowed: "This account is not authorised to use Chief of Staff.",
   microsoft_not_configured: "Microsoft sign-in isn't set up on this server yet. Sign in with your email and password.",
   link_invalid: "This sign-in link has expired or was already used. Ask for a new one.",
   desktop_link_invalid: "The desktop app's sign-in link expired. Close this window and open the workspace again.",
@@ -23,7 +23,7 @@ const NOTICES: Record<string, string> = {
 };
 
 const field =
-  "mt-1 w-full rounded-xl border border-line-strong bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-brand-400 focus:outline-none focus:ring-3 focus:ring-brand-500/15";
+  "mt-1 w-full rounded-md border border-line-strong bg-white px-3 py-2.5 text-sm text-slate-900 transition focus:border-brand-400 focus:outline-none focus:ring-3 focus:ring-brand-500/15";
 
 /** "too many failed attempts; try again in 15 minutes" -> "Too many failed attempts. Try again in 15 minutes." */
 function sentence(detail: unknown, fallback: string): string {
@@ -158,7 +158,7 @@ function PasswordForm() {
         <button
           type="submit"
           disabled={busy || !codeComplete(code, recovery)}
-          className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
+          className="w-full rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
         >
           {busy ? "Checking…" : "Verify"}
         </button>
@@ -182,7 +182,7 @@ function PasswordForm() {
       <button
         type="submit"
         disabled={busy}
-        className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
+        className="w-full rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
       >
         {busy ? "Signing in…" : "Sign in"}
       </button>
@@ -196,7 +196,7 @@ function MicrosoftButton({ secondary }: { secondary: boolean }) {
     /* Full-page navigation: the OAuth flow is a server redirect, not a fetch. */
     <a
       href={loginUrl("/app")}
-      className={`mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition ${secondary ? "border border-line-strong bg-white text-slate-800 hover:bg-slate-50" : "mt-6 bg-slate-900 text-white hover:bg-slate-700"}`}
+      className={`mt-4 flex w-full items-center justify-center gap-2 rounded-md px-4 py-2.5 text-sm font-medium transition ${secondary ? "border border-line-strong bg-white text-slate-800 hover:bg-slate-50" : "mt-6 bg-slate-900 text-white hover:bg-slate-700"}`}
     >
       <svg width="16" height="16" viewBox="0 0 21 21" aria-hidden="true">
         <rect x="1" y="1" width="9" height="9" fill="#f25022" />
@@ -225,12 +225,12 @@ function LoginCard() {
   }, [error]);
 
   return (
-    <div className="w-full max-w-sm animate-fade-up rounded-2xl border border-line bg-white p-8 shadow-[0_1px_2px_rgb(0_0_0/0.04),0_16px_40px_-20px_rgb(0_0_0/0.15)]">
+    <div className="w-full max-w-sm rounded-lg border border-line bg-white p-8 shadow-sm">
       <div className="mb-5 flex justify-center">
         <Orb size={44} />
       </div>
-      <h1 className="text-center text-2xl font-semibold tracking-tight text-slate-900">COS AI</h1>
-      <p className="mt-1 text-center text-sm text-slate-500">Your autonomous chief of staff. Sign in to continue.</p>
+      <h1 className="text-center text-2xl font-semibold tracking-tight text-slate-900">Chief of Staff</h1>
+      <p className="mt-1 text-center text-sm text-slate-500">Sign in with your work account to continue.</p>
       {error && NOTICES[error] ? (
         <div role="status" className="mt-4 rounded-lg border border-brand-200 bg-brand-50 p-3 text-sm text-brand-800">
           {NOTICES[error]}
@@ -241,8 +241,17 @@ function LoginCard() {
         </div>
       ) : null}
       {!methods && <p className="mt-6 text-sm text-slate-500">Loading…</p>}
-      {methods?.password && <PasswordForm />}
-      {methods?.microsoft && <MicrosoftButton secondary={methods.password} />}
+      {/* Microsoft first; the password is the administrators' fallback (break-glass) sign-in. */}
+      {methods?.microsoft && <MicrosoftButton secondary={false} />}
+      {methods?.password &&
+        (methods.microsoft ? (
+          <details className="mt-5 text-sm">
+            <summary className="cursor-pointer text-center text-slate-500 hover:text-slate-800">Sign in with a password instead</summary>
+            <PasswordForm />
+          </details>
+        ) : (
+          <PasswordForm />
+        ))}
       {methods && !methods.password && !methods.microsoft && (
         <p className="mt-6 text-sm text-slate-500">No sign-in method is enabled on this server. Contact your administrator.</p>
       )}

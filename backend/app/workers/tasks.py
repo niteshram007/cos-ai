@@ -976,8 +976,9 @@ def voice_transcribe(job_id: str, audio_b64: str) -> dict[str, Any]:
 
 # --- meeting recordings (master plan phase 1) -------------------------------------------
 TASK_TRANSCRIBE = "recordings.transcribe"
-# Long recordings: "small" needs ~9 minutes per audio hour on 2 vCPUs; allow 4 h of audio.
-TRANSCRIBE_TIME_LIMIT = 2 * 60 * 60
+# Long recordings: "large-v3-turbo" needs ~33 minutes per audio hour on 2 vCPUs, so the 4 h
+# upload maximum (recording_max_seconds) takes ~2.2 h; allow 3 h.
+TRANSCRIBE_TIME_LIMIT = 3 * 60 * 60
 # acks_late + reject_on_worker_lost redeliver a task whose worker process died (e.g. killed
 # for memory), bypassing max_retries. Count deliveries so one bad recording can't block the
 # single transcriber forever.
@@ -1054,7 +1055,8 @@ async def _catch_up(recording_id: str, job_id: str, minutes: int) -> dict[str, A
         return {"status": result.get("status")}
 
 
-@celery_app.task(name=TASK_CATCH_UP, time_limit=10 * 60, soft_time_limit=9 * 60)
+# The desktop asks for 5 minutes (~3 min of work on large-v3-turbo); the API allows up to 15.
+@celery_app.task(name=TASK_CATCH_UP, time_limit=15 * 60, soft_time_limit=14 * 60)
 def catch_up_recording(recording_id: str, job_id: str, minutes: int) -> dict[str, Any]:
     return run_async(_catch_up(recording_id, job_id, minutes))
 
