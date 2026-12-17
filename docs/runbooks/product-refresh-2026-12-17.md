@@ -40,3 +40,23 @@ Android is unchanged in this release.
 `scripts/deploy.sh rollback` to the previous release (no schema change, so no database step).
 To keep the new code but return to the faster transcriber, set `STT_MODEL=small` and restart
 the transcriber.
+
+## Deployed
+
+- **2026-12-17, 14:48 UTC:** release `20261217-144850-2c5ff36` (`main`). Before:
+  `20261216-155505-6f49a44`; migration stays `0020`. Backup taken first and copied to
+  `~/cos/shared/predeploy-20261217/` (`cos-20261217T144100Z.dump`, checksum checked), with both
+  release manifests and `previous-version.txt`. The server `.env` sets no `STT_MODEL` or
+  retention values, so the defaults apply (checked in the worker: `large-v3-turbo`, 3 working
+  days, 7-day backstop, `visibility_timeout` 14400 s, purge hourly). Checked after: all 10
+  services healthy, `/healthz` 200, login, admin console, favicon, download page and
+  `/api/v1/auth/methods` through `https://cos.mindteck.com`, no errors in api, worker, beat,
+  transcriber, nginx or web. One recording had audio (16 Dec); it is due on Monday 21 Dec.
+  Tests on `2c5ff36`: backend 390 passed (1 known fixture-date failure deselected:
+  `test_generate_brief_and_apis`), desktop runtime 170 passed, web lint, type checks and
+  production build clean.
+- **2026-12-17, 14:52 UTC:** published desktop **0.5.3** for Linux (`.deb` and AppImage, signed
+  updates). macOS and Windows have no downloads yet; Android stays 0.1.1.
+- Rollback: `scripts/deploy.sh rollback` (back to `6f49a44`). Desktop: copy `latest.json.bak` and
+  `desktop-latest.json.bak` from `~/cos/shared/predeploy-20261217/` back to
+  `~/cos/shared/releases/latest.json` and `releases/desktop/latest.json`.
