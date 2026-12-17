@@ -31,6 +31,8 @@ const ALLOWED_PATHS: &[&str] = &[
     "/status",
     "/pair",
     "/pair-password",
+    "/pair-browser",
+    "/pair-browser/cancel",
     "/unpair",
     "/workspace-link",
     "/settings",
@@ -449,5 +451,30 @@ mod tests {
         assert!(!is_allowed_path("/activity/thumbnail/x"));
         assert!(!is_allowed_path("/admin"));
         assert!(!is_allowed_path("/status/../admin"));
+        assert!(is_allowed_path("/pair-browser"));
+        assert!(is_allowed_path("/pair-browser/cancel"));
+    }
+
+    /// Every runtime path the UI calls (ui/src/api.ts) must be on the allowlist, or that screen
+    /// fails in the installed app only ("path not allowed"); the browser preview never checks.
+    #[test]
+    fn allowlist_covers_every_path_the_ui_calls() {
+        let api = include_str!("../../ui/src/api.ts");
+        let mut checked = 0;
+        for quote in ['"', '`'] {
+            for method in ["GET", "POST", "PUT"] {
+                let needle = format!("\"{method}\", {quote}/");
+                for (i, _) in api.match_indices(&needle) {
+                    let start = i + needle.len() - 1;
+                    let path: String = api[start..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || "/-_".contains(*c))
+                        .collect();
+                    assert!(is_allowed_path(&path), "ui/src/api.ts calls {path}, not allowed");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 10, "found only {checked} paths; did api.ts change shape?");
     }
 }
