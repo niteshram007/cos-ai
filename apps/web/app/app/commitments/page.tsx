@@ -1,18 +1,22 @@
 "use client";
 
-import Link from "next/link";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Badge, ErrorBox, btn, btnPrimary, dueTone, input, localToday } from "@cos/ui";
-import { api, ApiError, errorText, type Commitment } from "@cos/api-client";
-import { IconChevronLeft, IconCommitments, IconSearch } from "@/components/icons";
+import { ErrorBox, btn, btnPrimary, input, localToday } from "@cos/ui";
+import { api, errorText, type Commitment } from "@cos/api-client";
+import { IconChevronLeft, IconCommitments, IconPlus, IconSearch } from "@/components/icons";
+import { AddForm, Detail } from "./_components/Detail";
+import { GroupedList, ListSkeleton } from "./_components/List";
+import { groupItems, isOverdue, sortItems, type SortKey } from "./_lib/format";
+
+/** The shared input style, sized to its content (selects). */
+const inputAuto = input.replace("w-full", "w-auto");
 
 /* Commitments: a list on the left, the selected commitment's details on the right. The selection
    is in the URL (?id=) so a commitment can be linked to. */
 
 type StatusFilter = "open" | "done" | "all";
 type DirectionFilter = "all" | Commitment["direction"];
-type SortKey = "overdue" | "due" | "counterparty";
 
 const STATUS_TABS: { key: StatusFilter; label: string }[] = [
   { key: "open", label: "Open" },
@@ -20,394 +24,50 @@ const STATUS_TABS: { key: StatusFilter; label: string }[] = [
   { key: "all", label: "All" },
 ];
 
-const STATUS_LABEL: Record<Commitment["status"], string> = { open: "Open", done: "Done", dismissed: "Dismissed" };
+const DIRECTIONS: { key: DirectionFilter; label: string }[] = [
+  { key: "all", label: "Both" },
+  { key: "i_owe", label: "I owe" },
+  { key: "owed_to_me", label: "Owed to me" },
+];
 
-const ORIGIN_LABEL: Record<string, string> = {
-  extracted: "Found in a message",
-  meeting: "From a meeting",
-  manual: "Added by you",
-};
-
-const SOURCE_LABEL: Record<string, string> = {
-  mail: "Email",
-  calendar: "Calendar event",
-  transcript: "Meeting transcript",
-  teams: "Teams message",
-  chat: "Teams chat",
-};
-
-const fmtDate = (d: string) =>
-  new Date(d.length === 10 ? `${d}T12:00:00` : d).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
-const fmtDateTime = (iso: string) =>
-  new Date(iso).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-
-function counterpartyLine(c: Commitment): string {
-  if (c.direction === "i_owe") return c.counterparty ? `You owe ${c.counterparty}` : "You owe this";
-  return c.counterparty ? `${c.counterparty} owes you` : "Owed to you";
-}
-
-function isOverdue(c: Commitment, today: string): boolean {
-  return c.status === "open" && !!c.due_date && c.due_date < today;
-}
-
-function DueBadge({ c, today }: { c: Commitment; today: string }) {
-  if (!c.due_date) return null;
-  if (c.status !== "open") return <span>due {fmtDate(c.due_date)}</span>;
-  const tone = dueTone(c.due_date, today);
-  const label = c.due_date < today ? "Overdue" : c.due_date === today ? "Due today" : `Due ${fmtDate(c.due_date)}`;
-  return <Badge tone={tone}>{c.due_date < today ? `${label} · ${fmtDate(c.due_date)}` : label}</Badge>;
-}
-
-function sortItems(items: Commitment[], key: SortKey, today: string): Commitment[] {
-  const due = (c: Commitment) => c.due_date ?? "9999-12-31";
-  const byDue = (a: Commitment, b: Commitment) => due(a).localeCompare(due(b)) || b.created_at.localeCompare(a.created_at);
-  const out = [...items];
-  if (key === "counterparty") {
-    out.sort((a, b) => (a.counterparty ?? "￿").localeCompare(b.counterparty ?? "￿") || byDue(a, b));
-  } else if (key === "due") {
-    out.sort(byDue);
-  } else {
-    // Open before closed, overdue first, then by due date.
-    const rank = (c: Commitment) => (c.status !== "open" ? 2 : isOverdue(c, today) ? 0 : 1);
-    out.sort((a, b) => rank(a) - rank(b) || byDue(a, b));
-  }
-  return out;
-}
-
-function ListRow({ c, active, today, onSelect }: { c: Commitment; active: boolean; today: string; onSelect: (id: string) => void }) {
-  return (
-    <li>
-      <button
-        onClick={() => onSelect(c.id)}
-        aria-current={active ? "true" : undefined}
-        className={`w-full rounded-md border px-3.5 py-2.5 text-left transition ${active ? "border-line-strong bg-white shadow-sm" : "border-transparent hover:bg-black/[0.035]"}`}
-      >
-        <div className={`line-clamp-2 text-[14px] ${c.status === "open" ? "text-slate-900" : "text-slate-500"}`}>{c.description}</div>
-        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-slate-500">
-          <span className="truncate">{counterpartyLine(c)}</span>
-          <DueBadge c={c} today={today} />
-          {c.status !== "open" && <Badge tone={c.status === "done" ? "good" : "neutral"}>{STATUS_LABEL[c.status]}</Badge>}
-        </div>
-      </button>
-    </li>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-4">
-      <dt className="text-[13px] text-slate-500">{label}</dt>
-      <dd className="min-w-0 text-[14px] text-slate-800">{children}</dd>
-    </div>
-  );
-}
-
-function SourceField({ c }: { c: Commitment }) {
-  if (c.meeting) {
-    return (
-      <Link href={`/app/meetings/${encodeURIComponent(c.meeting.id)}`} className="text-brand-700 hover:underline">
-        {c.meeting.subject || "Meeting"}
-        {c.meeting.starts_at ? `, ${fmtDate(c.meeting.starts_at)}` : ""}
-      </Link>
-    );
-  }
-  if (c.source) {
-    const kind = SOURCE_LABEL[c.source.source] ?? "Item";
-    return (
-      <div>
-        <div className="text-slate-800">
-          {kind}: {c.source.subject || "(no subject)"}
-          {c.source.occurred_at ? <span className="text-slate-500">, {fmtDate(c.source.occurred_at)}</span> : null}
-        </div>
-        {c.source.web_link && (
-          <a href={c.source.web_link} target="_blank" rel="noreferrer" className="text-[13px] text-brand-700 hover:underline">
-            Open original
-          </a>
-        )}
-      </div>
-    );
-  }
-  return <span className="text-slate-500">None</span>;
-}
-
-function Detail({
-  c,
-  today,
-  onChanged,
-  onBack,
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  role = "group",
 }: {
-  c: Commitment;
-  today: string;
-  onChanged: () => void;
-  onBack: () => void;
+  label: string;
+  value: T;
+  options: { key: T; label: string }[];
+  onChange: (v: T) => void;
+  role?: "group" | "tablist";
 }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(c.description);
-  const [due, setDue] = useState(c.due_date ?? "");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const patch = async (body: Parameters<typeof api.updateCommitment>[1]) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.updateCommitment(c.id, body);
-      onChanged();
-      return true;
-    } catch (e) {
-      setError(errorText(e));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveText = async () => {
-    const t = text.trim();
-    if (!t || t === c.description) {
-      setEditing(false);
-      setText(c.description);
-      return;
-    }
-    if (await patch({ description: t })) setEditing(false);
-  };
-
-  const saveDue = async (value: string) => {
-    setDue(value);
-    if ((value || null) === (c.due_date ?? null)) return;
-    await patch({ due_date: value || null });
-  };
-
-  const remind = async () => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      let r;
-      try {
-        r = await api.remindCommitment(c.id);
-      } catch (e) {
-        const detail = e instanceof ApiError ? String(e.detail ?? "") : "";
-        if (!detail.startsWith("confirm_address:")) throw e;
-        // The address came from someone else's message: the user types it to confirm.
-        const typed = window.prompt(
-          `To send a reminder to ${c.counterparty ?? "this person"}, type their email address to confirm it (expected: ${detail.slice(16)}).`,
-        );
-        if (!typed) return;
-        r = await api.remindCommitment(c.id, typed.trim());
-      }
-      setNotice(`A reminder to ${r.to.join(", ")} is waiting in Approvals.`);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const open = c.status === "open";
   return (
-    <div className="animate-fade-in rounded-lg border border-line bg-white p-5 shadow-sm sm:p-6">
-      <button onClick={onBack} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-900 lg:hidden">
-        <IconChevronLeft className="h-4 w-4" /> All commitments
-      </button>
-
-      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-slate-500">
-        <Badge tone={c.status === "done" ? "good" : c.status === "dismissed" ? "neutral" : isOverdue(c, today) ? "bad" : "info"}>
-          {isOverdue(c, today) ? "Overdue" : STATUS_LABEL[c.status]}
-        </Badge>
-        <span>{counterpartyLine(c)}</span>
-      </div>
-
-      {editing ? (
-        <div className="mt-3">
-          <textarea
-            aria-label="Description"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={1000}
-            rows={3}
-            className={input}
-            autoFocus
-          />
-          <div className="mt-2 flex gap-2">
-            <button className={btnPrimary} onClick={() => void saveText()} disabled={busy || !text.trim()}>
-              Save
-            </button>
-            <button
-              className={btn}
-              onClick={() => {
-                setEditing(false);
-                setText(c.description);
-              }}
-              disabled={busy}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="mt-2 flex items-start gap-3">
-          <h2 className="min-w-0 flex-1 text-lg font-semibold tracking-tight break-words text-slate-900">{c.description}</h2>
-          <button className={`${btn} shrink-0`} onClick={() => setEditing(true)}>
-            Edit
-          </button>
-        </div>
-      )}
-
-      <div className="mt-4 flex flex-wrap gap-2">
-        {open ? (
-          <>
-            <button className={btnPrimary} onClick={() => void patch({ status: "done" })} disabled={busy}>
-              Mark done
-            </button>
-            {c.direction === "owed_to_me" && (
-              <button className={btn} onClick={() => void remind()} disabled={busy} title="Prepares a short reminder email; it is sent only after you approve it">
-                Send reminder
-              </button>
-            )}
-            <button className={btn} onClick={() => void patch({ status: "dismissed" })} disabled={busy} title="Not a real commitment">
-              Dismiss
-            </button>
-          </>
-        ) : (
-          <button className={btn} onClick={() => void patch({ status: "open" })} disabled={busy}>
-            Reopen
-          </button>
-        )}
-      </div>
-      {notice && (
-        <p role="status" className="mt-3 text-[13px] text-slate-700">
-          {notice}{" "}
-          <Link href="/app/approvals" className="text-brand-700 hover:underline">
-            Open Approvals
-          </Link>
-        </p>
-      )}
-      {error && (
-        <div className="mt-3">
-          <ErrorBox>{error}</ErrorBox>
-        </div>
-      )}
-
-      <dl className="mt-5 divide-y divide-line border-t border-line">
-        <Field label="Direction">{c.direction === "i_owe" ? "You owe this" : "Owed to you"}</Field>
-        <Field label={c.direction === "i_owe" ? "Owed to" : "Owed by"}>
-          {c.counterparty ?? <span className="text-slate-500">Not known</span>}
-          {c.counterparty_email && <span className="ml-2 text-[13px] text-slate-500">{c.counterparty_email}</span>}
-        </Field>
-        <Field label="Due date">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              aria-label="Due date"
-              type="date"
-              value={due}
-              onChange={(e) => setDue(e.target.value)}
-              onBlur={(e) => void saveDue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void saveDue(e.currentTarget.value);
-              }}
-              disabled={busy}
-              className={`${input} w-auto py-1.5`}
-            />
-            {due && (
-              <button className="text-[13px] text-slate-500 hover:text-slate-900" onClick={() => void saveDue("")} disabled={busy}>
-                Clear
-              </button>
-            )}
-          </div>
-        </Field>
-        <Field label="Origin">
-          {ORIGIN_LABEL[c.origin] ?? c.origin}
-          {c.origin !== "manual" && c.confidence != null && (
-            <span className="ml-2 text-[13px] text-slate-500">{Math.round(c.confidence * 100)}% confidence</span>
-          )}
-        </Field>
-        <Field label="Source">
-          <SourceField c={c} />
-        </Field>
-        <Field label="Created">{fmtDateTime(c.created_at)}</Field>
-        {c.updated_at && c.updated_at !== c.created_at && <Field label="Updated">{fmtDateTime(c.updated_at)}</Field>}
-        {c.completed_at && <Field label="Completed">{fmtDateTime(c.completed_at)}</Field>}
-      </dl>
+    <div className="flex rounded-lg bg-slate-100 p-0.5 text-[13px]" role={role} aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.key}
+          type="button"
+          role={role === "tablist" ? "tab" : undefined}
+          aria-selected={role === "tablist" ? value === o.key : undefined}
+          aria-pressed={role === "group" ? value === o.key : undefined}
+          onClick={() => onChange(o.key)}
+          className={`rounded-md px-2.5 py-1 whitespace-nowrap transition ${value === o.key ? "bg-white font-medium text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}
+        >
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }
 
-function AddForm({ onAdded, onCancel }: { onAdded: (id: string) => void; onCancel: () => void }) {
-  const [direction, setDirection] = useState<Commitment["direction"]>("i_owe");
-  const [description, setDescription] = useState("");
-  const [who, setWho] = useState("");
-  const [due, setDue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+function Stat({ label, value, tone = "text-slate-900" }: { label: string; value: number; tone?: string }) {
   return (
-    <form
-      className="rounded-lg border border-line bg-white p-5 shadow-sm sm:p-6"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!description.trim()) return;
-        setError(null);
-        setBusy(true);
-        try {
-          const r = await api.createCommitment({
-            direction,
-            description: description.trim(),
-            counterparty_name: who.trim() || null,
-            due_date: due || null,
-          });
-          onAdded(r.id);
-        } catch (err) {
-          setError(errorText(err));
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <h2 className="text-[15px] font-semibold tracking-tight text-slate-900">New commitment</h2>
-      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="text-[13px] text-slate-600 sm:col-span-2">
-          What
-          <textarea
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            maxLength={1000}
-            rows={2}
-            placeholder="Send the revised pricing"
-            className={`${input} mt-1`}
-            autoFocus
-          />
-        </label>
-        <label className="text-[13px] text-slate-600">
-          Direction
-          <select value={direction} onChange={(e) => setDirection(e.target.value as Commitment["direction"])} className={`${input} mt-1`}>
-            <option value="i_owe">I owe</option>
-            <option value="owed_to_me">Owed to me</option>
-          </select>
-        </label>
-        <label className="text-[13px] text-slate-600">
-          {direction === "i_owe" ? "Owed to" : "Owed by"}
-          <input value={who} onChange={(e) => setWho(e.target.value)} maxLength={256} placeholder="Name" className={`${input} mt-1`} />
-        </label>
-        <label className="text-[13px] text-slate-600">
-          Due date
-          <input type="date" value={due} onChange={(e) => setDue(e.target.value)} className={`${input} mt-1`} />
-        </label>
-      </div>
-      {error && (
-        <div className="mt-3">
-          <ErrorBox>{error}</ErrorBox>
-        </div>
-      )}
-      <div className="mt-4 flex gap-2">
-        <button type="submit" className={btnPrimary} disabled={busy || !description.trim()}>
-          Add
-        </button>
-        <button type="button" className={btn} onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
-      </div>
-    </form>
+    <div className="min-w-0 px-4 py-3">
+      <div className={`text-xl leading-none font-semibold tabular-nums ${tone}`}>{value}</div>
+      <div className="mt-1 truncate text-[12px] text-slate-500">{label}</div>
+    </div>
   );
 }
 
@@ -497,88 +157,99 @@ function CommitmentsView() {
         ? "Nothing marked done yet."
         : "No commitments yet.";
 
+  const open = items?.filter((c) => c.status === "open") ?? [];
+  const groups = visible ? groupItems(visible, sort, today) : null;
+  const clearFilters = () => {
+    setDirection("all");
+    setQuery("");
+  };
+  const startAdding = () => {
+    setAdding(true);
+    if (selectedId) router.replace("/app/commitments", { scroll: false });
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Commitments</h1>
           <p className="mt-1 max-w-xl text-sm text-slate-500">What you have promised others and what others have promised you, from email, meetings and your own entries.</p>
         </div>
-        <button
-          className={btn}
-          onClick={() => {
-            setAdding(true);
-            if (selectedId) router.replace("/app/commitments", { scroll: false });
-          }}
-        >
+        <button type="button" className={`${btnPrimary} inline-flex items-center gap-1.5`} onClick={startAdding}>
+          <IconPlus className="h-4 w-4" />
           New commitment
         </button>
       </div>
 
       {error && <ErrorBox>{error}</ErrorBox>}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
-        <nav aria-label="Commitments" className={`min-w-0 space-y-3 ${showDetail ? "hidden lg:block" : ""}`}>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-sm" role="tablist" aria-label="Status">
-              {STATUS_TABS.map((t) => (
-                <button
-                  key={t.key}
-                  role="tab"
-                  aria-selected={status === t.key}
-                  onClick={() => setStatus(t.key)}
-                  className={`rounded-md px-3 py-1 ${status === t.key ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
-                >
-                  {t.label}
-                </button>
-              ))}
+      {status !== "done" && items && items.length > 0 && (
+        <div className="hidden grid-cols-4 divide-x divide-line overflow-hidden rounded-xl border border-line bg-white shadow-sm sm:grid">
+          <Stat label="Open" value={open.length} />
+          <Stat label="Overdue" value={overdue} tone={overdue > 0 ? "text-rose-700" : "text-slate-900"} />
+          <Stat label="You owe" value={open.filter((c) => c.direction === "i_owe").length} tone="text-brand-700" />
+          <Stat label="Owed to you" value={open.filter((c) => c.direction === "owed_to_me").length} tone="text-emerald-700" />
+        </div>
+      )}
+
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)]">
+        <nav
+          aria-label="Commitments"
+          className={`min-w-0 overflow-hidden rounded-xl border border-line bg-white shadow-sm ${showDetail ? "hidden lg:block" : ""}`}
+        >
+          <div className="space-y-2.5 border-b border-line p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Segmented label="Status" role="tablist" value={status} options={STATUS_TABS} onChange={setStatus} />
+              <Segmented label="Direction" value={direction} options={DIRECTIONS} onChange={setDirection} />
             </div>
-            <select
-              aria-label="Direction"
-              value={direction}
-              onChange={(e) => setDirection(e.target.value as DirectionFilter)}
-              className={`${input} w-auto py-1.5`}
-            >
-              <option value="all">Both directions</option>
-              <option value="i_owe">I owe</option>
-              <option value="owed_to_me">Owed to me</option>
-            </select>
-          </div>
-          <div className="flex gap-2">
-            <label className="relative min-w-0 flex-1">
-              <span className="sr-only">Search commitments</span>
-              <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" className={`${input} py-1.5 pl-8`} />
-            </label>
-            <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className={`${input} w-auto py-1.5`}>
-              <option value="overdue">Overdue first</option>
-              <option value="due">Due date</option>
-              <option value="counterparty">Person</option>
-            </select>
+            <div className="flex gap-2">
+              <label className="relative min-w-0 flex-1">
+                <span className="sr-only">Search commitments</span>
+                <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by task, person or source" className={`${input} py-1.5 pl-8`} />
+              </label>
+              <select aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className={`${inputAuto} py-1.5`}>
+                <option value="overdue">Overdue first</option>
+                <option value="due">Due date</option>
+                <option value="counterparty">Person</option>
+              </select>
+            </div>
           </div>
 
-          {visible === null ? (
-            !error && <p className="px-1 text-sm text-slate-500">Loading…</p>
+          {visible === null || groups === null ? (
+            error ? null : <ListSkeleton />
+          ) : visible.length === 0 ? (
+            <div className="flex flex-col items-center px-6 py-12 text-center">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-400">
+                {filtering ? <IconSearch className="h-5 w-5" /> : <IconCommitments className="h-5 w-5" />}
+              </span>
+              <p className="mt-3 text-sm font-medium text-slate-800">{filtering ? "Nothing matches these filters" : status === "open" ? "You're all caught up" : "Nothing here yet"}</p>
+              <p className="mt-1 max-w-xs text-[13px] text-slate-500">{filtering ? "Try another search or show both directions." : emptyText}</p>
+              {filtering ? (
+                <button type="button" className={`${btn} mt-4`} onClick={clearFilters}>
+                  Clear filters
+                </button>
+              ) : (
+                status === "open" && (
+                  <button type="button" className={`${btn} mt-4 inline-flex items-center gap-1.5`} onClick={startAdding}>
+                    <IconPlus className="h-4 w-4 text-slate-500" />
+                    New commitment
+                  </button>
+                )
+              )}
+            </div>
           ) : (
             <>
-              <p className="px-1 text-[12px] text-slate-500">
+              <p className="border-b border-line px-4 py-2 text-[12px] text-slate-500" aria-live="polite">
                 {visible.length} commitment{visible.length === 1 ? "" : "s"}
-                {overdue > 0 && ` · ${overdue} overdue`}
+                {overdue > 0 && <span className="text-rose-700"> · {overdue} overdue</span>}
               </p>
-              {visible.length === 0 ? (
-                <p className="px-1 text-sm text-slate-500">{filtering ? "Nothing matches these filters." : emptyText}</p>
-              ) : (
-                <ul className="space-y-1">
-                  {visible.map((c) => (
-                    <ListRow key={c.id} c={c} active={c.id === selectedId} today={today} onSelect={select} />
-                  ))}
-                </ul>
-              )}
+              <GroupedList groups={groups} selectedId={selectedId} today={today} onSelect={select} />
             </>
           )}
         </nav>
 
-        <section aria-label="Commitment details" className={`min-w-0 lg:sticky lg:top-4 lg:self-start ${showDetail ? "" : "hidden lg:block"}`}>
+        <section aria-label="Commitment details" className={`min-w-0 lg:sticky lg:top-4 ${showDetail ? "" : "hidden lg:block"}`}>
           {adding ? (
             <AddForm
               onCancel={() => setAdding(false)}
@@ -590,19 +261,29 @@ function CommitmentsView() {
           ) : selected ? (
             <Detail key={selected.id} c={selected} today={today} onChanged={changed} onBack={() => select(null)} />
           ) : selectedId && missing === selectedId ? (
-            <div className="rounded-lg border border-line bg-white p-6 text-sm text-slate-600">
-              <button onClick={() => select(null)} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-900 lg:hidden">
+            <div className="rounded-xl border border-line bg-white p-6 text-sm text-slate-600 shadow-sm">
+              <button type="button" onClick={() => select(null)} className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-900 lg:hidden">
                 <IconChevronLeft className="h-4 w-4" /> All commitments
               </button>
-              <p>This commitment could not be found. It may have been removed.</p>
+              <p className="font-medium text-slate-800">This commitment could not be found</p>
+              <p className="mt-1">It may have been removed.</p>
             </div>
           ) : selectedId ? (
-            <p className="text-sm text-slate-500">Loading…</p>
+            <div className="rounded-xl border border-line bg-white p-6 shadow-sm" aria-busy="true">
+              <div className="animate-pulse space-y-3">
+                <span className="block h-4 w-24 rounded bg-slate-100" />
+                <span className="block h-5 w-3/4 rounded bg-slate-100" />
+                <span className="block h-4 w-1/2 rounded bg-slate-100" />
+              </div>
+              <p className="sr-only">Loading…</p>
+            </div>
           ) : (
-            <div className="rounded-lg border border-dashed border-line-strong bg-white/60 p-10 text-center">
-              <IconCommitments className="mx-auto h-6 w-6 text-slate-400" />
+            <div className="flex flex-col items-center rounded-xl border border-dashed border-line-strong bg-white/60 px-6 py-16 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-brand-50 text-brand-600">
+                <IconCommitments className="h-5 w-5" />
+              </span>
               <p className="mt-3 font-medium text-slate-800">Select a commitment</p>
-              <p className="mt-1 text-sm text-slate-500">Its details, source and actions appear here.</p>
+              <p className="mt-1 max-w-xs text-sm text-slate-500">Its details, source and actions appear here.</p>
             </div>
           )}
         </section>

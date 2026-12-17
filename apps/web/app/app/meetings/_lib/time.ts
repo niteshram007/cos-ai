@@ -75,3 +75,36 @@ export function durationLabel(start: Date, end: Date): string {
 export function longDate(d: Date): string {
   return d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 }
+
+/** Whether the viewer's locale writes times on a 12-hour clock. */
+export function uses12h(): boolean {
+  return new Intl.DateTimeFormat([], { hour: "numeric" }).resolvedOptions().hour12 ?? false;
+}
+
+/** Hour gutter label on one line: "9 AM" (12-hour locales) or "09:00". */
+export function hourLabel(h: number, h12 = uses12h()): string {
+  if (h12) return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+  return `${String(h).padStart(2, "0")}:00`;
+}
+
+function clock12(d: Date, period: boolean): string {
+  const h = d.getHours();
+  const m = d.getMinutes();
+  const base = `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
+  return period ? `${base} ${h < 12 ? "AM" : "PM"}` : base;
+}
+
+/** Compact clock for calendar blocks: "9:30 AM", "4 PM" or "16:00". */
+export function shortClock(d: Date, h12 = uses12h()): string {
+  return h12 ? clock12(d, true) : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** Compact range for calendar blocks: "3:30 – 4 PM", "11 AM – 12:30 PM", "15:30 – 16:00". */
+export function shortRange(start: Date, end: Date, h12 = uses12h()): string {
+  if (!sameDay(start, end) && end.getTime() - start.getTime() > 0) {
+    return `${shortClock(start, h12)} – ${end.toLocaleDateString([], { day: "numeric", month: "short" })} ${shortClock(end, h12)}`;
+  }
+  if (!h12) return `${shortClock(start, false)} – ${shortClock(end, false)}`;
+  const samePeriod = start.getHours() < 12 === end.getHours() < 12;
+  return `${clock12(start, !samePeriod)} – ${clock12(end, true)}`;
+}
