@@ -60,3 +60,9 @@ the transcriber.
 - Rollback: `scripts/deploy.sh rollback` (back to `6f49a44`). Desktop: copy `latest.json.bak` and
   `desktop-latest.json.bak` from `~/cos/shared/predeploy-20261217/` back to
   `~/cos/shared/releases/latest.json` and `releases/desktop/latest.json`.
+- **2026-12-17:** published desktop **0.5.4** for Linux. It fixes "Sign in with Microsoft", which
+  failed in the installed 0.5.2 and 0.5.3 apps with "path not allowed: /pair-browser": the
+  shell's allowlist of runtime paths (`src-tauri/src/runtime.rs`) never had `/pair-browser` and
+  `/pair-browser/cancel`. A shell test now checks every path `ui/src/api.ts` calls. Rollback:
+  restore `latest.json.0.5.3.bak` and `desktop-latest.json.0.5.3.bak` from
+  `~/cos/shared/predeploy-20261217/`.
