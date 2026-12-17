@@ -1,6 +1,6 @@
 [package]
 name = "chief-of-staff-desktop"
-version = "0.5.4"
+version = "0.5.5"
 description = "Chief of Staff desktop shell: hosts the local agent runtime and its UI"
 edition = "2021"
 rust-version = "1.90"
