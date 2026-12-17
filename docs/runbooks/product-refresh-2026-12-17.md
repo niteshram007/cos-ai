@@ -66,3 +66,25 @@ the transcriber.
   `/pair-browser/cancel`. A shell test now checks every path `ui/src/api.ts` calls. Rollback:
   restore `latest.json.0.5.3.bak` and `desktop-latest.json.0.5.3.bak` from
   `~/cos/shared/predeploy-20261217/`.
+
+### Second deploy, 2026-12-17, 15:47 UTC
+
+- **Why:** every chat turn failed with "AI service error (400)". Anthropic's reply was "Your
+  credit balance is too low to access the Anthropic API": the account needs credit (Console →
+  Plans & Billing); no code fixes that. Also reported: calendar and commitments pages looked
+  poor, meetings didn't record by themselves, no way to record from the workspace, files
+  dropped into chat never arrived.
+- **Changes** (`4bdb8fc`, `3eff65a`, `ff50606`): clear messages for AI-service errors (and the
+  reason in the log); auto-record defaults to "auto" (external, private, tentative meetings and
+  unscheduled calls still ask); Meetings calendar and Commitments redesign; Record meeting
+  button (desktop app only, `/__desktop/record`); the desktop window lets the page receive
+  dropped files. No database changes (still `0020`).
+- **Release:** `20261217-154730-ff50606` (before: `20261217-144850-2c5ff36`). Backup first:
+  `~/cos/shared/predeploy-20261217b/cos-20261217T154720Z.dump` (checksum checked), with both
+  release manifests and `previous-version.txt`. Checked after: all services healthy, `/healthz`,
+  login, meetings, commitments, admin and auth methods 200, no errors in any service, new
+  defaults active in the API. Tests: backend 392 passed (1 known fixture-date failure
+  deselected), desktop runtime 170, shell 9, web lint and production build clean.
+- **Desktop 0.5.5** published for Linux (`.deb`, AppImage).
+- **Rollback:** `scripts/deploy.sh rollback` (to `2c5ff36`); desktop: restore the two `.bak`
+  manifests from `~/cos/shared/predeploy-20261217b/`.
