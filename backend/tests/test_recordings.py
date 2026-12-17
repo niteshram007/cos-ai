@@ -376,8 +376,8 @@ async def test_old_audio_is_purged_but_transcript_kept(client, login, queued, tm
     await _complete(client, token, rid)
     await _transcribe(rid)
     async with get_sessionmaker()() as db:
-        assert await service.purge_old_audio(db) == 1
-        rec = await db.get(Recording, uuid.UUID(rid))
+        assert await service.purge_old_audio(db) >= 1  # other tests' leftovers too
+        rec = await db.get(Recording, uuid.UUID(rid), populate_existing=True)
         assert rec.audio_deleted_at is not None and rec.transcript_item_id is not None
     assert not list((tmp_path / "data" / "recordings").rglob("00000*"))
     view = (await client.get(f"/api/v1/recordings/{rid}")).json()
@@ -636,3 +636,56 @@ async def test_abandoned_uploads_expire_and_their_audio_is_purged(client, login,
         assert await service.purge_old_audio(db) >= 1
         assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at
     assert not list((tmp_path / "data" / "recordings").rglob("00000*"))
+
+
+def test_working_days_skip_weekends_in_the_persons_timezone():
+    from zoneinfo import ZoneInfo
+
+    ist = ZoneInfo("Asia/Kolkata")
+    friday = datetime(2026, 12, 11, 10, 0, tzinfo=ist)
+    saturday = datetime(2026, 12, 12, 10, 0, tzinfo=ist)
+    monday = datetime(2026, 12, 14, 10, 0, tzinfo=ist)
+    assert service.add_working_days(friday, 3, ist) == datetime(2026, 12, 16, 10, 0, tzinfo=ist)
+    assert service.add_working_days(saturday, 3, ist) == datetime(2026, 12, 16, 10, 0, tzinfo=ist)
+    assert service.add_working_days(monday, 3, ist) == datetime(2026, 12, 17, 10, 0, tzinfo=ist)
+    # Friday 23:00 in India is still Friday there, though it is Friday 17:30 UTC.
+    late = datetime(2026, 12, 11, 23, 0, tzinfo=ist)
+    assert service.add_working_days(late, 1, ist) == datetime(2026, 12, 14, 23, 0, tzinfo=ist)
+
+
+async def test_audio_is_deleted_three_working_days_after_the_meeting(
+    client, login, queued, tmp_path
+):
+    """Ended Friday 10:00 UTC: kept through Tuesday, gone from Wednesday 10:00 (weekend skipped)."""
+    friday = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    _d, _k, token, _ = await _pair(client, login)
+    rid = await _record(client, token, started_at=friday - timedelta(hours=1))
+    await _complete(client, token, rid)
+    await _transcribe(rid)
+    async with get_sessionmaker()() as db:
+        rec = await db.get(Recording, uuid.UUID(rid))
+        rec.ended_at = friday
+        await db.commit()
+        await service.purge_old_audio(db, datetime(2026, 12, 16, 9, 59, tzinfo=timezone.utc))
+        assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at is None
+        await service.purge_old_audio(db, datetime(2026, 12, 16, 10, 1, tzinfo=timezone.utc))
+        rec = await db.get(Recording, uuid.UUID(rid), populate_existing=True)
+        assert rec.audio_deleted_at is not None and rec.transcript_item_id is not None
+    assert not list((tmp_path / "data" / "recordings").rglob("00000*"))
+
+
+async def test_audio_still_being_transcribed_waits_for_the_backstop(client, login, queued):
+    friday = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    _d, _k, token, _ = await _pair(client, login)
+    rid = await _record(client, token, started_at=friday)
+    await _complete(client, token, rid)
+    async with get_sessionmaker()() as db:
+        rec = await db.get(Recording, uuid.UUID(rid))
+        rec.status, rec.ended_at = "transcribing", friday
+        await db.commit()
+        # Past the 3 working days, but still in use: kept.
+        await service.purge_old_audio(db, datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc))
+        assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at is None
+        # Seven calendar days after it started: deleted whatever its state.
+        await service.purge_old_audio(db, datetime(2026, 12, 18, 10, 1, tzinfo=timezone.utc))
+        assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at

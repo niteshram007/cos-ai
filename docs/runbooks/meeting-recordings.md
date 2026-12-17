@@ -115,7 +115,8 @@ transcription VM or a GPU (see the master plan's spike results).
 | `STT_CONTEXT_PROMPT` | `true` | Pass the meeting subject and attendee names to the transcriber as hints. |
 | `STT_THREADS` | `2` | CPU threads for one transcription. |
 | `STT_LANGUAGE` | (detect) | e.g. `en` to skip language detection. |
-| `RECORDING_AUDIO_RETENTION_DAYS` | `30` | Raw audio is deleted after this; transcripts stay (`0` = keep). |
+| `RECORDING_AUDIO_RETENTION_WORKING_DAYS` | `3` | Raw audio is deleted this many working days (Mon–Fri, the person's timezone; public holidays count as working days) after the recording ended, once it is no longer being transcribed. Transcripts and notes stay. Checked hourly. |
+| `RECORDING_AUDIO_RETENTION_DAYS` | `7` | Backstop: any audio older than this many calendar days is deleted whatever its state (`0` = no backstop). |
 | `RECORDING_MAX_SECONDS` | `14400` | Longest recording (4 h). |
 | `AUTO_RECORD_ALLOW_AUTO` | `true` | `false`: people can choose only *Ask* or *Do nothing*; an earlier *Auto* choice acts (and shows in Settings) as *Ask*. |
 | `AUTO_RECORD_EXTERNAL_ASK` | `true` | Always ask first when anyone outside `INTERNAL_DOMAINS` (or the person's own domain) is invited. |
@@ -134,7 +135,7 @@ transcription VM or a GPU (see the master plan's spike results).
 - Recordings are private to the person who made them. Other users, other devices and other
   principals get 404.
 - The audit log records start, upload, transcription, audio playback and deletion.
-- Raw audio: encrypted at rest, deleted after `RECORDING_AUDIO_RETENTION_DAYS`.
+- Raw audio: encrypted at rest, deleted 3 working days after the meeting (`RECORDING_AUDIO_RETENTION_WORKING_DAYS`), at most 7 days (`RECORDING_AUDIO_RETENTION_DAYS`).
 - Update the DPIA (`docs/dpia-template.md`) for audio processing before the pilot.
 
 ## Deploy

@@ -1,5 +1,8 @@
 "use client";
 
+import { useId } from "react";
+import { brandMarkSvg } from "@/components/BrandMark";
+
 export type OrbState = "idle" | "thinking" | "listening" | "speaking";
 
 const LABEL: Record<OrbState, string> = {
@@ -10,11 +13,12 @@ const LABEL: Record<OrbState, string> = {
 };
 
 /**
- * Chief of Staff's mark: a plain monogram. While the assistant is working, listening or
- * speaking, a thin ring around it shows activity (small sizes show a simple spinner instead).
- * The name is kept for the existing call sites.
+ * Chief of Staff's mark (a planet with its orbit in a deep-space tile). While the assistant is
+ * working, listening or speaking, the planet's glow pulses; very small active marks (inline
+ * loading indicators) show a simple spinner instead. The name is kept for the existing call sites.
  */
 export function Orb({ state = "idle", size = 160 }: { state?: OrbState; size?: number }) {
+  const id = useId();
   const active = state !== "idle";
   if (active && size <= 16) {
     return (
@@ -26,28 +30,14 @@ export function Orb({ state = "idle", size = 160 }: { state?: OrbState; size?: n
       />
     );
   }
-  const ring = Math.max(2, Math.round(size / 14));
   return (
     <span
       role="img"
       aria-label={active ? LABEL[state] : "Chief of Staff"}
-      className="relative inline-flex shrink-0 items-center justify-center"
-      style={{ width: size, height: size }}
-    >
-      {active && (
-        <span
-          aria-hidden="true"
-          className="absolute animate-pulse rounded-[28%] border-brand-300"
-          style={{ inset: -ring * 1.5, borderWidth: ring }}
-        />
-      )}
-      <span
-        aria-hidden="true"
-        className="flex h-full w-full items-center justify-center rounded-[24%] bg-brand-800 font-semibold tracking-tight text-white select-none"
-        style={{ fontSize: Math.max(7, size * 0.4), letterSpacing: "-0.02em" }}
-      >
-        {size >= 14 ? "CS" : ""}
-      </span>
-    </span>
+      className="inline-flex shrink-0 overflow-hidden"
+      style={{ width: size, height: size, borderRadius: size * 0.22 }}
+      // Static markup generated from our own SVG (no user input).
+      dangerouslySetInnerHTML={{ __html: brandMarkSvg(`m${id}`, size, active ? "animate-pulse" : "") }}
+    />
   );
 }

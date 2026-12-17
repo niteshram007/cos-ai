@@ -77,8 +77,7 @@ Record outcomes in the master plan doc ("First build" section) and here:
 | | Windows PC | Capture probe | not run yet |
 | 2026-12-09 | Dev laptop (Kali, PipeWire, no `pactl`) | Call-detection probe | first run: detector unavailable (no `pactl`); added the `pw-dump` fallback; now sees capture streams (`pw-record` test) |
 | | Windows PC | Call-detection probe (Teams, Zoom) | not run yet |
-| 2026-12-15 | Dev laptop (Linux) + production server | Coding agent spike (SDK in the sidecar, gateway, evals, load) | **pass** on Linux: engine as a separate file keeps the runtime at 119 MB and 2.0 s start; caching, token refresh and metering work through the gateway; 11/11 seeded bugs fixed for $2.26; 100 concurrent streams with the live app unaffected. Details: [`coding/README.md`](coding/README.md) |
-| | Mac, Windows PC | Coding agent: `coding/build_probe.py` | not run yet |
+| 2026-12-15 | Dev laptop (Linux) + production server | Coding agent spike | **removed** 2026-12-17: the coding agent is not part of the product. The spike passed on Linux; its code and results are in git history (`git show d7e3a6b -- spikes/coding`). |
 | | | STT accuracy on a real, consented meeting recording | not run yet: production has no recordings so far (15 Dec). Tool ready: [`stt/accuracy_real.py`](stt/accuracy_real.py) (word error rate and right-speaker share of what production stored; steps in its docstring) |
 
 Note: `make_librispeech_sample.py` builds the public test set from the Hugging Face dataset

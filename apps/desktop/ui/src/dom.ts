@@ -1,3 +1,4 @@
+import { brandMarkSvg } from "./brand";
 // Tiny DOM helpers. Text always goes through textContent, so runtime or server data can never
 // inject markup into the page.
 
@@ -81,13 +82,17 @@ export function confirmDialog(opts: {
 }
 
 /** The agent's presence orb (pure CSS; see .orb in styles.css). */
+let markCount = 0;
+
+/** The Chief of Staff mark (see brand.ts); the state classes tint and animate it. */
 export function orb(size = 28, state: "idle" | "live" | "stopped" | "offline" = "idle"): HTMLSpanElement {
-  const el = h(
-    "span",
-    { class: `orb${state === "idle" ? "" : ` is-${state}`}`, "aria-hidden": "true", style: `--size:${size}px` },
-    h("span", { class: "orb-ring" }),
-    h("span", { class: "orb-core" }),
-  );
+  const el = h("span", {
+    class: `orb${state === "idle" ? "" : ` is-${state}`}`,
+    "aria-hidden": "true",
+    style: `--size:${size}px`,
+  });
+  // Static markup generated from our own SVG (no user input).
+  el.innerHTML = brandMarkSvg(`mark${++markCount}`, size, "orb-glow");
   return el;
 }
 

@@ -82,7 +82,7 @@ celery_app.conf.update(
         "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
         "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
         "recordings-sweep": {"task": "recordings.sweep", "schedule": 10 * 60},
-        "recordings-purge-audio": {"task": "recordings.purge_audio", "schedule": 6 * 60 * 60},
+        "recordings-purge-audio": {"task": "recordings.purge_audio", "schedule": 60 * 60},
     },
 )
 

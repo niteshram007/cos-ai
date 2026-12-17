@@ -19,6 +19,7 @@ import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio
 import numpy as np
@@ -759,27 +760,67 @@ async def expire_abandoned(db: AsyncSession, now: datetime | None = None) -> int
     return int(result.rowcount or 0)
 
 
+def add_working_days(start: datetime, days: int, tz: ZoneInfo) -> datetime:
+    """`start` plus `days` working days (Monday to Friday in `tz`), keeping the time of day.
+    Public holidays are not known, so they count as working days."""
+    local = start.astimezone(tz)
+    added = 0
+    while added < days:
+        local += timedelta(days=1)
+        if local.weekday() < 5:
+            added += 1
+    return local.astimezone(timezone.utc)
+
+
+def audio_deadline(rec: Recording, tz: ZoneInfo, working_days: int) -> datetime:
+    return add_working_days(rec.ended_at or rec.started_at, working_days, tz)
+
+
+# Still being uploaded or transcribed: the audio is needed (the calendar-day backstop still applies).
+_AUDIO_IN_USE = ("recording", "uploaded", "transcribing")
+
+
 async def purge_old_audio(db: AsyncSession, now: datetime | None = None) -> int:
-    """Delete raw audio older than RECORDING_AUDIO_RETENTION_DAYS, whatever state the
-    recording is in (transcripts stay)."""
-    days = get_settings().recording_audio_retention_days
-    if days <= 0:
+    """Delete raw audio RECORDING_AUDIO_RETENTION_WORKING_DAYS working days after a recording
+    ended (once it is no longer being transcribed), and any audio older than
+    RECORDING_AUDIO_RETENTION_DAYS whatever its state. Transcripts and notes stay."""
+    settings = get_settings()
+    working_days = settings.recording_audio_retention_working_days
+    backstop = settings.recording_audio_retention_days
+    if working_days <= 0 and backstop <= 0:
         return 0
     now = now or datetime.now(timezone.utc)
-    old = list(
-        await db.scalars(
-            select(Recording).where(
+    # Nothing can be due sooner than `working_days` calendar days after it ended.
+    earliest = working_days if working_days > 0 else backstop
+    rows = (
+        await db.execute(
+            select(Recording, Principal.timezone)
+            .join(Principal, Principal.id == Recording.principal_id)
+            .where(
                 Recording.audio_deleted_at.is_(None),
                 Recording.status != "deleted",
-                Recording.started_at < now - timedelta(days=days),
+                Recording.started_at < now - timedelta(days=earliest),
             )
         )
-    )
-    for rec in old:
-        await remove_audio(rec)
-        rec.audio_deleted_at = now
+    ).all()
+    purged = 0
+    for rec, tz_name in rows:
+        try:
+            tz = ZoneInfo(tz_name or "UTC")
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = ZoneInfo("UTC")
+        too_old = backstop > 0 and rec.started_at < now - timedelta(days=backstop)
+        due = (
+            working_days > 0
+            and rec.status not in _AUDIO_IN_USE
+            and audio_deadline(rec, tz, working_days) <= now
+        )
+        if too_old or due:
+            await remove_audio(rec)
+            rec.audio_deleted_at = now
+            purged += 1
     await db.commit()
-    return len(old)
+    return purged
 
 
 # --- "catch me up" during a recording -----------------------------------------------------------

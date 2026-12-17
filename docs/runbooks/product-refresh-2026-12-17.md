@@ -14,6 +14,9 @@ No database migration: production stays at Alembic revision `0020`.
 | Reports | Daily and weekly reports are no longer scheduled (`reports.due`, `reports.weekly_due` removed from beat). API and table kept. | `backend/app/workers/celery_app.py` |
 | Meetings | Teams-style calendar (Day / Work week / Week), side panel and detail page; shared meetings shown in the same calendar; no audio player or download anywhere (transcript only). `GET /meetings?start&end`, `GET /shared?start&end` (old forms unchanged). | `apps/web/app/app/meetings/**`, `backend/app/api/v1/{meetings,shares}.py` |
 | Transcription | `STT_MODEL` default `small` → `large-v3-turbo` (int8, beam 1) with the meeting subject and attendee names as hints. Voice clips stay on `small`. Transcription time limit 2 h → 3 h; catch-up 10 → 15 min; broker `visibility_timeout` 1 h → 4 h (a late-acknowledged task running longer than this would be handed out again and run twice). | `backend/app/core/config.py`, `backend/app/recordings/{stt,service}.py`, `backend/app/workers/{tasks,celery_app}.py` |
+| Meeting audio | Deleted **3 working days** (Mon–Fri, the person's timezone) after the recording ended, once transcription is finished; any audio older than 7 calendar days is deleted whatever its state. Transcripts and notes stay. The purge runs hourly (was every 6 h, 30 days). New `RECORDING_AUDIO_RETENTION_WORKING_DAYS=3`; `RECORDING_AUDIO_RETENTION_DAYS` is now the 7-day backstop. | `backend/app/recordings/service.py` (`purge_old_audio`, `add_working_days`), `backend/app/core/config.py`, `backend/app/workers/celery_app.py` |
+| Brand mark | A cosmic mark (planet, tilted orbit and moon in a deep-space tile) for the app icon, favicon and in-app logo. Master: `apps/desktop/src-tauri/icons/source.svg`; icon set regenerated with `npx tauri icon`. Desktop app 0.5.3. | `apps/desktop/src-tauri/icons/`, `apps/web/components/{BrandMark.ts,Orb.tsx}`, `apps/web/app/icon.svg`, `apps/desktop/ui/src/{brand.ts,dom.ts}` |
+| Coding agent | Removed. It was never committed or deployed (migration `0021_code_sessions` never ran). The uncommitted work was archived to `~/.cache/cos-coding-agent-archive-20261217/` on the dev laptop (a patch for 19 edited files and a tarball of 22 new files, with checksums); the committed prototype `spikes/coding/` was deleted (still in history at `d7e3a6b`). | `spikes/` |
 | Mind | Three short sections: Focus, Keeping in mind, open Promises. | `apps/web/app/app/mind/page.tsx` |
 | Chat | Model picker (Auto, Opus 5.5, Sonnet 5.5, Haiku 5.5), remembered per browser; `GET /chat/models`; `model` on `POST /chat` (unknown → 422). Questions about people ("who is Karim") now go to the model with tools instead of the tool-less light model. A tool whose database query fails no longer breaks the conversation (each tool runs in a savepoint), and any unexpected error ends the stream with a readable message. | `backend/app/api/v1/chat.py`, `backend/app/agent/{router,runtime}.py`, `apps/web/app/app/page.tsx` |
 | Look and feel | Navy and cool grey instead of violet; a plain "CS" monogram instead of the animated orb; smaller corner radii, no gradients or entrance animations; product name "Chief of Staff" everywhere it was "COS AI"; a short corporate landing page. | `apps/web/app/globals.css`, `components/Orb.tsx`, `apps/desktop/ui/src/styles.css` |
@@ -22,12 +25,15 @@ Android is unchanged in this release.
 
 ## At deploy
 
-1. Check the server's `.env` for `STT_MODEL`: if it says `small`, the new default does not apply.
+1. On the first hourly run after the deploy, existing recordings past 3 working days lose their
+   audio (transcripts stay). Check the server's `.env` for `RECORDING_AUDIO_RETENTION_DAYS`: an
+   old value such as 30 only widens the backstop; the 3-working-day rule still applies.
+2. Check the server's `.env` for `STT_MODEL`: if it says `small`, the new default does not apply.
    Remove the line (or set `large-v3-turbo`) to get the accuracy improvement.
-2. The first meeting transcription downloads `large-v3-turbo` (~1.6 GB) into the `stt-models`
+3. The first meeting transcription downloads `large-v3-turbo` (~1.6 GB) into the `stt-models`
    volume. Disk was at 85% on 2026-12-16: check `df -h` first.
-3. Celery workers must restart to pick up the new `visibility_timeout` (`remote.sh up` does).
-4. Rebuild and publish the desktop app: the sign-in screen, tray and look changed.
+4. Celery workers must restart to pick up the new `visibility_timeout` (`remote.sh up` does).
+5. Rebuild and publish the desktop app (0.5.3): the sign-in screen, tray and look changed.
 
 ## Rollback
 

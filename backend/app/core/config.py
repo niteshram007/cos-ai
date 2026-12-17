@@ -168,9 +168,13 @@ class Settings(BaseSettings):
     # Never offer to record meetings whose title contains one of these (case-insensitive).
     auto_record_skip_keywords: CsvList = Field(default_factory=list)
     recording_max_seconds: int = 4 * 60 * 60
-    # Raw audio is deleted this many days after recording (0 = keep); transcripts and reports
-    # follow retention_days like every other item.
-    recording_audio_retention_days: int = 30
+    # Raw audio is deleted this many working days (Monday to Friday, in the person's timezone)
+    # after the recording ended; transcripts and notes stay and follow retention_days like every
+    # other item. 0 = use only the calendar-day limit below.
+    recording_audio_retention_working_days: int = 3
+    # Backstop: any audio older than this many calendar days is deleted whatever state the
+    # recording is in (e.g. stuck before transcription). 0 = no backstop.
+    recording_audio_retention_days: int = 7
 
     # --- Integrations (master plan phase 5) -----------------------------------
     # Personal API tokens: read-only external API (/api/v1/ext/*) and MCP server (/api/v1/mcp).
