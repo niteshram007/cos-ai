@@ -73,11 +73,12 @@ async def test_schedule_actions_follow_mode_and_policy(client, login, principal,
     await _event(principal.id, "Holiday", start=now, minutes=24 * 60, is_all_day=True)
     await _event(principal.id, "Focus", start=now, show_as="free")
 
-    # Default: ask about every meeting, and about unscheduled calls.
+    # Default (auto): internal meetings record by themselves; external and private ones, and
+    # calls not on the calendar, are asked about.
     body = await _schedule(client, token)
-    assert body["mode"] == "ask" and body["adhoc"] == "ask"
+    assert body["mode"] == "auto" and body["adhoc"] == "ask"
     actions = {m["id"]: m["action"] for m in body["meetings"]}
-    assert actions == {sync: "ask", client_call: "ask", hr: "ask", private: "ask"}
+    assert actions == {sync: "auto", client_call: "ask", hr: "auto", private: "ask"}
     by_id = {m["id"]: m for m in body["meetings"]}
     assert by_id[client_call]["external"] is True and by_id[sync]["external"] is False
     assert by_id[sync]["title"] == "Weekly sync"

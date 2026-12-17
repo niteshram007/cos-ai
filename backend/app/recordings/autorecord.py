@@ -5,11 +5,14 @@ using the microphone. When a call starts during one of these meetings it records
 asks first ("ask"). A call with no meeting on the calendar is only ever asked about, never
 recorded on its own, because nobody knows who is on it.
 
-Each person picks a mode (preference `auto_record`: off, ask or auto; "ask" by default). The
+Each person picks a mode (preference `auto_record`: off, ask or auto; "auto" by default since
+2026-12-17, at the product owner's request: meetings on the calendar are recorded when the call
+starts, with the exceptions below, and the recording can be stopped or discarded). The
 organisation limits that choice (settings `AUTO_RECORD_*`): Auto can be turned off for everyone,
 meetings with external attendees can always be asked about first, and titles with certain words
-are never offered at all. The other people on a call can't see a recorder, so asking is the safe
-default.
+are never offered at all. The other people on a call can't see a recorder, so meetings with
+external attendees, private and tentative meetings, and calls not on the calendar are still asked
+about first.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from app.db.models import Person, Principal, SourceItem
 from app.recordings.service import _skip_event
 
 MODES = ("off", "ask", "auto")
-DEFAULT_MODE = "ask"
+DEFAULT_MODE = "auto"
 LOOKAHEAD = timedelta(hours=4)
 REFRESH_SECONDS = 300
 MAX_MEETINGS = 50

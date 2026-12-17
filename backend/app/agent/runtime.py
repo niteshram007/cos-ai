@@ -43,6 +43,30 @@ MAX_JSON_RETRIES = 2
 _PRE_FALLBACK_DROP = {"thinking", "redacted_thinking", "tool_use", "server_tool_use"}
 
 
+def api_error_text(exc: anthropic.APIStatusError) -> str:
+    """Anthropic's own error message (no secrets in it), or "" when the body has none."""
+    body = exc.body if isinstance(exc.body, dict) else {}
+    err = body.get("error") if isinstance(body.get("error"), dict) else {}
+    return str(err.get("message") or "")
+
+
+def api_error_message(exc: anthropic.APIStatusError) -> str:
+    """What the person sees when the AI service refuses a request."""
+    text = api_error_text(exc).lower()
+    if "credit balance" in text or "billing" in text:
+        return (
+            "The AI service is out of credit, so answers are paused. An administrator needs to "
+            "add credit to the Anthropic account (Console → Plans & Billing)."
+        )
+    if exc.status_code in (401, 403):
+        return "The AI service rejected this server's API key. An administrator needs to check it."
+    if exc.status_code == 429:
+        return "The AI service is busy right now. Please try again in a minute."
+    if exc.status_code in (500, 502, 503, 529):
+        return "The AI service is having trouble right now. Please try again shortly."
+    return f"AI service error ({exc.status_code})."
+
+
 class LLMClient(Protocol):
     """The subset of anthropic.AsyncAnthropic the agent uses (eases testing)."""
 
@@ -304,8 +328,11 @@ class ChatAgent:
                 continue
             except anthropic.APIStatusError as exc:
                 record_llm("chat", "error")
-                log.error("anthropic error", extra={"status": exc.status_code})
-                yield AgentEvent("error", {"message": f"AI service error ({exc.status_code})."})
+                log.error(
+                    "anthropic error",
+                    extra={"status": exc.status_code, "reason": api_error_text(exc)[:300]},
+                )
+                yield AgentEvent("error", {"message": api_error_message(exc)})
                 return
             except anthropic.APIConnectionError:
                 yield AgentEvent("error", {"message": "Could not reach the AI service."})

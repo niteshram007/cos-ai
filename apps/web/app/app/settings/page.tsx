@@ -655,7 +655,7 @@ function MeetingsCard() {
   const [loaded, setLoaded] = useState(false);
   const [analytics, setAnalytics] = useState(false);
   const [hourlyCost, setHourlyCost] = useState("0");
-  const [autoRecord, setAutoRecord] = useState<"off" | "ask" | "auto">("ask");
+  const [autoRecord, setAutoRecord] = useState<"off" | "ask" | "auto">("auto");
   const [skip, setSkip] = useState("");
   const [policy, setPolicy] = useState<Preferences["auto_record_policy"]>();
   const [status, setStatus] = useState<string | null>(null);
@@ -666,7 +666,7 @@ function MeetingsCard() {
       .then((p) => {
         setAnalytics(Boolean(p.meeting_analytics));
         setHourlyCost(String(p.meeting_hourly_cost ?? 0));
-        setAutoRecord(p.auto_record ?? "ask");
+        setAutoRecord(p.auto_record ?? "auto");
         setSkip((p.auto_record_skip ?? []).join(", "));
         setPolicy(p.auto_record_policy);
         setLoaded(true);

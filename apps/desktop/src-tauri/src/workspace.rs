@@ -60,6 +60,10 @@ pub enum DesktopAction {
     Controls,
     Permissions,
     Activity,
+    /// Start recording this computer's microphone and meeting audio (Meetings → Record).
+    Record,
+    /// Stop that recording and send it for transcription.
+    RecordStop,
 }
 
 impl DesktopAction {
@@ -69,6 +73,8 @@ impl DesktopAction {
             "controls" => Some(Self::Controls),
             "permissions" => Some(Self::Permissions),
             "activity" => Some(Self::Activity),
+            "record" => Some(Self::Record),
+            "record-stop" => Some(Self::RecordStop),
             _ => None,
         }
     }
@@ -76,7 +82,7 @@ impl DesktopAction {
     /// Route in the local UI (the controls panel, or the main window as a fallback).
     fn route(self) -> &'static str {
         match self {
-            Self::Reauth | Self::Controls => "home",
+            Self::Reauth | Self::Controls | Self::Record | Self::RecordStop => "home",
             Self::Permissions => "permissions",
             Self::Activity => "activity",
         }
@@ -305,6 +311,9 @@ fn configure<'a>(
     let download_app = app.clone();
     builder
         .user_agent(&user_agent(app))
+        // Let the page receive dropped files (chat attachments, Library, recordings): with the
+        // shell's own drop handler on, WebKitGTK/WebView2 never deliver them to the page.
+        .disable_drag_drop_handler()
         .on_navigation(move |url| handle_navigation(&nav_app, &nav_origin, url))
         .on_new_window(move |url, features| {
             if decide(&origin, &url) == Nav::Allow && matches!(url.scheme(), "https" | "http") {
@@ -393,6 +402,9 @@ fn run_action(app: &AppHandle, action: DesktopAction) {
                 log::warn!("workspace: re-authentication requested again too soon; ignored");
             }
         }
+        // Reports the outcome as a notification (and the runtime shows its recording banner).
+        DesktopAction::Record => runtime::recording_async(app, true),
+        DesktopAction::RecordStop => runtime::recording_async(app, false),
         other => {
             // Off the webview callback: window changes from inside it can re-enter the webview.
             let app = app.clone();
@@ -707,6 +719,11 @@ mod tests {
             Nav::Action(DesktopAction::Permissions)
         );
         assert_eq!(nav("https://172.16.5.123/__desktop/activity"), Nav::Action(DesktopAction::Activity));
+        assert_eq!(nav("https://172.16.5.123/__desktop/record"), Nav::Action(DesktopAction::Record));
+        assert_eq!(
+            nav("https://172.16.5.123/__desktop/record-stop"),
+            Nav::Action(DesktopAction::RecordStop)
+        );
         assert_eq!(nav("https://172.16.5.123/__desktop/unpair"), Nav::Block);
         assert_eq!(nav("https://172.16.5.123/__desktop"), Nav::Block);
         assert_eq!(nav("https://172.16.5.123/login?next=/app"), Nav::Login);
