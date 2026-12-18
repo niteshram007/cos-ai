@@ -317,3 +317,10 @@ calendar meeting was going on then (Michael's two Teams call recordings, uploade
   checked) with manifests, `previous-version.txt` and `env.prod.bak`; no recording was in progress.
   Checked after: all services up, no errors, file-name dating works, `call-status` answers
   `permission_missing` until `Presence.Read.All` is granted. Rollback: `scripts/deploy.sh rollback`.
+- **Repair 2026-12-18, 09:40 UTC (approved by the admin):** Michael Sanchez's two uploads moved to their own
+  entries with `scripts/repairs/2026-12-18-refile-uploads.py` (dry run first, then `--apply`):
+  "Call with Sonu Nair…" → 18 Dec 01:04 UTC (was in "Chief of Staff Logistical Coordination."),
+  "Call with Chang…" → 16 Dec 04:46 UTC (was in "Introduction"). The two calendar meetings went back to
+  no transcript ("pending"); transcripts re-indexed for search; audited as `recording.refiled`. Nothing
+  else had been derived from them (no action items, decisions, shares or summaries). Rows before the
+  change: `~/cos/shared/predeploy-20261218e/refile-michael-rows.sql.json` (plus that folder's full dump).
