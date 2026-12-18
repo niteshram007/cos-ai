@@ -128,3 +128,8 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   anything plausibly for work is answered; people in distress are always helped first.
 - **New organisation key:** `scripts/deploy.sh set-anthropic-key` asks for the key (typed hidden), checks it
   with Anthropic, backs up `.env.prod` (`.env.prod.bak-<time>`, mode 600), saves it and restarts the services.
+- **Deployed 2026-12-18, 10:00 UTC** (run by the admin from their terminal): release `20261218-100029-75a00b2`
+  (before: `20261218-092840-ca0aa20`), no migration. Backups: the sidecar's pre-deploy dump plus
+  `~/cos/shared/predeploy-20261218f/cos-20261218T100046Z.dump` (checksum checked) with `env.prod.bak`. Checked
+  after: all services up, no errors, `AI_MONTHLY_CAP_USD=10`, `CHAT_WORK_ONLY=true`, `set-anthropic-key`
+  available. Highest spend this month at deploy: $0.20. Rollback: `scripts/deploy.sh rollback`.
