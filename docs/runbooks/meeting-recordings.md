@@ -254,3 +254,23 @@ drops it. Old code can still play compacted uploads (it serves `media_type`).
   declines remembered, browser and unscheduled calls, `pactl` parsing).
 - On a machine without Python, Node or Rust: `scripts/ci_on_server.sh`
   (`--runtime`, `--ui`) runs them in capped, throwaway containers on the server.
+
+## Deployed: browser access, browser recording, live transcripts (2026-12-18, 07:57 UTC)
+
+- Release `20261218-075743-0185087` (before: `20261218-045659-541947e`), migration `0022 → 0023`
+  (`recording_windows`). Backup first: `~/cos/shared/predeploy-20261218c/cos-20261218T075723Z.dump` (checksum checked)
+  with both release manifests, `previous-version.txt` and a copy of `.env.prod` (`env.prod.bak`, mode 600).
+- **Configuration change:** `DESKTOP_ONLY_MEMBERS=true → false` in `~/cos/shared/.env.prod` (the owner asked for
+  browser access because the desktop installers aren't signed yet). Members can now use the whole app in a browser;
+  sign-in is still limited to people on Admin → People. To undo: set it back to `true` and `docker compose up -d`.
+- Included: the browser recorder (`/api/v1/recordings/live`, origin `browser`), live transcription while recording,
+  `STT_UPLOAD_MODEL=small` for uploads, 2 GB uploads with a compact audio copy, admins' full workspace in a browser,
+  AI settings without the confirm step, AI model at person creation, `reasoning_effort: none` for model endpoints.
+- Checked after: all 10 services up (healthchecks healthy), no errors in api/worker/transcriber/web/nginx, `/healthz`,
+  `/login`, `/app`, `/app/meetings`, `/app/admin`, `/recorder-worklet.js` 200; Permissions-Policy has
+  `display-capture=(self)`; new routes answer 401 without a session; `recordings.transcribe_live` registered in the
+  transcriber; compact copy encodes AAC in the transcriber image (PyAV 19.1.0).
+- Tests: backend 421 passed (+ the PyAV test with PyAV 19.1.0), web lint/types/build clean. Not yet tried: real
+  microphone/tab capture in Chrome/Edge on a Mac or Windows PC, and a real 2 GB upload through nginx.
+- Rollback: `scripts/deploy.sh rollback` (migration 0023 only adds a table; the previous release ignores it), and
+  restore `DESKTOP_ONLY_MEMBERS` from `env.prod.bak` if wanted.
