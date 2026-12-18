@@ -133,3 +133,19 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   `~/cos/shared/predeploy-20261218f/cos-20261218T100046Z.dump` (checksum checked) with `env.prod.bak`. Checked
   after: all services up, no errors, `AI_MONTHLY_CAP_USD=10`, `CHAT_WORK_ONLY=true`, `set-anthropic-key`
   available. Highest spend this month at deploy: $0.20. Rollback: `scripts/deploy.sh rollback`.
+
+### Incident 2026-12-18 10:06–10:12 UTC: new Anthropic key (two short outages, AI calls failing)
+
+- **10:05:51** the admin ran `set-anthropic-key`; the key was valid and saved (backup `.env.prod.bak-20261218T100551Z`).
+- **Outage 1, 10:06:04–10:07:32 (≈90 s, 105 failed requests from two people and health checks):** the command
+  recreated the API container but not nginx, which kept the old container's address (502). Fixed by restarting nginx.
+- **AI calls failing (10:06–10:10):** `ANTHROPIC_WORKSPACE_ID` still held the old account's workspace; with the new
+  key Anthropic answered 404 "workspace not found" (the key check had not sent that header). With the admin's
+  approval it was cleared (backup `.env.prod.bak-20261218T100838Z-workspace`); a key belongs to one workspace.
+- **Outage 2, ≈10:09–10:12:** recreating nginx by hand without `COS_CERTS_DIR`/`COS_RELEASES_DIR` (set by
+  `remote.sh`) left it without its certificate (restart loop). Fixed by recreating nginx and backup with them.
+- **Verified after:** all services up with the right mounts; `/healthz`, `/login`, `/app`, `/releases/latest.json`
+  200; a real request with the new key answered; no AI errors in the worker.
+- **Fix in the command** (from the next deploy): it recreates nginx and backup after the restart, and checks the key
+  together with the saved workspace ID, asking before clearing it. Until that deploy, don't run `set-anthropic-key`.
+- Lesson: restart containers on the server only through `remote.sh` (`compose()` passes the shared folders).

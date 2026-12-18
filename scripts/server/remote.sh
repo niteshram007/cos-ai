@@ -163,12 +163,33 @@ except anthropic.AuthenticationError:
 except Exception as exc:
     sys.exit(f"Could not check the key ({type(exc).__name__}). Nothing was changed.")
 print("The key works.")' || die "key not changed"
+    # The app sends ANTHROPIC_WORKSPACE_ID with every request. A key from another account or
+    # workspace fails with "workspace not found" (2026-12-18), so check the pair too.
+    clear_workspace=0
+    if grep -q '^ANTHROPIC_WORKSPACE_ID=.' "$COS_ENV_FILE"; then
+      if ! printf '%s' "$key" | compose exec -T api python -c '
+import sys, anthropic
+from app.core.config import get_settings
+ws = get_settings().anthropic_workspace_id
+try:
+    anthropic.Anthropic(api_key=sys.stdin.read().strip(), max_retries=1,
+                        default_headers={"anthropic-workspace-id": ws}).models.list(limit=1)
+except anthropic.APIStatusError as exc:
+    sys.exit(f"Not with the saved ANTHROPIC_WORKSPACE_ID ({exc.status_code}).")
+print("The key works with the saved workspace ID.")'; then
+        read -rp "The saved workspace ID belongs to another account or workspace. Clear it (the key's own workspace is used)? [y/N] " answer
+        [[ "$answer" == [yY]* ]] || die "key not changed (set ANTHROPIC_WORKSPACE_ID to this key's workspace, then run this again)"
+        clear_workspace=1
+      fi
+    fi
     backup="$COS_ENV_FILE.bak-$(date -u +%Y%m%dT%H%M%SZ)"
     cp -p "$COS_ENV_FILE" "$backup" && chmod 600 "$backup"
     printf '%s' "$key" | python3 -c '
 import os, sys, tempfile
-path, key = sys.argv[1], sys.stdin.read().strip()
+path, clear_ws, key = sys.argv[1], sys.argv[2] == "1", sys.stdin.read().strip()
 lines = open(path).read().splitlines()
+if clear_ws:
+    lines = ["ANTHROPIC_WORKSPACE_ID=" if l.startswith("ANTHROPIC_WORKSPACE_ID=") else l for l in lines]
 out = [("ANTHROPIC_API_KEY=" + key) if l.startswith("ANTHROPIC_API_KEY=") else l for l in lines]
 if out == lines or not any(l.startswith("ANTHROPIC_API_KEY=") for l in lines):
     out = [l for l in out if not l.startswith("ANTHROPIC_API_KEY=")] + ["ANTHROPIC_API_KEY=" + key]
@@ -176,11 +197,14 @@ fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
 with os.fdopen(fd, "w") as f:
     f.write("\n".join(out) + "\n")
 os.chmod(tmp, 0o600)
-os.replace(tmp, path)' "$COS_ENV_FILE"
+os.replace(tmp, path)' "$COS_ENV_FILE" "$clear_workspace"
     unset key
     say "Key saved (previous settings: $backup). Restarting the services that use it"
     export COS_VERSION="$(cat "$APP/DEPLOYED_VERSION" 2>/dev/null || echo latest)"
     compose up -d --no-build
+    # Recreated containers get new addresses: nginx must be recreated too or it answers 502
+    # (outage 2026-12-18). Same as `up`; compose() passes the certs and releases folders.
+    compose up -d --no-deps --force-recreate nginx backup
     wait_healthy
     say "Done: the new key is in use. To undo: cp -p $backup $COS_ENV_FILE, then remote.sh up"
     ;;
