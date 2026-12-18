@@ -4,10 +4,16 @@ Flow (desktop):  create -> PUT chunks (any order, retried safely) -> complete ->
 transcribes -> a `transcript` source item linked to a Meeting -> the existing digest, commitment
 extraction and search pick it up.
 
+While a desktop recording is still being recorded, every ~4 minutes of uploaded audio is
+transcribed ahead (`transcribe_live`, one "window" at a time, stored as `RecordingWindow` rows);
+on complete only the rest is transcribed and merged (`run_stt`). Without usable windows the whole
+recording is transcribed as before.
+
 Storage: every chunk is sealed (envelope-encrypted, bound to its storage key) with the same code
 as library documents and lives under DOCUMENTS_DIR/recordings/<principal>/<recording>/.
 Desktop chunks are 16-bit little-endian PCM at 16 kHz with 2 channels (0 = microphone,
-1 = system audio). Upload chunks are consecutive pieces of the original audio/video file.
+1 = system audio). Upload chunks are consecutive pieces of the original audio/video file, replaced
+after transcription by a compact audio-only copy (`keep_compact_audio`).
 """
 
 from __future__ import annotations
@@ -15,16 +21,24 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import os
 import shutil
+import tempfile
+import time
 import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anyio
 import numpy as np
-from sqlalchemy import delete, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.audit.writer import write_audit
 from app.connectors.base import NormalizedItem
@@ -37,17 +51,21 @@ from app.db.models import (
     Person,
     Principal,
     Recording,
+    RecordingWindow,
     SourceItem,
 )
 from app.documents.service import storage_root, unseal, write_file
 from app.ingestion.pipeline import EmbedEnqueue
 from app.recordings.stt import (
+    Engine,
     Prompt,
     Segment,
     build_prompt,
     get_engine,
     label_segments,
     run_engine,
+    upload_model,
+    with_previous_text,
 )
 
 log = logging.getLogger(__name__)
@@ -128,12 +146,17 @@ def max_chunks() -> int:
     return get_settings().recording_max_seconds // 15 + 1
 
 
+# Uploaded files are stored in parts of up to 4 MB (the API's UPLOAD_PART_BYTES): a 2 GB file is
+# 512 of them, whatever RECORDING_MAX_SECONDS says about desktop chunks.
+UPLOAD_MAX_CHUNKS = 2048
+
+
 async def add_chunk(db: AsyncSession, rec: Recording, seq: int, data: bytes) -> bool:
     """Store one chunk. Returns False when it was already stored (a retry): nothing changes."""
     settings = get_settings()
     if rec.status != "recording":
         raise RecordingError(409, f"recording is {rec.status}")
-    if not 0 <= seq < max_chunks():
+    if not 0 <= seq < (max_chunks() if rec.origin == "desktop" else UPLOAD_MAX_CHUNKS):
         raise RecordingError(422, "chunk number out of range")
     if not data or len(data) > settings.recording_chunk_max_bytes:
         raise RecordingError(413, "chunk is empty or too large")
@@ -243,17 +266,25 @@ def _plain_size(key: str) -> int:
     return path.stat().st_size - pos - 12 - 16
 
 
-def decode_upload(data: bytes, max_seconds: int) -> tuple[np.ndarray, bool]:
-    """Any audio/video file -> (mono float32 at 16 kHz, truncated?). Decoding stops at
+def decode_upload(
+    source: bytes | str | os.PathLike[str], max_seconds: int
+) -> tuple[np.ndarray, bool]:
+    """Any audio/video file (its bytes, or better its path: then nothing but the decoded audio
+    is held in memory) -> (mono float32 at 16 kHz, truncated?). Only the first audio track is
+    decoded: a video's frames are read past and dropped, never decoded. Decoding stops at
     `max_seconds`: a small file can hold hours of (compressed) silence."""
     import av  # stt extra
 
     limit = max_seconds * SAMPLE_RATE
     parts: list[np.ndarray] = []
     total, truncated = 0, False
-    with av.open(io.BytesIO(data)) as container:
+    src: Any = io.BytesIO(source) if isinstance(source, bytes | bytearray) else os.fspath(source)
+    with av.open(src) as container:
+        if not container.streams.audio:
+            raise ValueError("the file has no audio track")
+        stream = container.streams.audio[0]
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
-        frames = (f for frame in container.decode(audio=0) for f in resampler.resample(frame))
+        frames = (f for frame in container.decode(stream) for f in resampler.resample(frame))
         for res in frames:
             part = res.to_ndarray().reshape(-1)
             if total + part.size > limit:
@@ -277,6 +308,34 @@ def decode_upload(data: bytes, max_seconds: int) -> tuple[np.ndarray, bool]:
     return mono, truncated
 
 
+# Uploads are decrypted into a temporary file for decoding: on the documents volume, not /tmp
+# (a tmpfs in the containers, i.e. memory counted against the transcriber's 3 GB cap).
+TMP_DIR = ".tmp"
+STALE_TMP = timedelta(hours=6)  # left behind by a worker that died mid-decode
+
+
+def tmp_dir() -> Path:
+    path = storage_root() / TMP_DIR
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cutoff = time.time() - STALE_TMP.total_seconds()
+    for old in path.iterdir():
+        with suppress(OSError):
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+    return path
+
+
+@contextmanager
+def original_file(rec: Recording) -> Iterator[Path]:
+    """An uploaded file, decrypted one chunk at a time into a private temporary file that is
+    deleted when the block ends."""
+    with tempfile.NamedTemporaryFile(dir=tmp_dir(), prefix="upload-", suffix=".part") as fh:
+        for seq in sorted(rec.chunks):
+            fh.write(_read_chunk(chunk_key(rec, seq)))
+        fh.flush()
+        yield Path(fh.name)
+
+
 def load_pcm(rec: Recording) -> np.ndarray:
     """Desktop audio as int16 (frames, channels), filled chunk by chunk into one array."""
     out = np.empty(rec.bytes_received // 2, dtype="<i2")
@@ -291,46 +350,238 @@ def load_pcm(rec: Recording) -> np.ndarray:
     return out.reshape(-1, rec.channels)
 
 
-def original_bytes(rec: Recording) -> bytes:
-    return b"".join(_read_chunk(chunk_key(rec, s)) for s in sorted(rec.chunks))
+def mix_down(pcm: np.ndarray) -> np.ndarray:
+    """int16 (frames, channels) -> mono float32 in [-1, 1]."""
+    channels = pcm.shape[1]
+    mono = pcm[:, 0].astype(np.float32)
+    for c in range(1, channels):
+        mono += pcm[:, c]
+    mono /= 32768.0 * channels
+    return mono
+
+
+# --- compact copy of uploads -------------------------------------------------------------------
+# After an upload is transcribed, its original (often a video of hundreds of MB) is replaced by
+# 16 kHz mono audio: AAC in MP4 (~14 MB per hour; plays in every browser and web view), or FLAC
+# (~55 MB per hour) where AAC can't be encoded. Built from the audio already decoded for
+# speech-to-text, so the file is read only once.
+COMPACT_BIT_RATE = 32_000
+# (codec, container, sample format, media type)
+COMPACT_FORMATS = (
+    ("aac", "mp4", "fltp", "audio/mp4"),
+    ("flac", "flac", "s16", "audio/flac"),
+)
+
+
+def _encode(av: Any, mono: np.ndarray, codec: str, fmt: str, sample_fmt: str) -> bytes:
+    from fractions import Fraction
+
+    buf = io.BytesIO()
+    with av.open(buf, mode="w", format=fmt) as out:
+        stream = out.add_stream(codec, rate=SAMPLE_RATE)
+        ctx = stream.codec_context
+        ctx.layout = "mono"
+        ctx.format = sample_fmt
+        if codec == "aac":
+            ctx.bit_rate = COMPACT_BIT_RATE
+        ctx.open()  # the encoder's frame size is known once it is open
+        step = ctx.frame_size or 4096
+        for pos in range(0, mono.size, step):
+            block = mono[pos : pos + step]
+            if sample_fmt == "s16":
+                data = (np.clip(block, -1.0, 1.0) * 32767).astype(np.int16)
+            else:
+                data = np.ascontiguousarray(block, dtype=np.float32)
+            frame = av.AudioFrame.from_ndarray(
+                data.reshape(1, -1), format=sample_fmt, layout="mono"
+            )
+            frame.sample_rate = SAMPLE_RATE
+            frame.pts = pos
+            frame.time_base = Fraction(1, SAMPLE_RATE)
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+    data = buf.getvalue()
+    if not data:
+        raise ValueError("the encoder wrote nothing")
+    return data
+
+
+def compact_audio(mono: np.ndarray) -> tuple[bytes, str] | None:
+    """(audio file, media type) for 16 kHz mono float32 samples, or None if no encoder works
+    (the original upload is then kept)."""
+    if not mono.size:
+        return None
+    try:
+        import av  # stt extra
+    except ImportError:
+        return None
+    for codec, fmt, sample_fmt, media in COMPACT_FORMATS:
+        try:
+            return _encode(av, mono, codec, fmt, sample_fmt), media
+        except Exception:  # noqa: BLE001 - try the next format; keeping the original is fine
+            log.warning(
+                "could not encode a compact audio copy", extra={"codec": codec}, exc_info=True
+            )
+    return None
+
+
+async def keep_compact_audio(
+    db: AsyncSession, recording_id: uuid.UUID, data: bytes, media_type: str
+) -> bool:
+    """Replace a transcribed upload's stored original with `data` (a compact audio copy) and
+    delete the original's chunks. The new chunks are written first and swapped in under the row
+    lock, so a failure or a deletion at any point leaves either the original or nothing."""
+    rec = await db.get(Recording, recording_id, populate_existing=True)
+    if rec is None or rec.origin != "upload" or rec.status != "done" or not rec.chunks:
+        return False
+    if rec.audio_deleted_at is not None:
+        return False
+    old = sorted(rec.chunks)
+    size = get_settings().recording_chunk_max_bytes
+    new = [old[-1] + 1 + i for i in range(-(-len(data) // size))]
+    written: list[Path] = []
+    try:
+        for i, seq in enumerate(new):
+            written.append(storage_root() / chunk_key(rec, seq))
+            await write_file(chunk_key(rec, seq), data[i * size : (i + 1) * size])
+        locked = await lock(db, recording_id)
+        if (
+            locked is None
+            or locked.status != "done"
+            or locked.audio_deleted_at is not None
+            or sorted(locked.chunks) != old
+        ):
+            raise RuntimeError("the recording changed meanwhile")
+        locked.chunks = new
+        locked.media_type = media_type
+        locked.bytes_received = len(data)
+        await db.commit()
+    except Exception:  # noqa: BLE001 - keep the original
+        log.warning(
+            "kept the original upload: could not store its compact copy",
+            extra={"recording": str(recording_id)},
+            exc_info=True,
+        )
+        await db.rollback()
+        for path in written:
+            path.unlink(missing_ok=True)
+        return False
+    for seq in old:
+        (storage_root() / chunk_key(rec, seq)).unlink(missing_ok=True)
+    return True
+
+
+# --- speech-to-text ----------------------------------------------------------------------------
+
+
+@dataclass
+class Window:
+    """A stretch of a desktop recording transcribed while it was being recorded."""
+
+    start_frame: int
+    end_frame: int
+    segments: list[Segment]  # seconds from the start of the recording
+
+
+@dataclass
+class SttResult:
+    segments: list[Segment]
+    stereo: np.ndarray | None  # per-channel int16 samples for speaker labels (desktop)
+    seconds: float
+    note: str | None = None
+    compact: tuple[bytes, str] | None = None  # uploads: audio to keep instead of the original
+    reused_windows: int = 0  # desktop: windows transcribed during the recording
+
+
+def tiled(windows: list[Window] | None, frames: int | None = None) -> list[Window] | None:
+    """`windows` when they cover [0, end) in order without gaps or overlaps (and end inside
+    `frames`, the audio's length), else None: the partial state can't be trusted."""
+    if windows is None:
+        return None
+    pos = 0
+    for w in windows:
+        if w.start_frame != pos or w.end_frame <= w.start_frame:
+            return None
+        pos = w.end_frame
+    if frames is not None and pos > frames:
+        return None
+    return windows
+
+
+def _recent_text(segments: list[Segment]) -> str:
+    return " ".join(s.text for s in segments[-12:])
+
+
+def _transcribe_frames(
+    engine: Engine,
+    window: Callable[[int, int], np.ndarray],
+    start: int,
+    frames: int,
+    prompt: Prompt | None,
+    previous: str,
+) -> list[Segment]:
+    """Speech-to-text of frames [start, frames) in WINDOW_SECONDS pieces (bounded memory), with
+    timestamps from the start of the recording. With the context prompt on, each piece is also
+    given the end of the text before it."""
+    use_previous = get_settings().stt_context_prompt
+    out: list[Segment] = []
+    step = WINDOW_SECONDS * SAMPLE_RATE
+    for a in range(start, frames, step):
+        offset = a / SAMPLE_RATE
+        given = with_previous_text(prompt, previous) if use_previous else prompt
+        got = run_engine(engine, window(a, min(frames, a + step)), SAMPLE_RATE, given)
+        out.extend(Segment(s.start + offset, s.end + offset, s.text) for s in got)
+        if got:
+            previous = _recent_text(got)
+    return out
 
 
 def run_stt(
-    rec: Recording, prompt: Prompt | None = None
-) -> tuple[list[Segment], np.ndarray | None, float, str | None]:
-    """(segments, per-channel int16 samples for speaker labels or None, seconds, note).
-    Runs in a worker thread. Memory stays bounded: the model sees 10-minute windows. `prompt`
-    (the meeting's subject and attendees) is given to every window."""
-    engine = get_engine()
-    note = None
-    if rec.origin == "upload":
-        mono, truncated = decode_upload(original_bytes(rec), get_settings().recording_max_seconds)
-        if truncated:
-            note = "only the first part of a very long file was transcribed"
-        stereo, frames = None, mono.size
+    rec: Recording, prompt: Prompt | None = None, windows: list[Window] | None = None
+) -> SttResult:
+    """Runs in a worker thread. Memory stays bounded: the model sees 10-minute windows. `prompt`
+    (the meeting's subject and attendees) is given to every window.
 
-        def window(a: int, b: int) -> np.ndarray:
+    Uploads: decoded from a temporary file with the fast upload model (`stt_upload_model`), and
+    a compact audio copy is made from the decoded samples. Desktop: `windows` (transcribed while
+    recording) are reused when they tile the start of the audio; only the rest is transcribed.
+    Speaker labels always use the full recording (in `_store`)."""
+    settings = get_settings()
+    if rec.origin == "upload":
+        with original_file(rec) as path:
+            mono, truncated = decode_upload(path, settings.recording_max_seconds)
+        note = "only the first part of a very long file was transcribed" if truncated else None
+        engine = get_engine(upload_model())
+
+        def upload_window(a: int, b: int) -> np.ndarray:
             return mono[a:b]
 
-    else:
-        pcm = load_pcm(rec)
-        stereo = pcm if rec.channels == 2 else None
-        frames = pcm.shape[0]
+        segments = _transcribe_frames(engine, upload_window, 0, mono.size, prompt, "")
+        return SttResult(segments, None, mono.size / SAMPLE_RATE, note, compact_audio(mono))
 
-        def window(a: int, b: int) -> np.ndarray:
-            w = pcm[a:b, 0].astype(np.float32)
-            for c in range(1, rec.channels):
-                w += pcm[a:b, c]
-            w /= 32768.0 * rec.channels
-            return w
+    pcm = load_pcm(rec)
+    stereo = pcm if rec.channels == 2 else None
+    frames = pcm.shape[0]
+    done = tiled(windows, frames)
+    if windows and done is None:
+        log.warning(
+            "the partial transcript doesn't fit the audio; transcribing all of it",
+            extra={"recording": str(rec.id)},
+        )
+    done = done or []
+    segments = [s for w in done for s in w.segments]
+    start = done[-1].end_frame if done else 0
 
-    segments: list[Segment] = []
-    step = WINDOW_SECONDS * SAMPLE_RATE
-    for a in range(0, frames, step):
-        offset = a / SAMPLE_RATE
-        for s in run_engine(engine, window(a, min(frames, a + step)), SAMPLE_RATE, prompt):
-            segments.append(Segment(s.start + offset, s.end + offset, s.text))
-    return segments, stereo, frames / SAMPLE_RATE, note
+    def desktop_window(a: int, b: int) -> np.ndarray:
+        return mix_down(pcm[a:b])
+
+    engine = get_engine(settings.stt_model)
+    segments += _transcribe_frames(
+        engine, desktop_window, start, frames, prompt, _recent_text(segments)
+    )
+    return SttResult(segments, stereo, frames / SAMPLE_RATE, None, None, len(done))
 
 
 def _wav_header(rec: Recording) -> bytes:
@@ -564,13 +815,89 @@ async def recording_prompt(db: AsyncSession, rec: Recording) -> Prompt | None:
         return None
 
 
+async def load_windows(db: AsyncSession, recording_id: uuid.UUID) -> list[Window] | None:
+    """The windows stored for a recording, in order; None if one can't be read."""
+    rows = await db.scalars(
+        select(RecordingWindow)
+        .where(RecordingWindow.recording_id == recording_id)
+        .order_by(RecordingWindow.start_frame)
+    )
+    out: list[Window] = []
+    try:
+        for row in rows:
+            segments = [Segment(float(a), float(b), str(t)) for a, b, t in row.segments]
+            out.append(Window(int(row.start_frame), int(row.end_frame), segments))
+    except (TypeError, ValueError):
+        return None
+    return out
+
+
+async def clear_windows(db: AsyncSession, recording_id: uuid.UUID) -> None:
+    """Drop a recording's partial transcript (the caller commits)."""
+    await db.execute(delete(RecordingWindow).where(RecordingWindow.recording_id == recording_id))
+
+
+# One speech-to-text job per recording at a time (several transcriber processes, or a live
+# window still running when the final job starts): a Postgres advisory lock held on its own
+# connection. Postgres releases it if the worker dies (the connection closes), so it can't go
+# stale. Key: (this namespace, hashtext(recording id)); a hash collision only serialises two
+# recordings.
+STT_LOCK_NAMESPACE = 0x5EC0
+# The final job waits this long for a live window in progress (~2-3 min of work) to finish and
+# be stored, then goes ahead without it.
+LIVE_LOCK_WAIT = 10 * 60.0
+
+
+@asynccontextmanager
+async def stt_lock(
+    db: AsyncSession, recording_id: uuid.UUID, *, wait: float = 0.0
+) -> AsyncIterator[bool]:
+    """Yields whether the lock was taken (trying for up to `wait` seconds)."""
+    bind = db.bind
+    engine = bind if isinstance(bind, AsyncEngine) else bind.engine  # type: ignore[union-attr]
+    params = {"ns": STT_LOCK_NAMESPACE, "k": str(recording_id)}
+    async with engine.connect() as conn:
+        deadline = time.monotonic() + wait
+        while True:
+            got = bool(
+                await conn.scalar(text("SELECT pg_try_advisory_lock(:ns, hashtext(:k))"), params)
+            )
+            await conn.commit()  # the lock belongs to the connection, not the transaction
+            if got or time.monotonic() >= deadline:
+                break
+            await anyio.sleep(2)
+        try:
+            yield got
+        finally:
+            if got:
+                with suppress(Exception):
+                    await conn.execute(text("SELECT pg_advisory_unlock(:ns, hashtext(:k))"), params)
+                    await conn.commit()
+
+
 async def transcribe(
     db: AsyncSession, recording_id: uuid.UUID, enqueue: EmbedEnqueue | None, *, retry: bool = False
 ) -> dict[str, Any]:
     """Worker entry point. Safe to deliver twice: only the delivery that claims the recording
     works on it, and a recording deleted meanwhile stays deleted."""
+    rec = await db.get(Recording, recording_id)
+    if rec is None or rec.status not in ("uploaded", "transcribing", "failed"):
+        return {"skipped": rec.status if rec else "missing"}
+    wait = LIVE_LOCK_WAIT if rec.origin == "desktop" else 0.0
+    async with stt_lock(db, recording_id, wait=wait) as got:
+        if not got and rec.origin == "desktop":
+            log.warning(
+                "a live transcription window is still running; going ahead without it",
+                extra={"recording": str(recording_id)},
+            )
+        return await _transcribe_claimed(db, recording_id, enqueue, retry=retry)
+
+
+async def _transcribe_claimed(
+    db: AsyncSession, recording_id: uuid.UUID, enqueue: EmbedEnqueue | None, *, retry: bool
+) -> dict[str, Any]:
     if not await claim(db, recording_id, retry=retry):
-        rec = await db.get(Recording, recording_id)
+        rec = await db.get(Recording, recording_id, populate_existing=True)
         return {"skipped": rec.status if rec else "missing"}
     rec = await db.get(Recording, recording_id, populate_existing=True)
     assert rec is not None
@@ -579,12 +906,178 @@ async def transcribe(
     # lookup rolls back, which expires it).
     rec = await db.get(Recording, recording_id, populate_existing=True)
     assert rec is not None
+    windows = await load_windows(db, recording_id) if rec.origin == "desktop" else None
+    await db.commit()  # no transaction left open during speech-to-text
     try:
-        segments, stereo, seconds, note = await anyio.to_thread.run_sync(run_stt, rec, prompt)
-        return await _store(db, recording_id, segments, stereo, seconds, note, enqueue)
+        result = await anyio.to_thread.run_sync(run_stt, rec, prompt, windows)
+        stored = await _store(
+            db, recording_id, result.segments, result.stereo, result.seconds, result.note, enqueue
+        )
     except Exception as exc:
         await mark_failed(db, recording_id, f"{type(exc).__name__}: {exc}")
         raise
+    if result.reused_windows:
+        stored["live_windows"] = result.reused_windows
+    if result.compact is not None and "skipped" not in stored:
+        await keep_compact_audio(db, recording_id, *result.compact)
+    return stored
+
+
+# --- transcription while recording -------------------------------------------------------------
+# Statuses in which a live window may still be stored: once the final job has claimed the
+# recording ("transcribing") it works from what it read, and nothing is added behind it.
+LIVE_STATUSES = ("recording", "uploaded")
+
+
+def live_due(rec: Recording, added: int) -> bool:
+    """Whether the chunk just stored (`added` bytes) completed another window's worth of audio,
+    so a live job should be queued. A missed or early trigger is harmless: each job transcribes
+    every complete window there is, and the final job the rest."""
+    s = get_settings()
+    if not s.stt_live or rec.origin != "desktop" or rec.status != "recording":
+        return False
+    window = s.stt_live_window_seconds * rec.sample_rate * rec.channels * 2
+    return (rec.bytes_received - added) // window < rec.bytes_received // window
+
+
+def quiet_cut(mono: np.ndarray, search: int) -> int:
+    """Where to end a window of `mono`: the middle of the quietest 200 ms in its last `search`
+    samples (the latest one on a tie), so a window ends between words, not inside one."""
+    hop = SAMPLE_RATE // 50  # 20 ms
+    span = 10  # 200 ms
+    lo = max(0, mono.size - search)
+    tail = mono[lo:].astype(np.float64)
+    n = tail.size // hop
+    if n < span:
+        return mono.size
+    energy = np.square(tail[: n * hop]).reshape(n, hop).sum(axis=1)
+    sums = np.convolve(energy, np.ones(span), mode="valid")
+    best = len(sums) - 1 - int(np.argmin(sums[::-1]))
+    return lo + (best + span // 2) * hop
+
+
+def _contiguous_chunks(rec: Recording) -> list[tuple[int, int, int]]:
+    """(seq, first frame, frames) of the chunks uploaded so far without a gap from chunk 0."""
+    have = set(rec.chunks)
+    out: list[tuple[int, int, int]] = []
+    pos, seq = 0, 0
+    while seq in have:
+        n = _plain_size(chunk_key(rec, seq)) // (2 * rec.channels)
+        out.append((seq, pos, n))
+        pos, seq = pos + n, seq + 1
+    return out
+
+
+def _read_frames(rec: Recording, chunks: list[tuple[int, int, int]], a: int, b: int) -> np.ndarray:
+    """int16 (frames, channels) for frames [a, b), decrypting only the chunks that hold them."""
+    out = np.empty((b - a, rec.channels), dtype="<i2")
+    for seq, first, n in chunks:
+        if first + n <= a or first >= b:
+            continue
+        flat = np.frombuffer(_read_chunk(chunk_key(rec, seq)), dtype="<i2")
+        part = flat[: n * rec.channels].reshape(-1, rec.channels)
+        lo, hi = max(a, first), min(b, first + n)
+        out[lo - a : hi - a] = part[lo - first : hi - first]
+    return out
+
+
+def plan_live_window(
+    rec: Recording, start: int, window: int, search: int
+) -> tuple[int, np.ndarray] | None:
+    """(end frame, mono samples of [start, end)) for the next window, or None until `window`
+    frames after `start` have been uploaded. Worker thread."""
+    chunks = _contiguous_chunks(rec)
+    available = chunks[-1][1] + chunks[-1][2] if chunks else 0
+    if available < start + window:
+        return None
+    mono = mix_down(_read_frames(rec, chunks, start, start + window))
+    cut = quiet_cut(mono, search)
+    return start + cut, mono[:cut]
+
+
+def _live_stt(
+    model: str, mono: np.ndarray, start: int, prompt: Prompt | None, previous: str
+) -> list[Segment]:
+    offset = start / SAMPLE_RATE
+    given = with_previous_text(prompt, previous) if get_settings().stt_context_prompt else prompt
+    got = run_engine(get_engine(model), mono, SAMPLE_RATE, given)
+    return [Segment(s.start + offset, s.end + offset, s.text) for s in got]
+
+
+async def store_window(
+    db: AsyncSession,
+    recording_id: uuid.UUID,
+    start: int,
+    end: int,
+    segments: list[Segment],
+    model: str,
+) -> bool:
+    """Store one window under the row lock (a deletion waits, then clears it; a recording
+    deleted or already being finished gets nothing). False if not stored."""
+    rec = await lock(db, recording_id)
+    if rec is None or rec.status not in LIVE_STATUSES:
+        await db.rollback()
+        return False
+    result = await db.execute(
+        pg_insert(RecordingWindow)
+        .values(
+            recording_id=recording_id,
+            start_frame=start,
+            end_frame=end,
+            segments=[[round(s.start, 3), round(s.end, 3), s.text] for s in segments],
+            model=model,
+        )
+        .on_conflict_do_nothing()
+    )
+    await db.commit()
+    return bool(getattr(result, "rowcount", 0))
+
+
+async def transcribe_live(db: AsyncSession, recording_id: uuid.UUID) -> dict[str, Any]:
+    """Worker entry point while a desktop recording is still running: transcribe every complete
+    window uploaded so far, one after the other, and store each. Never runs beside another job
+    for the same recording (the lock); a crash loses at most the window in progress, which the
+    next job (or the final one) redoes."""
+    settings = get_settings()
+    rec = await db.get(Recording, recording_id)
+    if not settings.stt_live:
+        return {"skipped": "off"}
+    if rec is None or rec.origin != "desktop" or rec.status != "recording":
+        return {"skipped": rec.status if rec else "missing"}
+    window = settings.stt_live_window_seconds * SAMPLE_RATE
+    search = settings.stt_live_cut_search_seconds * SAMPLE_RATE
+    model = settings.stt_model
+    async with stt_lock(db, recording_id) as got:
+        if not got:
+            return {"skipped": "busy"}
+        prompt = await recording_prompt(db, rec)
+        done = 0
+        while True:
+            rec = await db.get(Recording, recording_id, populate_existing=True)
+            if rec is None or rec.status != "recording":
+                break
+            windows = tiled(await load_windows(db, recording_id))
+            await db.commit()  # no transaction left open during speech-to-text
+            if windows is None:
+                log.warning(
+                    "inconsistent partial transcript; the final job will transcribe it all",
+                    extra={"recording": str(recording_id)},
+                )
+                return {"skipped": "inconsistent", "windows": done}
+            start = windows[-1].end_frame if windows else 0
+            plan = await anyio.to_thread.run_sync(plan_live_window, rec, start, window, search)
+            if plan is None:
+                break
+            end, mono = plan
+            previous = _recent_text([s for w in windows[-1:] for s in w.segments])
+            segments = await anyio.to_thread.run_sync(
+                _live_stt, model, mono, start, prompt, previous
+            )
+            del mono
+            if not await store_window(db, recording_id, start, end, segments, model):
+                break
+            done += 1
+        return {"windows": done}
 
 
 async def _store(
@@ -616,6 +1109,7 @@ async def _store(
     turns = to_turns(label_segments(segments, stereo, SAMPLE_RATE, me=me, others=others))
     if not turns:
         rec.status, rec.error = "done", "no speech detected"
+        await clear_windows(db, rec.id)
         await db.commit()
         return {"turns": 0}
 
@@ -663,6 +1157,7 @@ async def _store(
         )
     rec.meeting_id, rec.transcript_item_id = meeting.id, item_id
     rec.status, rec.error = "done", note
+    await clear_windows(db, rec.id)  # the transcript is stored: the partial one is done with
     await write_audit(
         db,
         action="recording.transcribed",
@@ -727,6 +1222,7 @@ async def delete_recording(
             SourceItem.external_id == f"recording:{rec.id}",
         )
     )
+    await clear_windows(db, rec.id)  # the partial transcript of a recording still running
     await remove_audio(rec)
     now = datetime.now(timezone.utc)
     rec.status, rec.title, rec.error = "deleted", None, None
@@ -818,6 +1314,7 @@ async def purge_old_audio(db: AsyncSession, now: datetime | None = None) -> int:
         )
         if too_old or due:
             await remove_audio(rec)
+            await clear_windows(db, rec.id)
             rec.audio_deleted_at = now
             purged += 1
     await db.commit()

@@ -761,6 +761,28 @@ class Recording(UUIDPk, Timestamps, Base):
     audio_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class RecordingWindow(Base):
+    """Speech-to-text of one stretch of a desktop recording, done while the meeting was still
+    being recorded (app.recordings.service.transcribe_live). Windows tile the audio from frame 0
+    without gaps; on completion only the audio after the last one is transcribed. Deleted with
+    the recording, when its transcript is stored, and when its audio is purged."""
+
+    __tablename__ = "recording_windows"
+
+    recording_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("recordings.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Sample frames (16 kHz) from the start of the recording: [start_frame, end_frame).
+    start_frame: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    end_frame: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # [[start_seconds, end_seconds, text], ...], seconds from the start of the recording.
+    segments: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    model: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class MeetingShare(UUIDPk, Base):
     """A meeting report the owner shared with a colleague who attended the meeting. The
     grantee sees a read-only report (digest, and the transcript if included) under "Shared

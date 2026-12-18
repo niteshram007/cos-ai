@@ -24,12 +24,16 @@ never sent to a third party. Only the redacted transcript text goes to the LLM, 
    - Device (bearer token): `POST /api/v1/devices/recordings`,
      `PUT …/{id}/chunks/{seq}`, `POST …/{id}/complete`, `DELETE …/{id}`.
    - User (session): `GET /api/v1/recordings`, `GET …/{id}`, `GET …/{id}/audio`,
-     `DELETE …/{id}`, `POST …/upload` (multipart, audio/* or video/*, up to 200 MB). Audio is
-     streamed with HTTP Range support (seekable), one chunk decrypted at a time.
+     `DELETE …/{id}`, `POST …/upload` (multipart, audio/* or video/*, up to 2 GB). The upload
+     is parsed as it streams in and written straight into sealed 4 MB chunks: neither nginx
+     (`proxy_request_buffering off`, `client_max_body_size 2100m`) nor the API (whose `/tmp` is
+     a tmpfs, i.e. memory) spools it. Audio is streamed with HTTP Range support (seekable), one
+     chunk decrypted at a time.
    - Chunks are sealed with the same envelope encryption as library documents, under
      `DOCUMENTS_DIR/recordings/<principal>/<recording>/`.
 3. **Transcriber** (`transcriber` service, queue `transcribe`, `backend/app/recordings/`):
-   faster-whisper `large-v3-turbo` (int8, 2 threads, beam 1), hinted with the meeting's subject,
+   faster-whisper `large-v3-turbo` (int8, 2 threads, beam 1) for desktop recordings, `small` for
+   uploaded files (see "Transcription speed" below), hinted with the meeting's subject,
    organizer and attendee names so names and terms come out right. Each segment is labelled by comparing the two
    channels: microphone-dominant means the user, otherwise "Other participants" (or the other
    attendee's name in a 1:1). The transcript becomes a `transcript` item linked to:
@@ -101,23 +105,76 @@ app, record a 1-minute test call from the tray, and check the meeting page has b
 ("You" and the others). If your own voice is missing, the helper was signed without the
 `com.apple.security.device.audio-input` entitlement (the build prints a warning).
 
-Capacity on the current server (2 vCPU, no GPU): about 9 minutes of CPU per hour of audio,
-one recording at a time. That's fine for a ~5-person pilot. A 20-person pilot needs a separate
-transcription VM or a GPU (see the master plan's spike results).
+## Transcription speed (2026-12-18)
+
+Goal: a transcript within ~10 minutes. Measured on this server
+(`spikes/stt/results/2026-12-08-server.json`): `large-v3-turbo` ≈ 33 min per hour of audio
+(~0.55× real time, peak ~2.2 GB), `small` ≈ 9 min per hour.
+
+- **Desktop recordings are transcribed while they are recorded.** Every chunk upload that
+  completes another `STT_LIVE_WINDOW_SECONDS` (240 s) of audio queues
+  `recordings.transcribe_live` on the `transcribe` queue. The job transcribes every complete
+  window there is, one after the other, with `large-v3-turbo`:
+  - a window ends at the quietest 200 ms of its last `STT_LIVE_CUT_SEARCH_SECONDS` (10 s), so
+    no word is cut in two; segment times are stored relative to the recording's start;
+  - each window's prompt is the meeting prompt plus the end of the previous window's text
+    (Whisper's "previous text" across windows; off with `STT_CONTEXT_PROMPT=false`);
+  - each window is a row in `recording_windows` (migration `0023`): (recording, start frame,
+    end frame, segments, model). Windows tile the audio from 0 without gaps. Only chunks
+    uploaded without a gap from chunk 0 count;
+  - one job per recording at a time: a Postgres advisory lock on its own connection (released
+    by Postgres if the worker dies, so it can't go stale). A second job finds it busy and
+    stops; a window is only stored while the recording is `recording` or `uploaded`, under the
+    row lock.
+- **On complete** (`recordings.transcribe`): the job waits up to 10 minutes for a window in
+  progress, claims the recording, then transcribes only the audio after the last window, merges,
+  labels speakers on the full two-channel audio as before, and runs the same post-processing
+  (transcript item, meeting link, digest, commitments). The windows are deleted in the same
+  transaction that stores the transcript. A 1-hour meeting leaves ≤ ~4-5 minutes of tail: the
+  transcript is ready ~2-5 minutes after it ends (it was ~35).
+- **Fallback**: windows that don't tile the audio (a gap, past the end, unreadable) are
+  ignored and the whole recording is transcribed as before (logged as "the partial transcript
+  doesn't fit the audio"). A worker that dies mid-window loses only that window: the next live
+  job or the final one redoes it. Live jobs are not acknowledged late and never retried.
+- **Discard/delete** (desktop or web) and the audio purge delete the windows too.
+- **Uploads use `STT_UPLOAD_MODEL`** (`small`): 1 hour of audio ≈ 9 minutes. The transcriber
+  keeps one model in memory at a time (3 GB cap): switching (an upload after a meeting window)
+  unloads one and loads the other, a few seconds. The worker runs one task at a time
+  (`--concurrency 1`), so a live window and an upload never hold models together. The worker
+  process is replaced every 100 tasks (was 20: live windows are many small tasks).
+- **Uploads are decoded from disk**: the sealed chunks are decrypted one at a time into a
+  private temporary file under `DOCUMENTS_DIR/.tmp/` (the documents volume, not `/tmp`, which
+  is a tmpfs counted against memory), opened with PyAV, and only the first audio track is
+  decoded (video frames are never decoded), stopping at `RECORDING_MAX_SECONDS`. The file is
+  deleted right after decoding; leftovers of a crashed worker are removed after 6 hours.
+- **Compact copy**: after an upload is transcribed, its stored original (often a video) is
+  replaced by 16 kHz mono AAC in MP4 (`audio/mp4`, ~14 MB per hour), or FLAC (`audio/flac`,
+  ~55 MB per hour) if AAC can't be encoded, and the original chunks are deleted. If encoding
+  or storing fails the original is kept ("kept the original upload" in the transcriber log).
+  For a file longer than `RECORDING_MAX_SECONDS` only the transcribed part is kept.
+- **CPU during meetings**: the transcriber (capped at 1.5 CPUs) is now busy about half of
+  every meeting instead of after it. If it falls behind (e.g. several people recording at
+  once, or a long upload running), the windows catch up later and the final tail is longer;
+  nothing breaks. More than ~2 simultaneous recordings on this server need a separate
+  transcription VM or a GPU.
 
 ## Settings (`.env.prod`)
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `RECORDINGS_ENABLED` | `true` | Off: new recordings and uploads are refused (409). |
-| `STT_MODEL` | `large-v3-turbo` | faster-whisper model for meetings (~33 min per audio hour on 2 vCPUs, ~2.2 GB peak). `small` is ~4× faster and less accurate. |
+| `STT_MODEL` | `large-v3-turbo` | faster-whisper model for desktop recordings (~33 min per audio hour on 2 vCPUs, ~2.2 GB peak). `small` is ~4× faster and less accurate. |
+| `STT_UPLOAD_MODEL` | `small` | Model for uploaded files (~9 min per audio hour). Empty = `STT_MODEL`. |
+| `STT_LIVE` | `true` | Transcribe desktop recordings while they are recorded. `false`: everything after the recording ends, as before. |
+| `STT_LIVE_WINDOW_SECONDS` | `240` | Audio per live window (30-1200). |
+| `STT_LIVE_CUT_SEARCH_SECONDS` | `10` | A window ends at the quietest moment of its last this-many seconds. |
 | `STT_BEAM_SIZE` | `1` | Beam search width; higher is slower. |
-| `STT_CONTEXT_PROMPT` | `true` | Pass the meeting subject and attendee names to the transcriber as hints. |
+| `STT_CONTEXT_PROMPT` | `true` | Pass the meeting subject and attendee names to the transcriber as hints, plus the end of the previous window's text to each window. |
 | `STT_THREADS` | `2` | CPU threads for one transcription. |
 | `STT_LANGUAGE` | (detect) | e.g. `en` to skip language detection. |
 | `RECORDING_AUDIO_RETENTION_WORKING_DAYS` | `3` | Raw audio is deleted this many working days (Mon–Fri, the person's timezone; public holidays count as working days) after the recording ended, once it is no longer being transcribed. Transcripts and notes stay. Checked hourly. |
 | `RECORDING_AUDIO_RETENTION_DAYS` | `7` | Backstop: any audio older than this many calendar days is deleted whatever its state (`0` = no backstop). |
-| `RECORDING_MAX_SECONDS` | `14400` | Longest recording (4 h). |
+| `RECORDING_MAX_SECONDS` | `14400` | Longest recording (4 h), and how much of an uploaded file is transcribed. |
 | `AUTO_RECORD_ALLOW_AUTO` | `true` | `false`: people can choose only *Ask* or *Do nothing*; an earlier *Auto* choice acts (and shows in Settings) as *Ask*. |
 | `AUTO_RECORD_EXTERNAL_ASK` | `true` | Always ask first when anyone outside `INTERNAL_DOMAINS` (or the person's own domain) is invited. |
 | `AUTO_RECORD_SKIP_KEYWORDS` | (none) | Comma-separated whole words; meetings whose title contains one are never offered (e.g. `1:1,HR,interview`). |
@@ -153,6 +210,23 @@ transcription VM or a GPU (see the master plan's spike results).
 5. Desktop: the record button needs desktop **0.5.1** (rebuild and publish per
    `desktop-build-macos-windows.md`).
 
+### Deploy: faster transcripts (2026-12-18)
+
+Migration `0023_recording_windows` (one new table, nothing else changes). Ship the backend,
+transcriber, worker and nginx together (`client_max_body_size 2100m`). Recordings in progress
+during the deploy simply have no windows for the time before it and are transcribed in full
+(or from the first window the new transcriber makes). Check after deploy:
+
+- record a 10-minute test meeting from the desktop app; during it, `recordings.transcribe_live`
+  lines appear in the transcriber log about every 4 minutes; the transcript shows up within
+  ~3 minutes of stopping;
+- upload a video of a few minutes under Meetings: the transcript arrives in about a sixth of
+  its length, and the recording's audio then plays as `audio/mp4` (or `audio/flac`).
+
+Rollback: `STT_LIVE=false` (and `STT_UPLOAD_MODEL=` for the accurate model on uploads), then
+restart `api` and `transcriber`. The table is harmless to old code; `alembic downgrade 0022`
+drops it. Old code can still play compacted uploads (it serves `media_type`).
+
 ## Rollback
 
 - Turn the feature off without a deploy: `RECORDINGS_ENABLED=false`, then restart `api`.
@@ -167,7 +241,12 @@ transcription VM or a GPU (see the master plan's spike results).
 
 - Backend: `backend/tests/test_recordings.py` (21 tests, including races between upload,
   transcription and deletion, duplicate task deliveries, HTTP Range playback, and the Teams
-  transcript fetcher on recorded meetings).
+  transcript fetcher on recorded meetings) and `backend/tests/test_recordings_live.py` (live
+  windows give the same transcript as a full run on synthetic audio, quiet cut points, missing
+  or inconsistent windows fall back, the lock, discard clears windows, the upload model and
+  one-model-at-a-time, 2 GB streamed uploads decoded from disk, the compact copy). The PyAV
+  decode/encode test runs only where `av` is installed (the transcriber image), not in the
+  test venv.
 - Desktop runtime: `apps/desktop/runtime/tests/test_recorder.py` (11 tests, including resume
   after a crash, refused uploads set aside, and capture failure).
 - Auto-record: `backend/tests/test_auto_record.py` (schedule actions, organisation limits) and

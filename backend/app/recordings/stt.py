@@ -7,6 +7,7 @@ extra); tests install a fake engine with `set_engine()`.
 
 from __future__ import annotations
 
+import gc
 import inspect
 import re
 import threading
@@ -112,6 +113,25 @@ def build_prompt(
     return Prompt(text=text, hotwords=hotwords)
 
 
+# The end of what was said just before a window, added to its prompt: Whisper conditions on the
+# previous text inside one file, and this carries that across the windows a recording is cut
+# into (spelling, names, sentence flow at the cut).
+PREVIOUS_TEXT_MAX_CHARS = 200
+
+
+def with_previous_text(prompt: Prompt | None, previous: str) -> Prompt | None:
+    """`prompt` followed by the last ~200 characters of `previous` (cut at a word)."""
+    tail = re.sub(r"\s+", " ", previous or "").strip()
+    if len(tail) > PREVIOUS_TEXT_MAX_CHARS:
+        tail = tail[-PREVIOUS_TEXT_MAX_CHARS:]
+        tail = tail.split(" ", 1)[1] if " " in tail else tail
+    if not tail:
+        return prompt
+    if prompt is None:
+        return Prompt(text=tail)
+    return Prompt(text=f"{prompt.text} {tail}", hotwords=prompt.hotwords)
+
+
 class FasterWhisperEngine:
     def __init__(
         self,
@@ -152,26 +172,45 @@ class FasterWhisperEngine:
 
 
 _engine: Engine | None = None
-_installed = False  # an engine given to set_engine() (tests) serves voice clips too
+_engine_model: str | None = None  # the model `_engine` runs
+_installed = False  # an engine given to set_engine() (tests) serves every model and voice clips
 _lock = threading.Lock()
 
 
 def set_engine(engine: Engine | None) -> None:
     """Install an engine (tests) or clear the cached one."""
-    global _engine, _installed
+    global _engine, _engine_model, _installed
     with _lock:
-        _engine = engine
+        _engine, _engine_model = engine, None
         _installed = engine is not None
 
 
-def get_engine() -> Engine:
-    global _engine
+def upload_model() -> str:
+    """The model for uploaded files: `stt_upload_model` ("small"), or `stt_model` when empty."""
+    s = get_settings()
+    return s.stt_upload_model or s.stt_model
+
+
+def get_engine(model: str | None = None) -> Engine:
+    """The recordings engine for `model` (default `stt_model`). One model is kept in memory at a
+    time: the transcriber's 3 GB cap holds large-v3-turbo (~2.2 GB at peak) or small, not both,
+    so asking for another model first releases the current one, then loads the new one (a few
+    seconds; the transcribe worker runs one task at a time, so nothing else is using it)."""
+    global _engine, _engine_model
+    s = get_settings()
+    model = model or s.stt_model
     with _lock:
-        if _engine is None:
-            s = get_settings()
-            _engine = FasterWhisperEngine(
-                s.stt_model, s.stt_compute_type, s.stt_threads, s.stt_language, s.stt_beam_size
-            )
+        if _installed and _engine is not None:
+            return _engine
+        if _engine is not None and _engine_model == model:
+            return _engine
+        if _engine is not None:
+            _engine, _engine_model = None, None
+            gc.collect()  # drop the old CTranslate2 model before the new one is allocated
+        _engine = FasterWhisperEngine(
+            model, s.stt_compute_type, s.stt_threads, s.stt_language, s.stt_beam_size
+        )
+        _engine_model = model
         return _engine
 
 

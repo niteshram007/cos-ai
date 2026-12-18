@@ -976,8 +976,9 @@ def voice_transcribe(job_id: str, audio_b64: str) -> dict[str, Any]:
 
 # --- meeting recordings (master plan phase 1) -------------------------------------------
 TASK_TRANSCRIBE = "recordings.transcribe"
-# Long recordings: "large-v3-turbo" needs ~33 minutes per audio hour on 2 vCPUs, so the 4 h
-# upload maximum (recording_max_seconds) takes ~2.2 h; allow 3 h.
+# Long recordings: "large-v3-turbo" needs ~33 minutes per audio hour on 2 vCPUs, so a 4 h desktop
+# recording transcribed all at the end (no live windows, the fallback) takes ~2.2 h; allow 3 h.
+# Uploads use the upload model ("small", ~9 minutes per hour: ~36 min for 4 h).
 TRANSCRIBE_TIME_LIMIT = 3 * 60 * 60
 # acks_late + reject_on_worker_lost redeliver a task whose worker process died (e.g. killed
 # for memory), bypassing max_retries. Count deliveries so one bad recording can't block the
@@ -1021,6 +1022,27 @@ def transcribe_recording(self: Any, recording_id: str) -> dict[str, Any]:
         return run_async(_transcribe(recording_id, retry=self.request.retries > 0))
     except Exception as exc:
         raise self.retry(exc=exc, countdown=300) from exc
+
+
+TASK_TRANSCRIBE_LIVE = "recordings.transcribe_live"
+
+
+async def _transcribe_live(recording_id: str) -> dict[str, Any]:
+    from app.recordings.service import transcribe_live
+
+    async with worker_session() as db:
+        return await transcribe_live(db, uuid.UUID(recording_id))
+
+
+# While a desktop recording runs: queued every ~4 minutes of uploaded audio (see
+# service.live_due). Not acknowledged late and never retried: a lost job only means its windows
+# wait for the next one or for the final job, and a window that kills the worker isn't retried
+# over and over. One 4-minute window is ~2-3 minutes of work; a job that fell behind does several.
+@celery_app.task(
+    name=TASK_TRANSCRIBE_LIVE, acks_late=False, time_limit=45 * 60, soft_time_limit=44 * 60
+)
+def transcribe_recording_live(recording_id: str) -> dict[str, Any]:
+    return run_async(_transcribe_live(recording_id))
 
 
 TASK_CATCH_UP = "recordings.catch_up"

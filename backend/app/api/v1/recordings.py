@@ -10,9 +10,9 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -26,14 +26,22 @@ from app.recordings import autorecord, service
 from app.recordings.service import RecordingError
 from app.workers.celery_app import celery_app
 
+if TYPE_CHECKING:
+    from python_multipart.multipart import MultipartCallbacks
+
 log = logging.getLogger(__name__)
 
 TASK_TRANSCRIBE = "recordings.transcribe"
+TASK_TRANSCRIBE_LIVE = "recordings.transcribe_live"
 TASK_CATCH_UP = "recordings.catch_up"
-# Multipart uploads are spooled to the API container's /tmp (tmpfs, i.e. memory) first.
-UPLOAD_MAX_BYTES = 200 * 1024 * 1024
+# Uploaded files (videos of long meetings) up to 2 GB. The multipart body is parsed as it
+# streams in and stored as sealed 4 MB chunks: it is never spooled to the API container's /tmp
+# (a tmpfs, i.e. memory under the API's 2 GB cap) nor held in memory.
+UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024
 UPLOAD_PART_BYTES = 4 * 1024 * 1024
 UPLOAD_TYPES = ("audio/", "video/")
+UPLOAD_FIELD_MAX_BYTES = 4096  # title / started_at
+UPLOAD_FORM_OVERHEAD = 64 * 1024  # boundaries, part headers and the small fields
 
 device_router = APIRouter(prefix="/devices/recordings", tags=["recordings"])
 router = APIRouter(prefix="/recordings", tags=["recordings"])
@@ -61,6 +69,21 @@ async def _queue(rec: Recording) -> None:
         )
     except Exception:  # noqa: BLE001 - broker down; the sweep retries
         log.warning("could not queue transcription", extra={"recording": str(rec.id)})
+
+
+async def _queue_live(rec: Recording) -> None:
+    """Transcribe the windows uploaded so far while the recording continues. Best effort: a job
+    that is never queued only leaves more for the next one or the final transcription."""
+    import anyio
+
+    try:
+        await anyio.to_thread.run_sync(
+            lambda: celery_app.send_task(
+                TASK_TRANSCRIBE_LIVE, kwargs={"recording_id": str(rec.id)}, expires=60 * 60
+            )
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("could not queue live transcription", extra={"recording": str(rec.id)})
 
 
 async def _device(request: Request, db: DbDep, redis: RedisDep) -> Device:
@@ -152,6 +175,8 @@ async def put_chunk(
         stored = await service.add_chunk(db, rec, seq, bytes(data))
     except RecordingError as exc:
         raise _http(exc) from exc
+    if stored and service.live_due(rec, len(data)):
+        await _queue_live(rec)
     return {"seq": seq, "stored": stored, "chunks": len(rec.chunks)}
 
 
@@ -357,51 +382,205 @@ async def delete(
     return {"deleted": True}
 
 
-@router.post("/upload", status_code=status.HTTP_201_CREATED)
-async def upload(
-    session: CurrentSession,
-    db: DbDep,
-    file: UploadFile = File(...),
-    title: str | None = Form(default=None, max_length=200),
-    started_at: datetime | None = Form(default=None),
-) -> dict[str, Any]:
-    """Upload an audio or video file of a conversation; it is transcribed like a recording."""
+class _FormEvents:
+    """python-multipart callbacks, collected as events and handled (with awaits) after each
+    piece of the body is fed to the parser."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Any]] = []
+        self._headers: dict[bytes, bytes] = {}
+        self._name = b""
+        self._value = b""
+
+    def callbacks(self) -> MultipartCallbacks:
+        return {
+            "on_part_begin": self._begin,
+            "on_header_field": self._header_field,
+            "on_header_value": self._header_value,
+            "on_header_end": self._header_end,
+            "on_headers_finished": self._headers_finished,
+            "on_part_data": self._data,
+            "on_part_end": self._end,
+        }
+
+    def _begin(self) -> None:
+        self._headers = {}
+
+    def _header_field(self, data: bytes, start: int, end: int) -> None:
+        self._name += data[start:end]
+        self._check()
+
+    def _header_value(self, data: bytes, start: int, end: int) -> None:
+        self._value += data[start:end]
+        self._check()
+
+    def _check(self) -> None:
+        if len(self._name) + len(self._value) > UPLOAD_FIELD_MAX_BYTES:
+            raise RecordingError(422, "the upload is not a valid form")
+
+    def _header_end(self) -> None:
+        self._headers[self._name.lower()] = self._value
+        self._name, self._value = b"", b""
+
+    def _headers_finished(self) -> None:
+        self.events.append(("part", dict(self._headers)))
+
+    def _data(self, data: bytes, start: int, end: int) -> None:
+        self.events.append(("data", bytes(data[start:end])))
+
+    def _end(self) -> None:
+        self.events.append(("end", None))
+
+    def drain(self) -> list[tuple[str, Any]]:
+        out, self.events = self.events, []
+        return out
+
+
+_UPLOAD_DOC = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {
+                        "file": {"type": "string", "format": "binary"},
+                        "title": {"type": "string", "maxLength": 200},
+                        "started_at": {"type": "string", "format": "date-time"},
+                    },
+                }
+            }
+        },
+    }
+}
+
+
+@router.post("/upload", status_code=status.HTTP_201_CREATED, openapi_extra=_UPLOAD_DOC)
+async def upload(request: Request, session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    """Upload an audio or video file of a conversation (multipart: `file`, optional `title` and
+    `started_at`); it is transcribed like a recording. The body is parsed as it arrives and
+    stored chunk by chunk, so a 2 GB video needs neither memory nor temporary space."""
+    from pydantic import TypeAdapter, ValidationError
+    from python_multipart.exceptions import FormParserError
+    from python_multipart.multipart import MultipartParser, parse_options_header
+
     _enabled()
-    media = (file.content_type or "").lower()
-    if not media.startswith(UPLOAD_TYPES):
-        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "upload an audio or video file")
-    start = (started_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    rec = Recording(
-        id=uuid.uuid4(),
-        principal_id=session.principal_uuid,
-        origin="upload",
-        title=(title or file.filename or "").strip()[:200] or None,
-        status="recording",
-        started_at=start,
-        channels=1,
-        chunks=[],
-        media_type=media[:127],
-    )
-    db.add(rec)
-    await db.flush()
+    ctype, params = parse_options_header(request.headers.get("content-type", ""))
+    if ctype != b"multipart/form-data" or not params.get(b"boundary"):
+        raise HTTPException(422, "send the file as a form upload")
+    mb = UPLOAD_MAX_BYTES / (1024 * 1024)
+    limit_text = f"files up to {mb / 1024:g} GB" if mb >= 1024 else f"files up to {mb:g} MB"
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > UPLOAD_MAX_BYTES + UPLOAD_FORM_OVERHEAD:
+        raise HTTPException(413, limit_text)
+
+    events = _FormEvents()
+    parser = MultipartParser(params[b"boundary"], events.callbacks())
+    rec: Recording | None = None
+    filename = ""
+    fields: dict[str, bytearray] = {}
+    part: str | None = None  # "file", a field name, or None (a part that is ignored)
+    buf = bytearray()
     total, seq = 0, 0
-    try:
-        while part := await file.read(UPLOAD_PART_BYTES):
-            total += len(part)
-            if total > UPLOAD_MAX_BYTES:
-                raise RecordingError(413, f"files up to {UPLOAD_MAX_BYTES // (1024 * 1024)} MB")
-            await service.add_chunk(db, rec, seq, part)
+
+    async def flush(final: bool) -> None:
+        nonlocal seq
+        assert rec is not None
+        while len(buf) >= UPLOAD_PART_BYTES or (final and buf):
+            piece = bytes(buf[:UPLOAD_PART_BYTES])
+            del buf[:UPLOAD_PART_BYTES]
+            await service.add_chunk(db, rec, seq, piece)
             seq += 1
+
+    async def handle(kind: str, value: Any) -> None:
+        nonlocal rec, filename, part, total
+        if kind == "part":
+            _disp, opts = parse_options_header(value.get(b"content-disposition", b""))
+            name = opts.get(b"name", b"").decode("utf-8", "replace")
+            if b"filename" in opts:
+                if name != "file" or rec is not None:
+                    part = None
+                    return
+                media = value.get(b"content-type", b"").decode("latin-1").strip().lower()
+                if not media.startswith(UPLOAD_TYPES):
+                    raise RecordingError(415, "upload an audio or video file")
+                filename = opts[b"filename"].decode("utf-8", "replace")
+                rec = Recording(
+                    id=uuid.uuid4(),
+                    principal_id=session.principal_uuid,
+                    origin="upload",
+                    title=None,
+                    status="recording",
+                    started_at=datetime.now(timezone.utc),
+                    channels=1,
+                    chunks=[],
+                    media_type=media[:127],
+                )
+                db.add(rec)
+                await db.flush()
+                part = "file"
+            elif name in ("title", "started_at"):
+                part = name
+                fields[name] = bytearray()
+            else:
+                part = None
+        elif kind == "data":
+            if part == "file":
+                total += len(value)
+                if total > UPLOAD_MAX_BYTES:
+                    raise RecordingError(413, limit_text)
+                buf.extend(value)
+                await flush(final=False)
+            elif part is not None:
+                fields[part].extend(value)
+                if len(fields[part]) > UPLOAD_FIELD_MAX_BYTES:
+                    raise RecordingError(422, f"{part} is too long")
+        elif kind == "end":
+            if part == "file":
+                await flush(final=True)
+            part = None
+
+    try:
+        try:
+            async for piece in request.stream():
+                parser.write(piece)
+                for kind, value in events.drain():
+                    await handle(kind, value)
+            parser.finalize()
+            for kind, value in events.drain():
+                await handle(kind, value)
+        except FormParserError as exc:
+            raise RecordingError(422, "the upload is not a valid form") from exc
+        if rec is None:
+            raise RecordingError(422, "attach an audio or video file")
         if seq == 0:
             raise RecordingError(422, "the file is empty")
+        title = fields.get("title", bytearray()).decode("utf-8", "replace").strip()
+        if len(title) > 200:
+            raise RecordingError(422, "the title is too long (200 characters at most)")
+        rec.title = (title or filename.strip())[:200] or None
+        if raw := fields.get("started_at", bytearray()).decode("utf-8", "replace").strip():
+            try:
+                given = TypeAdapter(datetime).validate_python(raw)
+            except ValidationError as exc:
+                raise RecordingError(422, "started_at is not a date and time") from exc
+            if given.tzinfo is None:
+                given = given.replace(tzinfo=timezone.utc)
+            rec.started_at = given.astimezone(timezone.utc)
+        await db.flush()
         await service.complete(db, rec, chunk_count=seq, ended_at=None)
     except BaseException as exc:
+        # Read before the rollback expires the row (chunks may already be committed).
+        made = (rec.id, rec.principal_id) if rec is not None else None
         await db.rollback()
-        await service.remove_audio(rec)
-        stale = await db.get(Recording, rec.id)
-        if stale is not None:
-            await db.delete(stale)
-            await db.commit()
+        if made is not None:
+            rec_id, owner = made
+            await service.remove_audio(Recording(id=rec_id, principal_id=owner))
+            stale = await db.get(Recording, rec_id)
+            if stale is not None:
+                await db.delete(stale)
+                await db.commit()
         if isinstance(exc, RecordingError):
             raise _http(exc) from exc
         raise

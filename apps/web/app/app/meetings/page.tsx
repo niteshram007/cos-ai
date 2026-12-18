@@ -69,17 +69,25 @@ function RecordButton() {
   );
 }
 
-/** Upload an audio/video file of a conversation; it is transcribed on the server. */
+/** The server's limit for uploaded recordings (UPLOAD_MAX_BYTES in backend/app/api/v1/recordings.py). */
+const UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+/** Upload an audio/video file of a conversation (up to 2 GB); it is transcribed on the server. */
 function UploadRecording({ onUploaded }: { onUploaded: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const upload = async (file: File) => {
+    if (file.size > UPLOAD_MAX_BYTES) {
+      setNote("That file is over 2 GB. Upload a shorter recording, or only its audio.");
+      if (input.current) input.current.value = "";
+      return;
+    }
     setBusy(true);
     setNote(null);
     try {
       await api.uploadRecording(file, file.name.replace(/\.[^.]+$/, ""));
-      setNote("Uploaded. The transcript is ready in roughly half the recording's length; the meeting then shows it.");
+      setNote("Uploaded. The transcript is usually ready in about a sixth of the recording's length (around 10 minutes for an hour); the meeting then shows it.");
       onUploaded();
     } catch (e) {
       setNote(errorText(e));
@@ -105,7 +113,7 @@ function UploadRecording({ onUploaded }: { onUploaded: () => void }) {
         disabled={busy}
         onClick={() => input.current?.click()}
         className={`${btn} inline-flex items-center gap-1.5`}
-        title="Transcribe a recording of a meeting or conversation"
+        title="Transcribe a recording of a meeting or conversation (audio or video, up to 2 GB)"
       >
         <IconUpload className="h-4 w-4 text-slate-500" />
         {busy ? "Uploading…" : "Upload recording"}

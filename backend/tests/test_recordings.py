@@ -391,6 +391,8 @@ async def test_upload_a_file(client, login, queued, monkeypatch):
         "decode_upload",
         lambda data, max_seconds: (np.zeros(4 * RATE, dtype=np.float32), False),
     )
+    # The original is kept here (the compact copy has its own tests in test_recordings_live).
+    monkeypatch.setattr(service, "compact_audio", lambda samples: None)
     r = await client.post(
         "/api/v1/recordings/upload",
         files={"file": ("interview.m4a", b"fake-audio-bytes" * 100, "audio/mp4")},
