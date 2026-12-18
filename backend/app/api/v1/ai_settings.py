@@ -329,8 +329,14 @@ async def my_ai(session: CurrentSession, db: DbDep, settings: SettingsDep) -> di
 REQUEST_CONTEXT = "ai-request-key:{}"
 
 
-def is_admin(principal: Principal, grant: AccessGrant) -> bool:
-    return principal.role == "admin" and grant.role == "admin" and grant.status == "active"
+def is_admin(principal: Principal, grant: AccessGrant, admin_session: bool = True) -> bool:
+    """An admin in an admin session (password + code); in the workspace they ask like anyone."""
+    return (
+        admin_session
+        and principal.role == "admin"
+        and grant.role == "admin"
+        and grant.status == "active"
+    )
 
 
 @me_router.put("/ai", status_code=status.HTTP_202_ACCEPTED)
@@ -349,7 +355,7 @@ async def request_my_ai(
     and the key is never shown back."""
     principal, grant = await _my_grant(db, session)
     key = (body.api_key or "").strip()
-    if is_admin(principal, grant):
+    if is_admin(principal, grant, session.admin):
         if body.provider == "anthropic" and key and (problem := await verify_claude_key(key)):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
         same_target = (

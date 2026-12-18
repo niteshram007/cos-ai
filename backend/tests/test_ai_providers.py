@@ -229,7 +229,7 @@ async def test_own_key_and_endpoint_wait_for_an_admin(
 
     monkeypatch.setattr(ai_settings, "verify_claude_key", fake_verify)
     # Act as a regular person for Settings (admins' own changes apply at once; tested below).
-    monkeypatch.setattr(ai_settings, "is_admin", lambda principal, grant: False)
+    monkeypatch.setattr(ai_settings, "is_admin", lambda *args: False)
     assert (await client.get("/api/v1/me/ai")).json()["provider"] == "org"
 
     # Only Claude keys, and only working ones.

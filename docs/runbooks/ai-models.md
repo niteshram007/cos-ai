@@ -98,3 +98,13 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   files missing; both manifests were restored from `predeploy-20261218b` (0.5.5) within minutes, then the upload was
   redone. Checked after: all 12 files on the server match local sha256, every updater URL returns 200, download page
   and updater both offer 0.5.6. 0.5.5 has no one-click update, so 0.5.5 users install 0.5.6 once by hand.
+
+## Two sign-ins: workspace and admin console (since 2026-12-18)
+
+- **Microsoft sign-in** (and sign-in links, and the desktop app) opens the **workspace** for everyone, admins
+  included. These sessions are never admin sessions: `/api/v1/admin/*` answers 403 `admin_sign_in_required` and
+  `/auth/me` reports `role: "member"`.
+- **Admin sign-in**: on the sign-in page, "Administrator sign-in" = password + authenticator code (two-step is
+  mandatory for admins; the first sign-in after `reset-mfa` asks to set it up). It opens the **admin console** only.
+- Admin password: `scripts/deploy.sh set-password <email>` (typed hidden); lost authenticator:
+  `scripts/deploy.sh reset-mfa`.

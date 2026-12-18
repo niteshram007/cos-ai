@@ -241,12 +241,22 @@ function LoginCard() {
         </div>
       ) : null}
       {!methods && <p className="mt-6 text-sm text-slate-500">Loading…</p>}
-      {/* Microsoft first; the password is the administrators' fallback (break-glass) sign-in. */}
-      {methods?.microsoft && <MicrosoftButton secondary={false} />}
+      {/* Two ways in: Microsoft opens the workspace (everyone, admins too); the password +
+          authenticator code is the admin sign-in and opens the admin console. */}
+      {methods?.microsoft && (
+        <>
+          <MicrosoftButton secondary={false} />
+          <p className="mt-2 text-center text-xs text-slate-500">Opens your workspace: chat, meetings and commitments.</p>
+        </>
+      )}
       {methods?.password &&
         (methods.microsoft ? (
           <details className="mt-5 text-sm">
-            <summary className="cursor-pointer text-center text-slate-500 hover:text-slate-800">Sign in with a password instead</summary>
+            <summary className="cursor-pointer text-center text-slate-500 hover:text-slate-800">Administrator sign-in</summary>
+            <p className="mt-3 text-xs text-slate-500">
+              Your password, then the code from your authenticator app. It opens the admin console (people, AI
+              models, usage). For your own workspace, sign in with Microsoft.
+            </p>
             <PasswordForm />
           </details>
         ) : (

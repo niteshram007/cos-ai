@@ -51,7 +51,7 @@ async def admin_login(client, fake_redis, db, principal):
     )
     principal.role = "admin"
     await db.commit()
-    sid, data = await SessionStore(fake_redis, 3600).create(principal.id)
+    sid, data = await SessionStore(fake_redis, 3600).create(principal.id, admin=True, mfa=True)
     client.cookies.set("cos_session", sid)
     return data.csrf_token
 
@@ -77,7 +77,13 @@ async def test_sign_in_rules(client, db, monkeypatch):
     # Bootstrap admin.
     monkeypatch.setattr(get_settings(), "admin_emails", ["Boss@Contoso.example"])
     r = await _sign_in(client, "boss@contoso.example")
-    assert (await client.get("/api/v1/auth/me")).json()["role"] == "admin"
+    # The grant is an admin, but a Microsoft sign-in opens the workspace: administration needs
+    # the admin sign-in (password + authenticator code).
+    boss = await db.scalar(select(AccessGrant).where(AccessGrant.email == "boss@contoso.example"))
+    assert boss is not None and boss.role == "admin"
+    assert (await client.get("/api/v1/auth/me")).json()["role"] == "member"
+    denied = await client.get("/api/v1/admin/users")
+    assert denied.status_code == 403 and denied.json()["detail"] == "admin_sign_in_required"
 
     # Invited → active on first sign-in; suspended → refused.
     db.add(AccessGrant(email="new.hire@contoso.example", role="member", status="invited"))

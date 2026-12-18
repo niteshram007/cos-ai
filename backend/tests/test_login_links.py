@@ -37,7 +37,8 @@ async def test_link_signs_in_once_and_is_audited(client, fake_redis, db, links_o
     r = await client.get("/api/v1/auth/link", params={"token": token})
     assert r.status_code == 302 and r.headers["location"].endswith("/app")
     me = (await client.get("/api/v1/auth/me")).json()
-    assert me["email"] == "owner@acme.example" and me["role"] == "admin"
+    # Sign-in links open the workspace, never administration.
+    assert me["email"] == "owner@acme.example" and me["role"] == "member"
 
     p = await db.scalar(
         select(Principal).where(Principal.aad_object_id == "local:owner@acme.example")

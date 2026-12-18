@@ -60,6 +60,10 @@ async def require_admin(session: CurrentSession, db: DbDep) -> Principal:
         or grant.role != "admin"
     ):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "admin only")
+    if not session.admin:
+        # An admin signed in with Microsoft (or the desktop app) is in the workspace; the admin
+        # console needs the admin sign-in: password + authenticator code.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "admin_sign_in_required")
     return principal
 
 

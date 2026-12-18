@@ -256,7 +256,9 @@ async def callback(
     await db.commit()
 
     # Microsoft sign-in: the second factor is Entra's (Conditional Access / security defaults).
-    session_id, _ = await sessions.create(principal.id, admin=principal.role == "admin", mfa=True)
+    # It always opens the workspace, never administration: an admin uses the separate admin
+    # sign-in (password + authenticator code) for that. See _password_session.
+    session_id, _ = await sessions.create(principal.id, admin=False, mfa=True)
     response = RedirectResponse(f"{base}{record['next']}", status_code=status.HTTP_302_FOUND)
     response.set_cookie(
         settings.session_cookie_name,
@@ -373,7 +375,8 @@ async def link_sign_in(
         details={"method": "login_link"},
     )
     await db.commit()
-    session_id, _ = await sessions.create(principal.id, admin=principal.role == "admin")
+    # Sign-in links open the workspace only (administration needs the admin sign-in).
+    session_id, _ = await sessions.create(principal.id, admin=False)
     return _session_redirect(settings, session_id, "/app")
 
 
@@ -427,7 +430,8 @@ async def desktop_sign_in(
     session_id, _ = await sessions.create(
         principal.id,
         device_id=device.id,
-        admin=principal.role == "admin",
+        # The desktop app is the workspace; administration is the browser's admin sign-in.
+        admin=False,
         mfa=mfa_enabled(grant),
     )
     return _session_redirect(settings, session_id, "/app")
@@ -880,7 +884,9 @@ async def me(session: CurrentSession, db: DbDep, settings: SettingsDep) -> MeRes
         email=principal.email,
         display_name=principal.display_name,
         csrf_token=session.csrf_token,
-        role=principal.role,
+        # "admin" only in an admin session (password + authenticator code); an admin signed in
+        # with Microsoft is in the workspace like everyone else.
+        role="admin" if session.admin and principal.role == "admin" else "member",
         has_password=bool(has_password),
         microsoft_connected=await microsoft_connected(db, principal.id),
         client="desktop" if session.device_id else "web",
@@ -888,6 +894,7 @@ async def me(session: CurrentSession, db: DbDep, settings: SettingsDep) -> MeRes
             settings.desktop_only_members and not session.device_id and not session.admin
         ),
         mfa_enabled=mfa_enabled(grant),
-        mfa_setup_required=not session.mfa and mfa_required(settings, principal.role),
+        mfa_setup_required=not session.mfa
+        and mfa_required(settings, "admin" if session.admin else "member"),
         idle_minutes=settings.session_idle_minutes,
     )
