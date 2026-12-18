@@ -40,8 +40,8 @@ pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
         loop {
-            match app.updater().map(|u| u.check()) {
-                Ok(fut) => match fut.await {
+            match app.updater() {
+                Ok(updater) => match updater.check().await {
                     Ok(Some(update)) => announce(&app, &update.version),
                     Ok(None) => {}
                     Err(err) => log::info!("update check failed: {err}"),
