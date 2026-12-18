@@ -81,3 +81,10 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   from Settings, desktop update banner. Checked after: all 10 services healthy, no API errors, `/healthz`, `/app`,
   Settings and Admin load, new routes require a session. Tests: backend 398 passed (1 known fixture-date failure
   deselected); web lint, type checks and build clean; desktop shell 9 passed.
+- **2026-12-18, desktop 0.5.6** (commit `29a7897`): one-click updates (shell checks every 6 h and notifies once per
+  version; "Update now" in the workspace banner or the tray installs and restarts) and a `linux-x86_64-deb` entry in the
+  updater manifest. Linux built locally; macOS (aarch64, x64) and Windows on GitHub Actions run 50227222529, signed
+  here. The first upload broke at ~220 MB when the laptop changed networks and left both manifests at 0.5.6 with most
+  files missing; both manifests were restored from `predeploy-20261218b` (0.5.5) within minutes, then the upload was
+  redone. Checked after: all 12 files on the server match local sha256, every updater URL returns 200, download page
+  and updater both offer 0.5.6. 0.5.5 has no one-click update, so 0.5.5 users install 0.5.6 once by hand.
