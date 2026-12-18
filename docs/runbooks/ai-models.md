@@ -27,6 +27,19 @@ the server needs one. Use **Test** before saving. The API server must be able to
 Small/Large, ...). Off: chat answers only from what it is given and can't look up mail, calendar,
 documents or memory.
 
+## People ask, admins approve (since 2026-12-18)
+
+A person's change in Settings → AI model is a **request**; their current model keeps working until an admin
+approves it in Admin → People (badge "Pending AI request", dialog: Test request / Approve / Reject).
+
+- Own Claude key: must start with `sk-ant-` and must work (checked with Anthropic's free model list before the
+  request is saved; 422 with the reason otherwise).
+- Own endpoint (`custom`): any OpenAI-compatible address, model and key are accepted, without a check.
+- An organisation endpoint, or back to organisation Claude.
+- `PUT /me/ai` (202) records it, `DELETE /me/ai/request` withdraws it; `POST /admin/users/{id}/ai/approve |
+  reject | test-request`. Audit: `ai_model_requested`, `ai_model_request_cancelled`,
+  `admin.ai_request_approved`, `admin.ai_request_rejected`. Admins can still set a model directly.
+
 ## What differs from Claude
 
 - Chat only. Meeting notes, briefs, commitments extraction and the Mind still use the organisation's
@@ -41,12 +54,16 @@ documents or memory.
   `ai-key:<grant id>` and `ai-endpoint-key:<endpoint id>`. The API never returns them (only the last 4
   characters). `rotate-token-keys` does not re-encrypt them (same as webhook and MFA secrets): keep the
   old key in `TOKEN_ENCRYPTION_PREVIOUS_KEYS` after a rotation, or re-enter the keys.
-- Only admins add endpoints, so the server only calls addresses an admin chose. People choose among them.
+- The server only calls addresses an admin chose or approved: organisation endpoints are added by admins,
+  and a person's own endpoint (provider `custom`) is used only after an admin approves the request.
+- A request's key is sealed with context `ai-request-key:<grant id>` and re-sealed as `ai-key:<grant id>`
+  on approval; rejecting or withdrawing deletes it.
 - Deleting an endpoint moves its people back to organisation Claude.
 
 ## Rollback
 
-`scripts/deploy.sh rollback`; migration `0021` only adds a table and columns, so the previous release
+`scripts/deploy.sh rollback`; migrations `0021` and `0022` only add a table and columns (`alembic downgrade 0021`
+removes the request columns and pending requests), and migration `0021` only adds a table and columns, so the previous release
 runs against it unchanged (`alembic downgrade 0020` removes them and every stored AI key).
 
 ## Deployed
@@ -57,3 +74,10 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   healthy, no errors in any service, `/healthz`, login, Admin → AI models and Settings load, the new API
   routes require a session. No endpoints configured yet; every person is on organisation Claude.
   Tests: backend 398 passed (1 known fixture-date failure deselected), web lint, type checks and build clean.
+- **2026-12-18, 04:57 UTC:** release `20261218-045659-541947e` (before: `20261218-032615-52cd7d4`), migration
+  `0021 → 0022` (`access_grants.ai_custom`, `ai_request`, `ai_request_key`). Backup first:
+  `~/cos/shared/predeploy-20261218b/cos-20261218T045643Z.dump` (checksum checked) with both release manifests
+  and `previous-version.txt`. Includes: AI requests with admin approval, own endpoint, password section removed
+  from Settings, desktop update banner. Checked after: all 10 services healthy, no API errors, `/healthz`, `/app`,
+  Settings and Admin load, new routes require a session. Tests: backend 398 passed (1 known fixture-date failure
+  deselected); web lint, type checks and build clean; desktop shell 9 passed.
