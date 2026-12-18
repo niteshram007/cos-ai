@@ -354,3 +354,11 @@ application permission (admin consent in Entra), `/recordings/live/call-status` 
   after: all services up with no errors; the transcriber registered `recordings.refine`; settings
   `DIGEST_EFFORT=high`, `STT_UPLOAD_REFINE=true`; `/agent/usage` returns the breakdown; the web bundle has the
   AI spend panel and the quick-transcript label. Existing meetings and uploads were not changed.
+- **Existing meetings redone 2026-12-18 11:27–11:57 UTC (admin approved):** row backup
+  `~/cos/shared/predeploy-20261218h/redo-meetings-rows.json` (3 meetings, 3 transcripts, 9 action items, 2 decisions).
+  Michael's two uploads were marked `stt_refine=pending` (audit `recording.refine_requested`) and given the accurate
+  pass: "Call with Sonu Nair" (17 min, 2 pieces) and "Call with Chang" (32 min, 4 pieces), ~5.7 min per 10-min
+  piece, transcriber peak 2.3 of 3 GB, no restarts; then new notes (9 topics/48 points and 15 topics/73 points).
+  Nitesh's desktop call (already large-v3-turbo) got new notes only (7 topics/24 points); its 2 edited and 2 closed
+  action items were kept. Notes cost $0.43 in total. No webhooks configured, so nothing was sent out. To undo, restore
+  `meetings.digest` and the transcript `body_text`/`extra` from the backup file.
