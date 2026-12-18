@@ -16,18 +16,19 @@ import sys
 import uuid
 from typing import Any
 
-from sqlalchemy import func, update
-
 from app.audit.writer import write_audit
 from app.connectors.base import NormalizedItem
 from app.db.models import Meeting, Principal, SourceItem
 from app.ingestion.service import make_pipeline
 from app.recordings import service
+from sqlalchemy import func, update
 
 
 async def refile(db: Any, rid: uuid.UUID, enqueue: Any, apply: bool) -> dict[str, Any]:
     rec = await service.lock(db, rid)
-    assert rec is not None and rec.origin == "upload" and rec.status == "done", "not a done upload"
+    assert rec is not None and rec.origin == "upload" and rec.status == "done", (
+        "not a done upload"
+    )
     assert rec.transcript_item_id and rec.meeting_id, "no transcript or meeting"
     start = service.upload_time_from_name(rec.title or "")
     assert start is not None, "no date in the file name"
@@ -49,7 +50,11 @@ async def refile(db: Any, rid: uuid.UUID, enqueue: Any, apply: bool) -> dict[str
         await db.execute(
             update(Meeting)
             .where(Meeting.id == old.id)
-            .values(transcript_item_ids=func.array_remove(Meeting.transcript_item_ids, item.id))
+            .values(
+                transcript_item_ids=func.array_remove(
+                    Meeting.transcript_item_ids, item.id
+                )
+            )
         )
         await db.refresh(old)
         if not old.transcript_item_ids:
@@ -77,10 +82,14 @@ async def refile(db: Any, rid: uuid.UUID, enqueue: Any, apply: bool) -> dict[str
     await db.execute(
         update(Meeting)
         .where(Meeting.id == new.id, ~Meeting.transcript_item_ids.any(item.id))
-        .values(transcript_item_ids=func.array_append(Meeting.transcript_item_ids, item.id))
+        .values(
+            transcript_item_ids=func.array_append(Meeting.transcript_item_ids, item.id)
+        )
     )
     await db.execute(
-        update(Meeting).where(Meeting.id == new.id).values(transcript_status="available")
+        update(Meeting)
+        .where(Meeting.id == new.id)
+        .values(transcript_status="available")
     )
     rec.meeting_id = new.id
     result = {
@@ -98,7 +107,10 @@ async def refile(db: Any, rid: uuid.UUID, enqueue: Any, apply: bool) -> dict[str
         actor_id="repair:2026-12-18-upload-filing",
         principal_id=rec.principal_id,
         target=str(rec.id),
-        details={"from_meeting": str(old.id) if old else None, "to_meeting": str(new.id)},
+        details={
+            "from_meeting": str(old.id) if old else None,
+            "to_meeting": str(new.id),
+        },
     )
     if apply:
         await pipeline.commit()
@@ -115,7 +127,10 @@ async def main(args: list[str]) -> None:
     ids = [uuid.UUID(a) for a in args if a != "--apply"]
     for rid in ids:
         async with get_sessionmaker()() as db:
-            print(("APPLIED " if apply else "DRY RUN ") + str(await refile(db, rid, on_items_changed, apply)))
+            print(
+                ("APPLIED " if apply else "DRY RUN ")
+                + str(await refile(db, rid, on_items_changed, apply))
+            )
 
 
 if __name__ == "__main__":
