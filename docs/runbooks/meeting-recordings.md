@@ -349,3 +349,8 @@ calendar meeting was going on then (Michael's two Teams call recordings, uploade
 Automatic call recording in the browser reads Teams presence. Without the `Presence.Read.All`
 application permission (admin consent in Entra), `/recordings/live/call-status` answers
 `permission_missing` and nothing starts; Settings shows a note saying so.
+- **Deployed 2026-12-18, 11:03 UTC:** release `20261218-110249-57c677f` (before: `20261218-101331-8d6ac0b`),
+  no migration. Backup: `~/cos/shared/predeploy-20261218h/cos-20261218T110240Z.dump` (checksum checked). Checked
+  after: all services up with no errors; the transcriber registered `recordings.refine`; settings
+  `DIGEST_EFFORT=high`, `STT_UPLOAD_REFINE=true`; `/agent/usage` returns the breakdown; the web bundle has the
+  AI spend panel and the quick-transcript label. Existing meetings and uploads were not changed.
