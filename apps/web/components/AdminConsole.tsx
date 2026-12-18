@@ -6,12 +6,13 @@ import { useEffect } from "react";
 import type { Me } from "@cos/api-client";
 
 /**
- * The web app for administrators: people, AI usage and API access. The assistant itself
+ * The web app for administrators: people, AI models, AI usage and API access. The assistant itself
  * (chat, meetings, commitments) is used in the desktop app; in a browser, every other page
  * leads here.
  */
 const SECTIONS = [
   { href: "/app/admin", label: "People" },
+  { href: "/app/admin/ai", label: "AI models" },
   { href: "/app/admin/usage", label: "Usage" },
   { href: "/app/admin/api", label: "API access" },
 ] as const;

@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, errorText, type AccessRole, type AccessUser, type AuditEvent } from "@cos/api-client";
+import { api, errorText, type AccessRole, type AccessUser, type AiEndpoint, type AuditEvent } from "@cos/api-client";
 import { Badge, Card, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
 import { useMe } from "@/components/Authed";
+import { PersonAiDialog, aiLabel } from "@/components/admin/ai";
 
 const STATUS_TONE = { active: "good", invited: "info", suspended: "bad" } as const;
 
@@ -12,6 +13,11 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.access_updated": "Changed access",
   "admin.access_suspended": "Suspended",
   "admin.invite_withdrawn": "Withdrew invite",
+  "admin.ai_model_set": "Changed AI model",
+  "admin.ai_endpoint_created": "Added a model endpoint",
+  "admin.ai_endpoint_updated": "Changed a model endpoint",
+  "admin.ai_endpoint_deleted": "Deleted a model endpoint",
+  ai_model_set: "Changed their AI model",
   "auth.mfa_enabled": "Turned on two-step verification",
   "auth.mfa_disabled": "Turned off two-step verification",
   "auth.mfa_recovery_regenerated": "Made new recovery codes",
@@ -122,6 +128,8 @@ function UserRow({
   onWithdraw,
   onPassword,
   onResetMfa,
+  aiText,
+  onAi,
   now,
 }: {
   user: AccessUser;
@@ -131,6 +139,8 @@ function UserRow({
   onWithdraw: () => void;
   onPassword: (password: string) => Promise<boolean>;
   onResetMfa: () => void;
+  aiText: string;
+  onAi: () => void;
   now: number;
 }) {
   const [settingPw, setSettingPw] = useState(false);
@@ -163,6 +173,20 @@ function UserRow({
           {user.invited_by && ` · added by ${user.invited_by}`}
         </div>
         {user.note && <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{user.note}</div>}
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+          <span>
+            AI model: <span className="text-slate-700">{aiText}</span>
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onAi}
+            aria-label={`Change AI model for ${user.email}`}
+            className="text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-40"
+          >
+            Change
+          </button>
+        </div>
         {settingPw && (
           <form
             className="mt-2 flex flex-wrap items-center gap-2"
@@ -316,6 +340,16 @@ export default function AdminPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
+  const [endpoints, setEndpoints] = useState<AiEndpoint[] | null>(null);
+  const [aiFor, setAiFor] = useState<AccessUser | null>(null);
+
+  useEffect(() => {
+    // Only for showing endpoint names; the AI models page reports load errors.
+    api
+      .adminAiEndpoints()
+      .then((r) => setEndpoints(r.endpoints))
+      .catch(() => undefined);
+  }, []);
 
   const load = useCallback(() => {
     api
@@ -457,11 +491,28 @@ export default function AdminPage() {
               onWithdraw={() => withdraw(u)}
               onPassword={(pw) => setPassword(u, pw)}
               onResetMfa={() => resetMfa(u)}
+              aiText={aiLabel(u.ai, endpoints)}
+              onAi={() => {
+                setNotice(null);
+                setAiFor(u);
+              }}
             />
           ))}
         </ul>
       </Card>
       <AuditLog />
+      {aiFor && (
+        <PersonAiDialog
+          user={aiFor}
+          endpoints={endpoints}
+          onClose={() => setAiFor(null)}
+          onSaved={(ai) => {
+            setNotice(`${aiFor.email} now uses ${aiLabel(ai, endpoints)}.`);
+            setAiFor(null);
+            load();
+          }}
+        />
+      )}
     </div>
   );
 }

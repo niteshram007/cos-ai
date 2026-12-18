@@ -19,7 +19,7 @@ from app.actions.tools import ACTION_TOOLS
 from app.agent.runtime import ChatAgent
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.connectors.base import NormalizedItem, PersonRef
 from app.connectors.microsoft import factory
 from app.connectors.microsoft.graph_client import GraphClient
@@ -353,7 +353,9 @@ async def test_draft_is_created_without_sending(db, principal, graph_rec):
 # --- approval API ---------------------------------------------------------------------------
 async def _proposal(client, login, db, principal, llm_turns):
     llm = ScriptedLLM(llm_turns)
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat", json={"message": "Email Asha the pricing"}, headers={"x-csrf-token": login}
     )

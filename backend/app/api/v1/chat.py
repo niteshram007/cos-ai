@@ -31,6 +31,7 @@ from app.agent.knowledge import (
 )
 from app.agent.promise_tools import PROMISE_TOOLS
 from app.agent.prompts import light_system_prompt
+from app.agent.providers import ChatProvider, provider_for
 from app.agent.recall_tools import RECALL_TOOLS
 from app.agent.router import Route, history_uses_tools, route
 from app.agent.runtime import ChatAgent, LLMClient, TurnRecord
@@ -40,6 +41,7 @@ from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
 from app.api.deps import CurrentSession, DbDep, RedisDep, SettingsDep
 from app.connectors.microsoft.factory import delegated_graph_client
+from app.core.config import Settings
 from app.core.sse import with_keepalive
 from app.db.models import Conversation, ConversationMessage, Document, Principal, Task
 from app.db.session import get_sessionmaker
@@ -82,6 +84,34 @@ def get_llm_client(settings: SettingsDep) -> LLMClient:
 LLMDep = Annotated[LLMClient, Depends(get_llm_client)]
 
 
+def get_chat_llm(settings: SettingsDep) -> LLMClient | None:
+    """The organisation's Claude client for chat, or None when the server has no key (people
+    with their own key or a model endpoint can still chat; see app.agent.providers)."""
+    if not settings.anthropic_api_key:
+        return None
+    return _anthropic_client(settings.anthropic_api_key, settings.anthropic_workspace_id)
+
+
+ChatLLMDep = Annotated[LLMClient | None, Depends(get_chat_llm)]
+NO_MODEL = (
+    "No AI model is set up for you. Ask an administrator, or add your own key in "
+    "Settings → AI model."
+)
+
+
+async def _provider(
+    principal_id: uuid.UUID, settings: Settings, org: LLMClient | None
+) -> ChatProvider:
+    async with get_sessionmaker()() as db:
+        principal = await db.get(Principal, principal_id)
+        if principal is None:
+            return ChatProvider("org", org, "Claude")
+        provider = await provider_for(db, principal, settings)
+    if provider.kind == "org":
+        provider.client = org  # the injected client (tests override it)
+    return provider
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4_000)
     conversation_id: uuid.UUID | None = None
@@ -103,11 +133,25 @@ MODEL_LABELS = {
 
 
 @router.get("/models")
-async def chat_models(session: CurrentSession, settings: SettingsDep) -> dict[str, Any]:
-    """The models a person can choose in chat; "auto" is the default."""
+async def chat_models(
+    session: CurrentSession, settings: SettingsDep, org: ChatLLMDep
+) -> dict[str, Any]:
+    """The models a person can choose in chat; "auto" is the default. With a model endpoint
+    (Settings → AI model) there is nothing to choose: `models` is empty and `provider` names it."""
+    provider = await _provider(session.principal_uuid, settings, org)
+    models = (
+        []
+        if provider.is_endpoint
+        else [{"id": m, "label": MODEL_LABELS.get(m, m)} for m in settings.chat_models]
+    )
     return {
         "default": "auto",
-        "models": [{"id": m, "label": MODEL_LABELS.get(m, m)} for m in settings.chat_models],
+        "models": models,
+        "provider": {
+            "kind": provider.kind,
+            "label": provider.label,
+            "available": provider.client is not None,
+        },
     }
 
 
@@ -120,12 +164,17 @@ async def chat(
     body: ChatRequest,
     session: CurrentSession,
     settings: SettingsDep,
-    llm: LLMDep,
+    org_llm: ChatLLMDep,
     redis: RedisDep,
     enqueue_task: Annotated[Enqueue, Depends(get_task_enqueue)],
 ) -> StreamingResponse:
     principal_id = session.principal_uuid
-    chosen = None if body.model in (None, "", "auto") else body.model
+    provider = await _provider(principal_id, settings, org_llm)
+    if provider.client is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, NO_MODEL)
+    llm = provider.client
+    # A model endpoint has one model: the picker's choice doesn't apply.
+    chosen = None if body.model in (None, "", "auto") or provider.is_endpoint else body.model
     if chosen is not None and chosen not in settings.chat_models:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown model")
     key = f"chatrate:{principal_id}"
@@ -268,22 +317,32 @@ async def chat(
                         system=light_system_prompt(principal),
                     )
                 else:
+                    tools = (
+                        trim_tools(tools_for(CHAT_TOOLS, connected), situation, bool(attachments))
+                        if provider.tools
+                        else []
+                    )
                     agent = ChatAgent(
                         llm,
                         settings,
-                        trim_tools(tools_for(CHAT_TOOLS, connected), situation, bool(attachments)),
+                        tools,
                         model=chosen,
                         effort=settings.deep_effort
                         if decision.tier == "deep"
                         else settings.chat_effort,
-                        # Haiku can't use the web search/fetch tool versions the agent sends.
-                        web_tools=False if chosen and "haiku" in chosen else None,
+                        # Haiku can't use the web search/fetch tool versions the agent sends;
+                        # a model endpoint has no server-side web tools at all.
+                        web_tools=False
+                        if provider.is_endpoint or (chosen and "haiku" in chosen)
+                        else None,
                     )
                 yield _sse(
                     "route",
                     {
                         "tier": decision.tier,
-                        "model": settings.light_model
+                        "model": provider.label
+                        if provider.is_endpoint
+                        else settings.light_model
                         if decision.tier == "light"
                         else (chosen or settings.anthropic_model),
                     },

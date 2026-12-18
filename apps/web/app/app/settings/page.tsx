@@ -4,11 +4,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Card, useMe, useSession } from "@/components/Authed";
 import { Dialog } from "@/components/Dialog";
 import { CodeConfirmForm, MfaSetupFlow, RecoveryCodes } from "@/components/mfa";
+import { AiKeyField, useAiChoiceForm } from "@/components/admin/ai";
 import {
   api,
   ApiError,
   errorText,
+  type AiTestResult,
   type MfaStatus,
+  type MyAi,
   type Preferences,
   type SourceName,
   type SourceStatus,
@@ -477,6 +480,145 @@ function PasswordCard() {
   );
 }
 
+/** Which AI model chat uses for me: the organisation's Claude, Claude with my key, or an endpoint. */
+function AiModelCard() {
+  const [ai, setAi] = useState<MyAi | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .myAi()
+      .then(setAi)
+      .catch((err) => setError(errorText(err, "Could not load your AI model.")));
+  }, []);
+  return (
+    <Card title="AI model">
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {!ai && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {ai && <AiModelForm ai={ai} onSaved={(saved) => setAi({ ...ai, ...saved })} />}
+    </Card>
+  );
+}
+
+function AiModelForm({ ai, onSaved }: { ai: MyAi; onSaved: (saved: Partial<MyAi>) => void }) {
+  const form = useAiChoiceForm(ai);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [test, setTest] = useState<AiTestResult | "running" | null>(null);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (form.missing) {
+      setMessage({ ok: false, text: form.missing });
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    setTest(null);
+    try {
+      const saved = await api.setMyAi(form.body());
+      form.reset();
+      onSaved(saved);
+      setMessage({ ok: true, text: "Saved. Your next chat message uses it." });
+    } catch (err) {
+      setMessage({ ok: false, text: errorText(err, "Could not change your AI model.") });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runTest = async () => {
+    setTest("running");
+    try {
+      const r = await api.testMyAi();
+      setTest({ ok: r.ok, message: r.label ? `${r.label}: ${r.message}` : r.message });
+    } catch (err) {
+      setTest({ ok: false, message: errorText(err, "Could not test the connection.") });
+    }
+  };
+
+  const options: { value: string; label: string; note?: string; disabled?: boolean }[] = [
+    {
+      value: "org",
+      label: "Organisation Claude",
+      note: ai.org_available ? undefined : "(not configured on this server)",
+      disabled: !ai.org_available,
+    },
+    { value: "anthropic", label: "Claude with my own API key" },
+    ...ai.endpoints.map((e) => ({ value: `endpoint:${e.id}`, label: e.name, note: e.model })),
+  ];
+
+  return (
+    <form onSubmit={save} className="grid max-w-xl gap-4">
+      <p className="text-sm text-slate-500">
+        What answers you in chat. Background work such as meeting notes always uses the organisation&apos;s Claude account.
+      </p>
+      {ai.set_by === "admin" && (
+        <p className="rounded-md border border-line bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          Set by your administrator. You can change it; they can see and change it too.
+        </p>
+      )}
+      {form.provider === "org" && !ai.org_available && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          The organisation&apos;s Claude account isn&apos;t set up on this server, so chat can&apos;t answer you yet. Choose
+          another model below, or ask your administrator.
+        </p>
+      )}
+      <fieldset className="grid gap-1.5">
+        <legend className="sr-only">AI model</legend>
+        {options.map((o) => (
+          <label key={o.value} className={`flex items-start gap-2 text-sm ${o.disabled ? "text-slate-400" : ""}`}>
+            <input
+              type="radio"
+              name="ai-model"
+              value={o.value}
+              checked={form.choice === o.value}
+              disabled={o.disabled}
+              onChange={() => {
+                form.setChoice(o.value);
+                setMessage(null);
+              }}
+              className="mt-1"
+            />
+            <span>
+              {o.label}
+              {o.note && <span className="ml-1 text-xs text-slate-500">{o.note}</span>}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <AiKeyField form={form} anthropicLabel="Your Anthropic API key" endpointHelp="Only if your administrator gave you a key of your own for it." />
+      {message &&
+        (message.ok ? (
+          <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
+            {message.text}
+          </div>
+        ) : (
+          <ErrorBox>{message.text}</ErrorBox>
+        ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" disabled={busy || !form.dirty} className={btn}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void runTest()}
+          disabled={busy || test === "running" || form.dirty}
+          title={form.dirty ? "Save first: the test uses your saved choice" : undefined}
+          className={btn}
+        >
+          {test === "running" ? "Testing…" : "Test connection"}
+        </button>
+      </div>
+      {test && test !== "running" && (
+        <p role="status" className={`text-sm break-words ${test.ok ? "text-emerald-700" : "text-rose-700"}`}>
+          {test.ok ? "✓ " : "✗ "}
+          {test.message}
+        </p>
+      )}
+    </form>
+  );
+}
+
 type SecurityDialog = "setup" | "recovery" | "disable" | null;
 
 /** Two-step verification: status, turn on/off, new recovery codes. */
@@ -761,6 +903,9 @@ export default function SettingsPage() {
       <div className="grid grid-cols-1 gap-6">
         <SecurityCard />
         {me.has_password && <PasswordCard />}
+        <div id="ai-model" className="scroll-mt-6">
+          <AiModelCard />
+        </div>
         <MeetingsCard />
         <Sources />
         {me.microsoft_connected && <PreferencesCard />}

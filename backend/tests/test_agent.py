@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.agent.runtime import ChatAgent, TurnRecord, echo_safe
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.connectors.base import NormalizedItem, PersonRef
 from app.core.config import get_settings
 from app.db.models import AuditLog, ConversationMessage
@@ -221,7 +221,9 @@ async def test_chat_api_streams_and_persists(client, login, db, principal):
     await _seed(db, principal)
     script = _script_search_then_answer(None)
     llm = FakeLLM(script)
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
 
     r = await client.post(
         "/api/v1/chat", json={"message": "What does Acme want?"}, headers={"x-csrf-token": login}

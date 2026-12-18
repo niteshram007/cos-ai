@@ -82,6 +82,40 @@ class AccessGrant(UUIDPk, Timestamps, Base):
     mfa_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     mfa_last_step: Mapped[int | None] = mapped_column(BigInteger)
     mfa_recovery: Mapped[list[str] | None] = mapped_column(JSONB)
+    # The AI model this person's chat uses (app.agent.providers): "org" (the server's Claude
+    # key), "anthropic" (Claude with this person's own key) or "endpoint" (one of the
+    # organisation's OpenAI-compatible endpoints, e.g. a locally hosted model). Set by an admin
+    # (Admin → People) or by the person (Settings → AI model).
+    ai_provider: Mapped[str] = mapped_column(
+        String(16), default="org", server_default="org", nullable=False
+    )
+    ai_endpoint_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ai_endpoints.id", ondelete="SET NULL")
+    )
+    # This person's API key (Claude, or for the endpoint), envelope-encrypted; never returned.
+    ai_api_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    ai_key_hint: Mapped[str | None] = mapped_column(String(8))  # last 4 characters, for display
+    ai_set_by: Mapped[str | None] = mapped_column(String(8))  # admin | user
+
+
+class AIEndpoint(UUIDPk, Timestamps, Base):
+    """An OpenAI-compatible chat endpoint the organisation offers (vLLM, Ollama, LM Studio, a
+    hosted gateway, ...). Managed by admins on the Admin page; people pick one in Settings."""
+
+    __tablename__ = "ai_endpoints"
+
+    name: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    # Base URL up to /v1, e.g. http://10.0.0.5:8000/v1; chat goes to <base>/chat/completions.
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    model: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Shared key for the endpoint (optional; a person's own key wins), envelope-encrypted.
+    api_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    key_hint: Mapped[str | None] = mapped_column(String(8))
+    # Whether the model can call tools (function calling); without it chat answers from
+    # what it is given and can't look up mail, calendar or documents.
+    tools: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
 
 
 class OAuthTokenCache(Timestamps, Base):

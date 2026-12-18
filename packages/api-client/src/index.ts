@@ -69,7 +69,52 @@ export type AccessUser = {
   active_devices: number;
   has_password: boolean;
   mfa_enabled?: boolean;
+  /** Which AI model this person's chat uses (set by them or an administrator). */
+  ai: AiChoice;
 };
+
+/**
+ * Where a person's chat goes: the organisation's Claude account, Claude with their own API key,
+ * or one of the organisation's OpenAI-compatible endpoints. Keys are write-only: only the last
+ * four characters (`key_hint`) ever come back.
+ */
+export type AiProviderKind = "org" | "anthropic" | "endpoint";
+
+export type AiChoice = {
+  provider: AiProviderKind;
+  endpoint_id: string | null;
+  has_key: boolean;
+  key_hint: string | null;
+  set_by: "admin" | "user" | null;
+};
+
+/** `api_key`: a new key; "" removes the stored one; omitted keeps it (changing provider clears it). */
+export type AiChoiceUpdate = { provider: AiProviderKind; endpoint_id?: string | null; api_key?: string };
+
+export type MyAi = AiChoice & {
+  /** The server has an organisation Claude account configured. */
+  org_available: boolean;
+  endpoints: { id: string; name: string; model: string }[];
+};
+
+/** An organisation's OpenAI-compatible model endpoint (vLLM, Ollama, LM Studio, a gateway…). */
+export type AiEndpoint = {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  /** The model can call tools (mail, calendar, documents). */
+  tools: boolean;
+  has_key: boolean;
+  key_hint: string | null;
+};
+
+export type AiEndpointInput = { name: string; base_url: string; model: string; api_key?: string; tools?: boolean };
+
+export type AiTestResult = { ok: boolean; message: string };
+
+/** The model chat uses for me; with an endpoint there's no model to pick in chat. */
+export type ChatProviderInfo = { kind: AiProviderKind; label: string; available: boolean };
 
 export type AuditEvent = {
   id: number;
@@ -1122,7 +1167,17 @@ export const api = {
       { message, conversation_id: conversationId, document_ids: documentIds, client_id: clientId ?? null, model },
       onEvent,
     ),
-  chatModels: () => request<{ default: string; models: { id: string; label: string }[] }>("/api/v1/chat/models"),
+  /** With a model endpoint (`provider.kind` "endpoint") `models` is empty: nothing to choose. */
+  chatModels: () =>
+    request<{ default: string; models: { id: string; label: string }[]; provider?: ChatProviderInfo }>(
+      "/api/v1/chat/models",
+    ),
+
+  // My AI model (Settings → AI model). Changing it needs a recent sign-in.
+  myAi: () => request<MyAi>("/api/v1/me/ai"),
+  setMyAi: (body: AiChoiceUpdate) => request<AiChoice>("/api/v1/me/ai", { method: "PUT", body: JSON.stringify(body) }),
+  testMyAi: () =>
+    request<AiTestResult & { provider: AiProviderKind; label: string }>("/api/v1/me/ai/test", { method: "POST" }),
 
   // Voice input transcribed on the server (devices without speech recognition of their own)
   voice: () => request<{ server_transcription: boolean; max_seconds: number }>("/api/v1/voice"),
@@ -1318,6 +1373,27 @@ export const api = {
   adminApiTokens: () => request<{ tokens: AdminApiToken[] }>("/api/v1/admin/api-tokens"),
   adminRevokeApiToken: (id: string) =>
     request<{ revoked: boolean }>(`/api/v1/admin/api-tokens/${id}`, { method: "DELETE" }),
+  adminAiEndpoints: () => request<{ endpoints: AiEndpoint[] }>("/api/v1/admin/ai-endpoints"),
+  /** 409: the name is taken; 422: the base URL isn't usable (see `detail`). */
+  adminCreateAiEndpoint: (body: AiEndpointInput) =>
+    request<AiEndpoint>("/api/v1/admin/ai-endpoints", { method: "POST", body: JSON.stringify(body) }),
+  /** `api_key`: a new key; "" removes the stored one; omitted keeps it. */
+  adminUpdateAiEndpoint: (id: string, patch: Partial<AiEndpointInput>) =>
+    request<AiEndpoint>(`/api/v1/admin/ai-endpoints/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  /** People who used it go back to the organisation's Claude account. */
+  adminDeleteAiEndpoint: (id: string) =>
+    request<{ deleted: boolean; people_moved_to_org: number }>(`/api/v1/admin/ai-endpoints/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  /** Try a saved endpoint (`endpoint_id`), with any given fields overriding it, or unsaved form values. */
+  adminTestAiEndpoint: (body: { endpoint_id?: string; base_url?: string; model?: string; api_key?: string }) =>
+    request<AiTestResult>("/api/v1/admin/ai-endpoints/test", { method: "POST", body: JSON.stringify(body) }),
+  /** A person's AI model (works before they first sign in); `id` is the access entry's id. */
+  adminSetUserAi: (id: string, body: AiChoiceUpdate) =>
+    request<AiChoice>(`/api/v1/admin/users/${encodeURIComponent(id)}/ai`, { method: "PUT", body: JSON.stringify(body) }),
 
   browserTz,
 };

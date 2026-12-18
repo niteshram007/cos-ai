@@ -93,6 +93,14 @@ def _view(
         "active_devices": devices,
         "has_password": g.password_hash is not None,
         "mfa_enabled": mfa_enabled(g),
+        # AI model (app.agent.providers; set with PUT /admin/users/{id}/ai). Keys never leave.
+        "ai": {
+            "provider": g.ai_provider or "org",
+            "endpoint_id": str(g.ai_endpoint_id) if g.ai_endpoint_id else None,
+            "has_key": g.ai_api_key is not None,
+            "key_hint": g.ai_key_hint,
+            "set_by": g.ai_set_by,
+        },
     }
 
 
@@ -439,10 +447,11 @@ async def usage(
         ):
             person(pid)["background_cost_usd"] += float(spent or 0.0)
 
-    names = {
-        p.id: p
-        for p in await db.scalars(select(Principal).where(Principal.id.in_(list(people))))
-    } if people else {}
+    names = (
+        {p.id: p for p in await db.scalars(select(Principal).where(Principal.id.in_(list(people))))}
+        if people
+        else {}
+    )
     out = []
     for pid, u in people.items():
         p = names.get(pid)

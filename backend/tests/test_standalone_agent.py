@@ -8,7 +8,7 @@ from app.actions.tools import ACTION_TOOLS
 from app.agent.capabilities import MICROSOFT_TOOLS, microsoft_connected, tools_for
 from app.agent.prompts import system_prompt
 from app.agent.tools.memory_tools import MEMORY_TOOLS
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.auth.token_store import TokenCacheStore, get_cipher
 from app.core.config import get_settings
 from tests.test_phase4_actions_redteam import ScriptedLLM
@@ -39,7 +39,9 @@ def test_tools_and_prompt_without_microsoft(principal):
 @pytest.mark.no_microsoft
 async def test_chat_without_microsoft_offers_no_microsoft_tools(client, login):
     llm = ScriptedLLM([([BetaTextBlock(type="text", text="Here is a plan.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat", json={"message": "Plan my week"}, headers={"x-csrf-token": login}
     )

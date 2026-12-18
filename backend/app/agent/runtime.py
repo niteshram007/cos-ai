@@ -45,14 +45,18 @@ _PRE_FALLBACK_DROP = {"thinking", "redacted_thinking", "tool_use", "server_tool_
 
 def api_error_text(exc: anthropic.APIStatusError) -> str:
     """Anthropic's own error message (no secrets in it), or "" when the body has none."""
-    body = exc.body if isinstance(exc.body, dict) else {}
-    err = body.get("error") if isinstance(body.get("error"), dict) else {}
-    return str(err.get("message") or "")
+    body: dict[str, Any] = exc.body if isinstance(exc.body, dict) else {}
+    err = body.get("error")
+    return str(err.get("message") or "") if isinstance(err, dict) else ""
 
 
 def api_error_message(exc: anthropic.APIStatusError) -> str:
     """What the person sees when the AI service refuses a request."""
-    text = api_error_text(exc).lower()
+    raw = api_error_text(exc)
+    text = raw.lower()
+    if text.startswith("model endpoint:"):
+        detail = raw[16:].strip()[:200]
+        return f"The AI model endpoint returned an error ({exc.status_code}): {detail}"
     if "credit balance" in text or "billing" in text:
         return (
             "The AI service is out of credit, so answers are paused. An administrator needs to "

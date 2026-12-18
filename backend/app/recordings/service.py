@@ -776,7 +776,8 @@ def audio_deadline(rec: Recording, tz: ZoneInfo, working_days: int) -> datetime:
     return add_working_days(rec.ended_at or rec.started_at, working_days, tz)
 
 
-# Still being uploaded or transcribed: the audio is needed (the calendar-day backstop still applies).
+# Still being uploaded or transcribed: the audio is needed (the calendar-day backstop still
+# applies).
 _AUDIO_IN_USE = ("recording", "uploaded", "transcribing")
 
 

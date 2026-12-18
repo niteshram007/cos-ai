@@ -667,7 +667,8 @@ async def test_audio_is_deleted_three_working_days_after_the_meeting(
         rec.ended_at = friday
         await db.commit()
         await service.purge_old_audio(db, datetime(2026, 12, 16, 9, 59, tzinfo=timezone.utc))
-        assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at is None
+        rec = await db.get(Recording, uuid.UUID(rid), populate_existing=True)
+        assert rec.audio_deleted_at is None
         await service.purge_old_audio(db, datetime(2026, 12, 16, 10, 1, tzinfo=timezone.utc))
         rec = await db.get(Recording, uuid.UUID(rid), populate_existing=True)
         assert rec.audio_deleted_at is not None and rec.transcript_item_id is not None
@@ -685,7 +686,8 @@ async def test_audio_still_being_transcribed_waits_for_the_backstop(client, logi
         await db.commit()
         # Past the 3 working days, but still in use: kept.
         await service.purge_old_audio(db, datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc))
-        assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at is None
+        rec = await db.get(Recording, uuid.UUID(rid), populate_existing=True)
+        assert rec.audio_deleted_at is None
         # Seven calendar days after it started: deleted whatever its state.
         await service.purge_old_audio(db, datetime(2026, 12, 18, 10, 1, tzinfo=timezone.utc))
         assert (await db.get(Recording, uuid.UUID(rid), populate_existing=True)).audio_deleted_at

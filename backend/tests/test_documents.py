@@ -15,7 +15,7 @@ from sqlalchemy import select
 from app.agent import conversations
 from app.agent.situation import build_situation, situation_text
 from app.agent.tools.registry import ToolContext
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.core.config import get_settings
 from app.db.models import ConversationMessage, Device, Document
 from app.documents.service import DocumentError, classify, extract_text, save_upload
@@ -147,7 +147,9 @@ async def test_chat_attachment_is_read_and_replayed(client, login, db, principal
     llm = ScriptedLLM(
         [([BetaTextBlock(type="text", text="Notice period is 90 days.")], "end_turn")]
     )
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat",
         json={"message": "What's the notice period?", "document_ids": [doc["id"], img["id"]]},

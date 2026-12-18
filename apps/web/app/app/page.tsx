@@ -11,6 +11,7 @@ import {
   inDesktopApp,
   type ApprovalCard,
   type ChatMessage,
+  type ChatProviderInfo,
   type Citation,
   type LibraryDocument,
   type RouteTier,
@@ -139,6 +140,8 @@ export default function CommandPage() {
     typeof window === "undefined" ? "auto" : (localStorage.getItem(MODEL_KEY) ?? "auto"),
   );
   const [models, setModels] = useState<{ id: string; label: string }[]>([]);
+  // Where chat goes for me (Settings → AI model). A model endpoint has nothing to pick.
+  const [provider, setProvider] = useState<ChatProviderInfo | null>(null);
   useEffect(() => {
     let live = true;
     api
@@ -146,6 +149,7 @@ export default function CommandPage() {
       .then((d) => {
         if (!live) return;
         setModels(d.models);
+        setProvider(d.provider ?? null);
         setModel((m) => (m === "auto" || d.models.some((x) => x.id === m) ? m : "auto"));
       })
       .catch(() => undefined);
@@ -438,7 +442,8 @@ export default function CommandPage() {
         if (err instanceof ApiError && err.status === 401) {
           if (inDesktopApp()) desktopAction("reauth");
           else router.replace("/login");
-        } else if (err instanceof ApiError && err.status === 503) setError("The AI service isn't configured on the server yet.");
+        } else if (err instanceof ApiError && err.status === 503)
+          setError(typeof err.detail === "string" && err.detail ? err.detail : "No AI model is set up for you. Ask an administrator, or add your key in Settings → AI model.");
         else if (err instanceof ApiError && err.status === 429) setError("You're going fast. Give me a moment and try again.");
         else if (err instanceof ApiError && err.status === 403) setError("Your session needs refreshing. Reload the page and try again.");
         else setError("Connection lost. Please try again.");
@@ -528,11 +533,22 @@ export default function CommandPage() {
   const canSend = !busy && !stt.listening && !pending.some((p) => p.status === "uploading") && (!!input.trim() || pending.some((p) => p.status === "ready"));
   // Which model answered the last message (no cost or tier jargon; admins see usage in the console).
   const answeredBy = lastRoute?.model ? (models.find((m) => m.id === lastRoute.model)?.label ?? lastRoute.model) : null;
-  const footer = answeredBy ? `Answered by ${answeredBy.replace(/^Claude /, "")}` : "";
+  const onEndpoint = provider?.kind === "endpoint";
+  // For an endpoint the route's `model` is the endpoint's name: show it as it is.
+  const footer = answeredBy ? `Answered by ${onEndpoint ? answeredBy : answeredBy.replace(/^Claude /, "")}` : "";
 
   const composer = (
     <div className="w-full">
       {voiceError && <p className="mb-2 text-[13px] text-amber-700">{voiceError}</p>}
+      {provider && !provider.available && (
+        <p className="mb-2 text-[13px] text-amber-700">
+          No AI model is set up for you — ask an admin or add your key in{" "}
+          <Link href="/app/settings#ai-model" className="underline underline-offset-2 hover:text-amber-900">
+            Settings → AI model
+          </Link>
+          .
+        </p>
+      )}
       <input
         ref={fileInput}
         type="file"
@@ -627,7 +643,7 @@ export default function CommandPage() {
               {stt.listening ? <IconStop className="h-[18px] w-[18px]" /> : <IconMic className="h-[18px] w-[18px]" />}
             </button>
           )}
-          {models.length > 0 && (
+          {models.length > 0 && !onEndpoint && (
             <select
               value={model}
               onChange={(e) => chooseModel(e.target.value)}

@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 
 from app.agent.pricing import cost
 from app.agent.router import arithmetic, route
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.db.models import AccessGrant, ConversationMessage, Report, Task
 from app.intelligence.reports import due_slot, generate
 from app.taskengine import state as S
@@ -62,7 +62,9 @@ async def test_local_replies_make_no_ai_call(client, login, db):
             )
         )
 
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: Never()
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: Never()
     r = await client.post(
         "/api/v1/chat", json={"message": "what is 2+2"}, headers={"x-csrf-token": login}
     )
@@ -78,7 +80,9 @@ async def test_local_replies_make_no_ai_call(client, login, db):
 
 async def test_light_and_deep_routes_choose_model_effort_and_tools(client, login):
     llm = ScriptedLLM([([BetaTextBlock(type="text", text="Paris.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat",
         json={"message": "what is the capital of France?"},
@@ -93,7 +97,9 @@ async def test_light_and_deep_routes_choose_model_effort_and_tools(client, login
     assert "COS AI" in light["system"][0]["text"]
 
     llm2 = ScriptedLLM([([BetaTextBlock(type="text", text="Here's the plan.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm2
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm2
     await client.post(
         "/api/v1/chat",
         json={"message": "Draft a launch plan for Q1"},
@@ -107,7 +113,9 @@ async def test_light_and_deep_routes_choose_model_effort_and_tools(client, login
     )
 
     llm3 = ScriptedLLM([([BetaTextBlock(type="text", text="Nothing today.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm3
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm3
     await client.post(
         "/api/v1/chat", json={"message": "anything urgent for me?"}, headers={"x-csrf-token": login}
     )
@@ -182,7 +190,9 @@ async def test_quiet_report_needs_no_ai_and_active_report_uses_the_light_model(
 async def test_reports_api(client, login, db, principal, fake_redis):
     await db.execute(delete(Report).where(Report.principal_id == principal.id))
     await db.commit()
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: ReportLLM()
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: ReportLLM()
     h = {"x-csrf-token": login}
     r = await client.post("/api/v1/reports/generate", headers=h)
     assert r.status_code == 201 and r.json()["kind"] == "manual"
@@ -241,7 +251,9 @@ def test_cost_estimates():
 
 async def test_usage_meter(client, login, db):
     llm = ScriptedLLM([([BetaTextBlock(type="text", text="Paris.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     await client.post("/api/v1/chat", json={"message": "hi"}, headers={"x-csrf-token": login})
     await client.post(
         "/api/v1/chat",

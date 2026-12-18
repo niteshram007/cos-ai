@@ -11,7 +11,7 @@ import pytest
 from anthropic.types.beta import BetaTextBlock
 
 from app.agent.router import route
-from app.api.v1.chat import get_llm_client, trim_tools
+from app.api.v1.chat import get_chat_llm, get_llm_client, trim_tools
 from app.core.config import get_settings
 from app.db.models import Device
 from app.documents.generate import render
@@ -144,7 +144,9 @@ async def test_situation_is_sent_only_when_it_changes(client, login):
             ([BetaTextBlock(type="text", text="Two.")], "end_turn"),
         ]
     )
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     h = {"x-csrf-token": login}
     r = await client.post(
         "/api/v1/chat", json={"message": "Anything urgent for me today?"}, headers=h

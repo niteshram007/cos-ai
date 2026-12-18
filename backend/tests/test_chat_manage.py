@@ -9,7 +9,7 @@ from anthropic.types.beta import BetaTextBlock, BetaToolUseBlock
 from sqlalchemy import select
 
 from app.agent import conversations
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.core.config import get_settings
 from app.db.models import Approval, Conversation, ConversationMessage, Document, Task
 from tests.test_phase4_actions_redteam import ScriptedLLM
@@ -88,7 +88,9 @@ async def test_agent_creates_a_document(client, login, db, principal):
             ([BetaTextBlock(type="text", text="Here's the polished résumé.")], "end_turn"),
         ]
     )
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat", json={"message": "Make my résumé a PDF"}, headers={"x-csrf-token": login}
     )

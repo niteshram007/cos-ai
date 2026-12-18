@@ -13,7 +13,7 @@ from app.agent import conversations
 from app.agent.followups import report_back
 from app.agent.knowledge import MAX_FACTS, add_fact, knowledge_block, list_facts
 from app.agent.situation import attention_items, build_situation, situation_text
-from app.api.v1.chat import get_llm_client
+from app.api.v1.chat import get_chat_llm, get_llm_client
 from app.db.models import Approval, ConversationMessage, Device, KnowledgeFact, Task
 from app.realtime.bus import mark_online
 from app.taskengine import state as S
@@ -90,7 +90,9 @@ async def test_chat_remembers_and_sees_memory_and_situation(
             ([BetaTextBlock(type="text", text="Noted.")], "end_turn"),
         ]
     )
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     await _device(db, principal)
     r = await client.post(
         "/api/v1/chat", json={"message": "I like bullet points"}, headers={"x-csrf-token": login}
@@ -115,7 +117,9 @@ async def test_chat_remembers_and_sees_memory_and_situation(
 
     # Same conversation, memory changed (the fact was saved): the new memory is sent once...
     llm2 = ScriptedLLM([([BetaTextBlock(type="text", text="Sure.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm2
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm2
     await client.post(
         "/api/v1/chat",
         json={"message": "Summarise my week", "conversation_id": conv_id},
@@ -127,7 +131,9 @@ async def test_chat_remembers_and_sees_memory_and_situation(
 
     # ...and not repeated while it stays the same.
     llm3 = ScriptedLLM([([BetaTextBlock(type="text", text="Done.")], "end_turn")])
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm3
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm3
     await client.post(
         "/api/v1/chat",
         json={"message": "And what about next week for me?", "conversation_id": conv_id},
@@ -161,7 +167,9 @@ async def test_chat_starts_a_task_on_a_device(client, login, db, principal, fake
             ([BetaTextBlock(type="text", text="I've started it on your Laptop.")], "end_turn"),
         ]
     )
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat",
         json={"message": "Draft a project plan on my laptop"},
@@ -193,7 +201,9 @@ async def test_chat_starts_a_task_on_a_device(client, login, db, principal, fake
             ([BetaTextBlock(type="text", text="That device isn't paired.")], "end_turn"),
         ]
     )
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: llm3
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: llm3
     await client.post(
         "/api/v1/chat",
         json={"message": "Start that task on my laptop again"},

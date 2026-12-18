@@ -34,12 +34,14 @@ async def test_metrics_endpoint_counts_webhooks(client):
 
 async def test_chat_rate_limit(client, login, monkeypatch):
     monkeypatch.setattr(get_settings(), "chat_rate_limit_per_10min", 1)
-    from app.api.v1.chat import get_llm_client
+    from app.api.v1.chat import get_chat_llm, get_llm_client
 
     class Never:
         beta = None
 
-    client._transport.app.dependency_overrides[get_llm_client] = lambda: Never()
+    client._transport.app.dependency_overrides[
+        get_llm_client
+    ] = client._transport.app.dependency_overrides[get_chat_llm] = lambda: Never()
     # First request is admitted (it will fail inside the stream, which is fine); second is limited.
     await client.post("/api/v1/chat", json={"message": "hi"}, headers={"x-csrf-token": login})
     r = await client.post("/api/v1/chat", json={"message": "hi"}, headers={"x-csrf-token": login})

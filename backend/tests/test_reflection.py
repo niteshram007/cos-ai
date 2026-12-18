@@ -461,7 +461,9 @@ async def test_chat_turn_is_announced_to_other_devices(client, login, db, princi
     monkeypatch.setattr(chat_api, "publish_user", record)
     await _seed(db, principal)
     llm = ChatLLM(_script_search_then_answer(None))
-    client._transport.app.dependency_overrides[chat_api.get_llm_client] = lambda: llm
+    client._transport.app.dependency_overrides[
+        chat_api.get_llm_client
+    ] = client._transport.app.dependency_overrides[chat_api.get_chat_llm] = lambda: llm
     r = await client.post(
         "/api/v1/chat",
         json={"message": "What does Acme want?", "client_id": "tab-1"},
