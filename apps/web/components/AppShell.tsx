@@ -8,6 +8,8 @@ import { ContextPanel } from "@/components/ContextPanel";
 import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { Menu } from "@/components/Menu";
 import { MICROSOFT, NAV, Sidebar } from "@/components/Sidebar";
+import { MeetingStartPrompt } from "@/components/recorder/MeetingPrompt";
+import { RecorderBar, RecorderProvider } from "@/components/recorder/RecorderProvider";
 import { TaskBar } from "@/components/TaskBar";
 import { Toasts } from "@/components/Toasts";
 import { useWorkspace, WorkspaceProvider } from "@/components/Workspace";
@@ -274,6 +276,8 @@ function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; child
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-canvas">
       <DesktopUpdateBanner />
+      <RecorderBar />
+      <MeetingStartPrompt />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Sidebar: inline on desktop (collapsible), a drawer on narrow screens. */}
         <aside
@@ -352,9 +356,12 @@ function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; child
 export function AppShell({ me, onLogout, children }: { me: Me; onLogout: () => void; children: React.ReactNode }) {
   return (
     <WorkspaceProvider>
-      <Shell me={me} onLogout={onLogout}>
-        {children}
-      </Shell>
+      {/* The browser meeting recorder lives here so a recording survives in-app navigation. */}
+      <RecorderProvider>
+        <Shell me={me} onLogout={onLogout}>
+          {children}
+        </Shell>
+      </RecorderProvider>
     </WorkspaceProvider>
   );
 }

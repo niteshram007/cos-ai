@@ -467,7 +467,7 @@ export type MeetingDetail = MeetingSummary & {
 /** A meeting recorded by the desktop app or uploaded as a file; transcribed on the server. */
 export type Recording = {
   id: string;
-  origin: "desktop" | "upload";
+  origin: "desktop" | "browser" | "upload";
   title: string | null;
   status: "recording" | "uploaded" | "transcribing" | "done" | "failed" | "deleted";
   started_at: string;
@@ -477,6 +477,36 @@ export type Recording = {
   meeting_id: string | null;
   transcript_item_id: string | null;
   error: string | null;
+};
+
+/** A recording made in the browser, uploaded in pieces while it runs (POST /recordings/live). */
+export type LiveRecording = Recording & {
+  /** Largest chunk the server accepts, in bytes. */
+  chunk_max_bytes: number;
+};
+
+/** "What did I miss?" during a live recording: a summary of its last minutes (a server job). */
+export type CatchUpJob = {
+  status: "queued" | "working" | "done" | "failed";
+  summary?: string | null;
+  error?: string | null;
+};
+
+/** Meetings the browser recorder may offer to record as they start (the desktop app records
+ * them by itself). `action` follows the person's recording settings. */
+export type LiveRecordingSchedule = {
+  mode: "auto" | "ask" | "off";
+  /** Ad hoc conversation detection setting (used by the desktop app). */
+  adhoc?: unknown;
+  refresh_seconds: number;
+  meetings: {
+    id: string;
+    title: string | null;
+    start: string;
+    end: string;
+    action: "auto" | "ask" | "skip";
+    external: boolean;
+  }[];
 };
 
 /** The awareness core (backend app.mind): background thoughts and what was noticed. */
@@ -1014,6 +1044,19 @@ async function failure(res: Response): Promise<ApiError> {
 const SIGN_IN_RELOAD_KEY = "cos.signInReloadAt";
 const SIGN_IN_RELOAD_GAP_MS = 60_000;
 let signInCheck: Promise<void> | null = null;
+let signInReloadBlocker: (() => boolean) | null = null;
+
+/**
+ * While `blocked()` returns true, an expired proxy sign-in does not reload the page (the browser
+ * meeting recorder keeps unsent audio in memory; a reload would lose it). Returns an unregister
+ * function.
+ */
+export function blockSignInReload(blocked: () => boolean): () => void {
+  signInReloadBlocker = blocked;
+  return () => {
+    if (signInReloadBlocker === blocked) signInReloadBlocker = null;
+  };
+}
 
 export function recoverProxySignIn(): Promise<void> {
   if (typeof window === "undefined") return Promise.resolve();
@@ -1021,6 +1064,7 @@ export function recoverProxySignIn(): Promise<void> {
     try {
       const probe = await fetch("/api/v1/auth/me", { credentials: "same-origin", redirect: "manual", cache: "no-store" });
       if (probe.type !== "opaqueredirect") return;
+      if (signInReloadBlocker?.()) return;
       let last = 0;
       try {
         last = Number(window.sessionStorage.getItem(SIGN_IN_RELOAD_KEY) ?? 0);
@@ -1226,6 +1270,31 @@ export const api = {
   recordingAudioUrl: (id: string) => `/api/v1/recordings/${id}/audio`,
   deleteRecording: (id: string) =>
     request<{ deleted: boolean }>(`/api/v1/recordings/${id}`, { method: "DELETE" }),
+  /** Start a recording made in this browser; its audio follows in chunks (16 kHz s16le PCM,
+   * interleaved; channel 0 = microphone, channel 1 = meeting sound when `channels` is 2). */
+  startLiveRecording: (body: { started_at: string; title?: string; channels: 1 | 2 }) =>
+    request<LiveRecording>("/api/v1/recordings/live", { method: "POST", body: JSON.stringify(body) }),
+  /** One chunk of raw PCM (numbered 0, 1, 2…). Sending the same `seq` again is harmless. */
+  putLiveRecordingChunk: (id: string, seq: number, data: ArrayBuffer) =>
+    request<{ seq: number; stored: boolean; chunks: number }>(
+      `/api/v1/recordings/live/${encodeURIComponent(id)}/chunks/${seq}`,
+      { method: "PUT", body: data, headers: { "Content-Type": "application/octet-stream" } },
+    ),
+  /** All chunks are sent: the server assembles the audio and transcribes it. */
+  completeLiveRecording: (id: string, chunkCount: number, endedAt: string) =>
+    request<Recording>(`/api/v1/recordings/live/${encodeURIComponent(id)}/complete`, {
+      method: "POST",
+      body: JSON.stringify({ chunk_count: chunkCount, ended_at: endedAt }),
+    }),
+  /** Summarise the last `minutes` (1–15) of a live recording; poll liveCatchUpStatus with the job id. */
+  liveCatchUp: (id: string, minutes: number) =>
+    request<{ job_id: string }>(`/api/v1/recordings/live/${encodeURIComponent(id)}/catch-up`, {
+      method: "POST",
+      body: JSON.stringify({ minutes }),
+    }),
+  liveCatchUpStatus: (jobId: string) => request<CatchUpJob>(`/api/v1/recordings/live/catch-up/${encodeURIComponent(jobId)}`),
+  /** Meetings starting soon, for the browser's "‹meeting› is starting — Record" prompt. */
+  liveRecordingSchedule: () => request<LiveRecordingSchedule>("/api/v1/recordings/live/schedule"),
   uploadRecording: (file: File, title?: string) => {
     const form = new FormData();
     form.append("file", file);

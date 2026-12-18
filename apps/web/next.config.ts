@@ -11,8 +11,9 @@ const securityHeaders = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  // Microphone only for this site (voice input in the chat); camera and location stay off.
-  { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=()" },
+  // Microphone and screen/tab sharing only for this site (voice input in the chat, the browser
+  // meeting recorder); camera and location stay off.
+  { key: "Permissions-Policy", value: "camera=(), microphone=(self), display-capture=(self), geolocation=()" },
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 ];
 

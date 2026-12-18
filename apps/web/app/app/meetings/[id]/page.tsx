@@ -411,7 +411,7 @@ function Transcripts({ m, focus, onDeleted }: { m: MeetingDetail; focus: number 
         <p className="text-sm text-slate-500">
           {m.transcript_status === "pending"
             ? "The Teams transcript isn't available yet."
-            : "No transcript for this meeting. Record it with the desktop app, or upload a recording from the Meetings page."}
+            : "No transcript for this meeting. Record it from the Meetings page (in the desktop app or this browser), or upload a recording there."}
         </p>
       </Card>
     );

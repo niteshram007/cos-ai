@@ -4,9 +4,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { ErrorBox, btn, btnPrimary } from "@cos/ui";
 import { api, errorText, inDesktopApp, type MeetingSummary, type SharedReportSummary } from "@cos/api-client";
 import { IconChevronLeft, IconChevronRight, IconMic, IconToday, IconUpload } from "@/components/icons";
+import { RecordDialog } from "@/components/recorder/RecordDialog";
+import { useRecorder } from "@/components/recorder/RecorderProvider";
+import { recorderSupport, type RecorderSupport } from "@/lib/recorder/engine";
 import { DayAgenda, WeekGrid } from "./_components/Calendar";
 import { Peek } from "./_components/Peek";
-import { buildEntries, type Entry } from "./_lib/entries";
+import { buildEntries, entryTitle, isCancelled, type Entry } from "./_lib/entries";
 import { addDays, rangeLabel, startOfDay, step, visibleDays, type View } from "./_lib/time";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -39,33 +42,62 @@ function useNow(): Date {
   return now;
 }
 
-/** In the desktop app: record this computer's microphone and meeting audio. The shell intercepts
- * the navigation to /__desktop/record and starts the recorder. Known only after hydration (the
- * server snapshot says "not the desktop app"), so the first render matches the server's. */
-function RecordButton() {
+/** Record a meeting. In the desktop app: this computer's microphone and meeting audio (the shell
+ * intercepts the navigation to /__desktop/record and starts its recorder). In a browser: the
+ * in-browser recorder (a shared meeting tab + the microphone, or the microphone only), which keeps
+ * running across pages (RecorderProvider in the app shell). Both are known only after hydration
+ * (the server snapshot says "neither"), so the first render matches the server's. */
+function RecordButton({ suggestedTitle }: { suggestedTitle: string | null }) {
   const desktop = useSyncExternalStore(
     () => () => undefined,
     () => inDesktopApp(),
     () => false,
   );
-  if (!desktop) return null;
+  const support = useSyncExternalStore<RecorderSupport>(
+    () => () => undefined,
+    () => recorderSupport(),
+    () => "none",
+  );
+  const { state } = useRecorder();
+  const [dialog, setDialog] = useState(false);
+  const icon = (
+    <span aria-hidden="true" className="relative flex h-4 w-4 items-center justify-center">
+      <IconMic className="h-4 w-4" />
+      <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-rose-500 ring-1 ring-slate-900" />
+    </span>
+  );
+  if (desktop)
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          // A real navigation on purpose: the desktop shell intercepts it (it is not a page).
+          // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+          window.location.href = "/__desktop/record";
+        }}
+        className={`${btnPrimary} inline-flex items-center gap-1.5`}
+        title="Record this computer's microphone and meeting audio. Stop from the recording bar or the tray."
+      >
+        {icon}
+        Record meeting
+      </button>
+    );
+  if (support === "none") return null;
+  const busy = state.phase === "starting" || state.phase === "recording" || state.phase === "stopping";
   return (
-    <button
-      type="button"
-      onClick={() => {
-        // A real navigation on purpose: the desktop shell intercepts it (it is not a page).
-        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-        window.location.href = "/__desktop/record";
-      }}
-      className={`${btnPrimary} inline-flex items-center gap-1.5`}
-      title="Record this computer's microphone and meeting audio. Stop from the recording bar or the tray."
-    >
-      <span aria-hidden="true" className="relative flex h-4 w-4 items-center justify-center">
-        <IconMic className="h-4 w-4" />
-        <span className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-rose-500 ring-1 ring-slate-900" />
-      </span>
-      Record meeting
-    </button>
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => setDialog(true)}
+        className={`${btnPrimary} inline-flex items-center gap-1.5`}
+        title={busy ? "A recording is running: stop it from the bar at the top." : "Record a meeting in this browser"}
+      >
+        {icon}
+        {busy ? "Recording…" : "Record meeting"}
+      </button>
+      {dialog && <RecordDialog support={support} suggestedTitle={suggestedTitle} onClose={() => setDialog(false)} />}
+    </>
   );
 }
 
@@ -179,6 +211,10 @@ export default function MeetingsPage() {
   };
 
   const emptyText = effective === "day" ? "No meetings on this day" : "No meetings this week";
+  // A meeting happening now (or starting within 10 minutes) names the recording.
+  const soon = now.getTime() + 10 * 60_000;
+  const current = entries.find((e) => !e.allDay && !isCancelled(e) && e.start.getTime() <= soon && e.end > now);
+  const suggestedTitle = current ? entryTitle(current) : null;
 
   return (
     <>
@@ -189,7 +225,7 @@ export default function MeetingsPage() {
         <div className="mr-auto min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Meetings</h1>
         </div>
-        <RecordButton />
+        <RecordButton suggestedTitle={suggestedTitle === "(no title)" ? null : suggestedTitle} />
         <UploadRecording onUploaded={() => setReload((n) => n + 1)} />
       </div>
 
