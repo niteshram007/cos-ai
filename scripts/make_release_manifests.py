@@ -116,6 +116,11 @@ def updater_manifest(
         ("windows-aarch64", ("msi", "aarch64"), "msi"),
         ("linux-x86_64", ("appimage", "x86_64"), "appimage"),
         ("linux-aarch64", ("appimage", "aarch64"), "appimage"),
+        # .deb installs look up `linux-x86_64-deb` first (tauri-plugin-updater 2.x installs it
+        # with dpkg after asking for an administrator password); without it they'd be handed
+        # the AppImage and fail.
+        ("linux-x86_64", ("deb", "x86_64"), "deb"),
+        ("linux-aarch64", ("deb", "aarch64"), "deb"),
     ]
     for key, which, installer in plan:
         asset = found.get(which)

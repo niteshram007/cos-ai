@@ -5,7 +5,6 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 
 import { confirmDialog, h } from "./dom";
 
-export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 let busy = false;
 

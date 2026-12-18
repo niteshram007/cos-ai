@@ -64,6 +64,8 @@ pub enum DesktopAction {
     Record,
     /// Stop that recording and send it for transcription.
     RecordStop,
+    /// Download the new version, replace the installed app and restart (the page's update banner).
+    Update,
 }
 
 impl DesktopAction {
@@ -75,6 +77,7 @@ impl DesktopAction {
             "activity" => Some(Self::Activity),
             "record" => Some(Self::Record),
             "record-stop" => Some(Self::RecordStop),
+            "update" => Some(Self::Update),
             _ => None,
         }
     }
@@ -82,7 +85,9 @@ impl DesktopAction {
     /// Route in the local UI (the controls panel, or the main window as a fallback).
     fn route(self) -> &'static str {
         match self {
-            Self::Reauth | Self::Controls | Self::Record | Self::RecordStop => "home",
+            Self::Reauth | Self::Controls | Self::Record | Self::RecordStop | Self::Update => {
+                "home"
+            }
             Self::Permissions => "permissions",
             Self::Activity => "activity",
         }
@@ -405,6 +410,7 @@ fn run_action(app: &AppHandle, action: DesktopAction) {
         // Reports the outcome as a notification (and the runtime shows its recording banner).
         DesktopAction::Record => runtime::recording_async(app, true),
         DesktopAction::RecordStop => runtime::recording_async(app, false),
+        DesktopAction::Update => crate::updates::update_now(app, true),
         other => {
             // Off the webview callback: window changes from inside it can re-enter the webview.
             let app = app.clone();
@@ -720,6 +726,7 @@ mod tests {
         );
         assert_eq!(nav("https://172.16.5.123/__desktop/activity"), Nav::Action(DesktopAction::Activity));
         assert_eq!(nav("https://172.16.5.123/__desktop/record"), Nav::Action(DesktopAction::Record));
+        assert_eq!(nav("https://172.16.5.123/__desktop/update"), Nav::Action(DesktopAction::Update));
         assert_eq!(
             nav("https://172.16.5.123/__desktop/record-stop"),
             Nav::Action(DesktopAction::RecordStop)

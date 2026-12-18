@@ -20,12 +20,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let separator = PredefinedMenuItem::separator(app)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let separator3 = PredefinedMenuItem::separator(app)?;
+    let update = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &workspace, &open, &separator, &record, &record_stop, &record_discard, &separator2,
-            &stop, &resume, &separator3, &quit,
+            &stop, &resume, &separator3, &update, &quit,
         ],
     )?;
 
@@ -44,6 +45,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "record_start" => runtime::recording_async(app, true),
             "record_stop" => runtime::recording_async(app, false),
             "record_discard" => runtime::discard_recording(app),
+            "update" => crate::updates::update_now(app, false),
             "quit" => {
                 runtime::shutdown(app);
                 app.exit(0);

@@ -7,7 +7,6 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { runtime, shell, type Status } from "./api";
 import { clear, h, orb, setOrbState } from "./dom";
 import { panel, type Ctx, type Route, type View } from "./shared";
-import { checkForUpdates, UPDATE_INTERVAL_MS } from "./updates";
 import { aboutView } from "./views/about";
 import { activityView } from "./views/activity";
 import { homeView } from "./views/home";
@@ -190,12 +189,8 @@ async function boot() {
   };
   window.setTimeout(poll, STATUS_POLL_MS);
 
-  // Updates: once shortly after launch, then every 6 hours. Never installs without asking. The
-  // controls window does this (it lives as long as the app); the panel would only ask twice.
-  if (!inPanel) {
-    window.setTimeout(() => void checkForUpdates({ quiet: true }), 10_000);
-    window.setInterval(() => void checkForUpdates({ quiet: true }), UPDATE_INTERVAL_MS);
-  }
+  // Background update checks now run in the shell (src-tauri/src/updates.rs: a notification,
+  // then "Update now" in the workspace or the tray). About → Check for updates still works here.
 }
 
 void boot();

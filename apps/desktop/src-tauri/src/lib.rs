@@ -11,6 +11,7 @@ mod banner;
 mod prompt;
 mod runtime;
 mod tray;
+mod updates;
 mod workspace;
 
 use std::sync::Mutex;
@@ -226,6 +227,7 @@ pub fn run() {
         .manage(PendingPair::default())
         .manage(workspace::WorkspaceState::default())
         .manage(prompt::PromptState::default())
+        .manage(updates::UpdateState::default())
         .invoke_handler(tauri::generate_handler![
             runtime_info,
             runtime_call,
@@ -304,6 +306,7 @@ pub fn run() {
             // the workspace and an unpaired one shows the sign-in screen (workspace.rs).
             workspace::launch_fallback(&handle);
             runtime::start(handle.clone());
+            updates::start(handle.clone());
             runtime::watch_computer_control(handle);
             Ok(())
         })
