@@ -149,6 +149,20 @@ class Settings(BaseSettings):
     # 33 minutes per hour of audio (small: ~9) with a peak of ~2.2 GB, inside the transcriber's
     # 3 GB cap. Set STT_MODEL=small to go back to the faster, less accurate model.
     stt_model: str = "large-v3-turbo"
+    # Uploaded audio/video files use this faster model (~9 minutes per hour of audio on 2 vCPUs)
+    # so a long file doesn't hold the single transcriber for half its length. Empty = STT_MODEL.
+    # The transcriber keeps one model in memory at a time: switching between the two (an upload
+    # after a meeting) unloads one and loads the other, a few seconds.
+    stt_upload_model: str | None = "small"
+    # Desktop recordings are transcribed while they are recorded: every ~STT_LIVE_WINDOW_SECONDS
+    # of uploaded audio becomes one job on the transcribe queue (large-v3-turbo runs at ~0.55x
+    # real time, so it keeps up), cut at the quietest moment of the window's last
+    # STT_LIVE_CUT_SEARCH_SECONDS so no word is split. On complete only the rest is transcribed,
+    # so a 1-hour meeting's transcript is ready ~2-5 minutes after it ends instead of ~35.
+    # false = transcribe everything after the recording ends, as before.
+    stt_live: bool = True
+    stt_live_window_seconds: int = Field(default=240, ge=30, le=1200)
+    stt_live_cut_search_seconds: int = Field(default=10, ge=1, le=60)
     stt_compute_type: str = "int8"
     stt_threads: int = 2
     stt_language: str | None = None  # None = detect
@@ -167,6 +181,7 @@ class Settings(BaseSettings):
     auto_record_external_ask: bool = True
     # Never offer to record meetings whose title contains one of these (case-insensitive).
     auto_record_skip_keywords: CsvList = Field(default_factory=list)
+    # Longest recording, and how much of an uploaded file is transcribed (the rest is ignored).
     recording_max_seconds: int = 4 * 60 * 60
     # Raw audio is deleted this many working days (Monday to Friday, in the person's timezone)
     # after the recording ended; transcripts and notes stay and follow retention_days like every

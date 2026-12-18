@@ -1,14 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { usePathname } from "next/navigation";
 import type { Me } from "@cos/api-client";
 
 /**
- * The web app for administrators: people, AI models, AI usage and API access. The assistant itself
- * (chat, meetings, commitments) is used in the desktop app; in a browser, every other page
- * leads here.
+ * Administration in a browser: people, AI models, AI usage and API access. The rest of the app
+ * (chat, meetings, commitments) works in the browser too; "Back to workspace" leads there.
  */
 const SECTIONS = [
   { href: "/app/admin", label: "People" },
@@ -23,11 +21,6 @@ export function inAdminConsole(path: string): boolean {
 
 export function AdminConsole({ me, onLogout, children }: { me: Me; onLogout: () => void; children: React.ReactNode }) {
   const pathname = usePathname() ?? "";
-  const router = useRouter();
-  const inside = inAdminConsole(pathname);
-  useEffect(() => {
-    if (!inside) router.replace("/app/admin");
-  }, [inside, router]);
 
   const active = (href: string) => (href === "/app/admin" ? pathname === href : pathname.startsWith(href));
   return (
@@ -38,6 +31,12 @@ export function AdminConsole({ me, onLogout, children }: { me: Me; onLogout: () 
           <span className="ml-2 rounded border border-line px-1.5 py-px text-[11px] font-medium text-slate-500">Admin</span>
         </div>
         <nav aria-label="Administration" className="flex-1 space-y-px p-3">
+          <Link
+            href="/app"
+            className="mb-2 block rounded-md px-3 py-2 text-[14px] text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+          >
+            ← Back to workspace
+          </Link>
           {SECTIONS.map((s) => (
             <Link
               key={s.href}

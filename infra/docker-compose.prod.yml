@@ -122,6 +122,10 @@ services:
   # One recording at a time, capped so the live app keeps its CPU: on 2 vCPUs "large-v3-turbo"
   # needs ~33 minutes per hour of audio and peaks at ~2.2 GB, inside the 3 GB cap
   # (spikes/stt/results/2026-12-08-server.json). Recordings over ~2 h get close to the cap.
+  # Desktop recordings are transcribed while they run (a ~4-minute window every ~4 minutes, so
+  # during meetings this service is busy about half the time); uploads use "small" (~9 min per
+  # hour). One model is in memory at a time. A worker process is replaced after 100 tasks (live
+  # windows are many small tasks; each replacement reloads the model, a few seconds).
   transcriber:
     <<: *backend
     build: { context: ../backend, target: transcriber }
@@ -132,7 +136,7 @@ services:
     command:
       [
         "celery", "-A", "app.workers.celery_app", "worker", "-Q", "transcribe",
-        "--concurrency", "1", "--loglevel", "INFO", "--max-tasks-per-child", "20",
+        "--concurrency", "1", "--loglevel", "INFO", "--max-tasks-per-child", "100",
         "-n", "transcriber@%h",
       ]
     volumes:
