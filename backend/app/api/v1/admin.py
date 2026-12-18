@@ -159,6 +159,9 @@ class InviteIn(BaseModel):
     note: str | None = Field(default=None, max_length=300)
     # Initial password for password sign-in (the admin shares it; the user changes it).
     password: str | None = Field(default=None, max_length=128)
+    # Their AI model from the start (same shape as PUT /admin/users/{id}/ai): their own Claude
+    # key, an organisation endpoint, or their own endpoint. Absent = organisation Claude.
+    ai: dict[str, Any] | None = None
 
 
 def _hash_or_422(password: str, email: str | None = None) -> str:
@@ -166,6 +169,32 @@ def _hash_or_422(password: str, email: str | None = None) -> str:
         return hash_password(password, email=email)
     except WeakPassword as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"password: {exc}") from exc
+
+
+async def _ai_choice_or_422(raw: dict[str, Any] | None) -> Any:
+    """Validate an invite's AI choice before anything is created (a Claude key must work)."""
+    if not raw or raw.get("provider") in (None, "org"):
+        return None
+    from pydantic import ValidationError
+
+    from app.agent.providers import verify_claude_key
+    from app.api.v1.ai_settings import AIChoice, _custom_or_422
+
+    try:
+        choice = AIChoice.model_validate(raw)
+    except ValidationError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "AI model: invalid choice"
+        ) from exc
+    key = (choice.api_key or "").strip()
+    if choice.provider == "anthropic":
+        if not key:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "enter their Claude API key")
+        if problem := await verify_claude_key(key):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
+    if choice.provider == "custom":
+        _custom_or_422(choice)
+    return choice
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)
@@ -177,12 +206,17 @@ async def invite(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid email address")
     if await db.scalar(select(AccessGrant.id).where(AccessGrant.email == email)):
         raise HTTPException(status.HTTP_409_CONFLICT, "this person already has an access entry")
+    ai_choice = await _ai_choice_or_422(body.ai)
     grant = new_grant(email, body.role, body.note, admin)
     if body.password:
         grant.password_hash = _hash_or_422(body.password, grant.email)
         grant.password_changed_at = func.now()
     db.add(grant)
     await db.flush()
+    if ai_choice is not None:
+        from app.api.v1.ai_settings import _apply
+
+        await _apply(db, grant, ai_choice, "admin")
     await write_audit(
         db,
         action="admin.access_invited",
@@ -190,7 +224,11 @@ async def invite(
         actor_id=str(admin.id),
         principal_id=admin.id,
         target=email,
-        details={"role": body.role, "password_set": bool(body.password)},
+        details={
+            "role": body.role,
+            "password_set": bool(body.password),
+            "ai_provider": ai_choice.provider if ai_choice is not None else "org",
+        },
     )
     await db.commit()
     await db.refresh(grant)

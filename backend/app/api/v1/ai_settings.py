@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 import anthropic
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
@@ -40,8 +40,8 @@ from app.agent.providers import (
     seal_key,
     verify_claude_key,
 )
-from app.api.deps import CurrentSession, DbDep, RecentAuth, SettingsDep
-from app.api.v1.admin import AdminDep, AdminStepUp
+from app.api.deps import CurrentSession, DbDep, SettingsDep
+from app.api.v1.admin import AdminDep
 from app.audit.writer import write_audit
 from app.db.models import AccessGrant, AIEndpoint, Principal
 
@@ -111,7 +111,7 @@ async def list_endpoints(admin: AdminDep, db: DbDep) -> dict[str, Any]:
 
 
 @admin_router.post("/ai-endpoints", status_code=status.HTTP_201_CREATED)
-async def create_endpoint(body: EndpointIn, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+async def create_endpoint(body: EndpointIn, admin: AdminDep, db: DbDep) -> dict[str, Any]:
     name = body.name.strip()
     if await db.scalar(select(AIEndpoint.id).where(AIEndpoint.name == name)):
         raise HTTPException(status.HTTP_409_CONFLICT, "an endpoint with this name exists")
@@ -141,7 +141,7 @@ async def create_endpoint(body: EndpointIn, admin: AdminStepUp, db: DbDep) -> di
 
 @admin_router.patch("/ai-endpoints/{endpoint_id}")
 async def update_endpoint(
-    endpoint_id: uuid.UUID, body: EndpointPatch, admin: AdminStepUp, db: DbDep
+    endpoint_id: uuid.UUID, body: EndpointPatch, admin: AdminDep, db: DbDep
 ) -> dict[str, Any]:
     endpoint = await db.get(AIEndpoint, endpoint_id)
     if endpoint is None:
@@ -180,7 +180,7 @@ async def update_endpoint(
 
 
 @admin_router.delete("/ai-endpoints/{endpoint_id}")
-async def delete_endpoint(endpoint_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+async def delete_endpoint(endpoint_id: uuid.UUID, admin: AdminDep, db: DbDep) -> dict[str, Any]:
     endpoint = await db.get(AIEndpoint, endpoint_id)
     if endpoint is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
@@ -281,7 +281,7 @@ async def _apply(db: DbDep, grant: AccessGrant, body: AIChoice, by: str) -> None
 
 @admin_router.put("/users/{grant_id}/ai")
 async def set_user_ai(
-    grant_id: uuid.UUID, body: AIChoice, admin: AdminStepUp, db: DbDep
+    grant_id: uuid.UUID, body: AIChoice, admin: AdminDep, db: DbDep
 ) -> dict[str, Any]:
     grant = await db.get(AccessGrant, grant_id)
     if grant is None:
@@ -329,18 +329,57 @@ async def my_ai(session: CurrentSession, db: DbDep, settings: SettingsDep) -> di
 REQUEST_CONTEXT = "ai-request-key:{}"
 
 
+def is_admin(principal: Principal, grant: AccessGrant) -> bool:
+    return principal.role == "admin" and grant.role == "admin" and grant.status == "active"
+
+
 @me_router.put("/ai", status_code=status.HTTP_202_ACCEPTED)
 async def request_my_ai(
     body: AIChoice,
     session: CurrentSession,
-    _recent: RecentAuth,
     db: DbDep,
+    response: Response,
 ) -> dict[str, Any]:
     """Ask for a different AI model. Nothing changes until an admin approves it (Admin → People);
     a newer request replaces an older one. Claude keys must be real (checked with Anthropic);
-    for your own endpoint any address, model and key are accepted."""
+    for your own endpoint any address, model and key are accepted. Admins' own changes apply
+    at once (200, `applied: true`): they could set them on the People page anyway.
+
+    No "confirm it's you" step: a person's change only takes effect once an admin approves it,
+    and the key is never shown back."""
     principal, grant = await _my_grant(db, session)
     key = (body.api_key or "").strip()
+    if is_admin(principal, grant):
+        if body.provider == "anthropic" and key and (problem := await verify_claude_key(key)):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
+        same_target = (
+            body.provider == grant.ai_provider
+            and (body.endpoint_id is None or body.endpoint_id == grant.ai_endpoint_id)
+            and (
+                body.provider != "custom"
+                or (grant.ai_custom or {}).get("base_url") == _url_or_422(body.base_url or "")
+            )
+        )
+        # A stored key only follows the same provider and address; otherwise it is dropped,
+        # so a Claude key is never sent to a local server.
+        choice = body.model_copy(update={"api_key": key or (None if same_target else "")})
+        await _apply(db, grant, choice, "user")
+        grant.ai_request, grant.ai_request_key = None, None
+        await write_audit(
+            db,
+            action="ai_model_changed",
+            actor_type="user",
+            actor_id=str(principal.id),
+            principal_id=principal.id,
+            details={
+                "provider": body.provider,
+                "endpoint_id": str(body.endpoint_id) if body.endpoint_id else None,
+                "base_url": (grant.ai_custom or {}).get("base_url"),
+            },
+        )
+        await db.commit()
+        response.status_code = status.HTTP_200_OK
+        return {**ai_view(grant), "applied": True}
     request: dict[str, Any] = {
         "provider": body.provider,
         "endpoint_id": None,
@@ -375,7 +414,7 @@ async def request_my_ai(
         details={k: v for k, v in request.items() if k not in ("key_hint",)},
     )
     await db.commit()
-    return ai_view(grant)
+    return {**ai_view(grant), "applied": False}
 
 
 @me_router.delete("/ai/request")
@@ -411,7 +450,7 @@ def _requested(grant: AccessGrant) -> tuple[AIChoice, str | None]:
 
 
 @admin_router.post("/users/{grant_id}/ai/approve")
-async def approve_user_ai(grant_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+async def approve_user_ai(grant_id: uuid.UUID, admin: AdminDep, db: DbDep) -> dict[str, Any]:
     grant = await db.get(AccessGrant, grant_id)
     if grant is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
@@ -433,7 +472,7 @@ async def approve_user_ai(grant_id: uuid.UUID, admin: AdminStepUp, db: DbDep) ->
 
 
 @admin_router.post("/users/{grant_id}/ai/reject")
-async def reject_user_ai(grant_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+async def reject_user_ai(grant_id: uuid.UUID, admin: AdminDep, db: DbDep) -> dict[str, Any]:
     grant = await db.get(AccessGrant, grant_id)
     if grant is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")

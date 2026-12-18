@@ -1,10 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, errorText, type AccessRole, type AccessUser, type AiEndpoint, type AuditEvent } from "@cos/api-client";
+import {
+  api,
+  errorText,
+  type AccessRole,
+  type AccessUser,
+  type AiChoice,
+  type AiEndpoint,
+  type AuditEvent,
+} from "@cos/api-client";
 import { Badge, Card, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
 import { useMe } from "@/components/Authed";
-import { PersonAiDialog, aiLabel, requestLabel } from "@/components/admin/ai";
+import { AiCustomFields, AiKeyField, PersonAiDialog, aiLabel, requestLabel, useAiChoiceForm } from "@/components/admin/ai";
 
 const STATUS_TONE = { active: "good", invited: "info", suspended: "bad" } as const;
 
@@ -20,6 +28,7 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.ai_request_approved": "Approved an AI model request",
   "admin.ai_request_rejected": "Rejected an AI model request",
   ai_model_set: "Changed their AI model",
+  ai_model_changed: "Changed their AI model",
   ai_model_requested: "Asked for a different AI model",
   ai_model_request_cancelled: "Withdrew their AI model request",
   "auth.mfa_enabled": "Turned on two-step verification",
@@ -32,6 +41,16 @@ const ACTION_LABELS: Record<string, string> = {
   "task.stop_all": "Stopped all tasks",
 };
 
+const NO_AI: AiChoice = {
+  provider: "org",
+  endpoint_id: null,
+  custom: null,
+  has_key: false,
+  key_hint: null,
+  set_by: null,
+  request: null,
+};
+
 function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<AccessRole>("member");
@@ -39,21 +58,44 @@ function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Their AI model from the start: organisation Claude, their own Claude key, an organisation
+  // endpoint, or their own endpoint.
+  const ai = useAiChoiceForm(NO_AI);
+  const [endpoints, setEndpoints] = useState<AiEndpoint[]>([]);
+  useEffect(() => {
+    api
+      .adminAiEndpoints()
+      .then((r) => setEndpoints(r.endpoints))
+      .catch(() => setEndpoints([]));
+  }, []);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (ai.missing) {
+      setError(ai.missing);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      const u = await api.inviteUser({ email, role, note: note.trim() || null, password: password || null });
+      const u = await api.inviteUser({
+        email,
+        role,
+        note: note.trim() || null,
+        password: password || null,
+        ai: ai.provider === "org" ? null : ai.body(),
+      });
       setEmail("");
       setNote("");
       setPassword("");
       setRole("member");
+      ai.setChoice("org");
       onDone(u);
     } catch (err) {
       setError(errorText(err, "Could not add this person."));
     } finally {
+      // Keys are never kept in the page.
+      ai.setKey("");
       setBusy(false);
     }
   };
@@ -95,6 +137,28 @@ function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
             className={input}
           />
         </label>
+        <div className="grid gap-3 rounded-md border border-line p-3 sm:col-span-2">
+          <label className="text-sm">
+            <span className="mb-1 block text-slate-600 dark:text-slate-300">AI model</span>
+            <select value={ai.choice} onChange={(e) => ai.setChoice(e.target.value)} className={input}>
+              <option value="org">Organisation Claude</option>
+              <option value="anthropic">Claude with their own API key</option>
+              {endpoints.map((ep) => (
+                <option key={ep.id} value={`endpoint:${ep.id}`}>
+                  {ep.name} ({ep.model})
+                </option>
+              ))}
+              <option value="custom">Their own endpoint (local LLM)</option>
+            </select>
+          </label>
+          <AiCustomFields form={ai} />
+          <AiKeyField
+            form={ai}
+            anthropicLabel="Their Claude API key"
+            anthropicHelp="Checked with Anthropic before the person is added. Stored encrypted."
+            endpointHelp="Only if they have a key of their own for this endpoint; otherwise the shared key is used."
+          />
+        </div>
         <label className="text-sm sm:col-span-2">
           <span className="mb-1 block text-slate-600 dark:text-slate-300">Note (optional)</span>
           <input

@@ -1198,13 +1198,13 @@ export const api = {
       "/api/v1/chat/models",
     ),
 
-  // My AI model (Settings → AI model). A change is a request an administrator approves; the
-  // current model keeps working meanwhile. Asking needs a recent sign-in. 422 `detail` says why a
-  // Claude key was refused (it is checked with Anthropic).
+  // My AI model (Settings → AI model). A person's change is a request an administrator approves;
+  // the current model keeps working meanwhile. An admin's own change applies at once
+  // (`applied: true`). 422 `detail` says why a Claude key was refused (checked with Anthropic).
   myAi: () => request<MyAi>("/api/v1/me/ai"),
   /** Replaces any earlier request. */
   requestMyAi: (body: AiChoiceUpdate) =>
-    request<AiChoice>("/api/v1/me/ai", { method: "PUT", body: JSON.stringify(body) }),
+    request<AiChoice & { applied: boolean }>("/api/v1/me/ai", { method: "PUT", body: JSON.stringify(body) }),
   withdrawMyAiRequest: () => request<AiChoice>("/api/v1/me/ai/request", { method: "DELETE" }),
   /** Tries the current (approved) model. */
   testMyAi: () =>
@@ -1386,7 +1386,14 @@ export const api = {
 
   // Admin
   adminUsers: () => request<{ users: AccessUser[]; me: string }>("/api/v1/admin/users"),
-  inviteUser: (body: { email: string; role: AccessRole; note?: string | null; password?: string | null }) =>
+  /** `ai`: their AI model from the start (a Claude key is checked with Anthropic; 422 says why). */
+  inviteUser: (body: {
+    email: string;
+    role: AccessRole;
+    note?: string | null;
+    password?: string | null;
+    ai?: AiChoiceUpdate | null;
+  }) =>
     request<AccessUser>("/api/v1/admin/users", { method: "POST", body: JSON.stringify(body) }),
   updateUser: (
     id: string,

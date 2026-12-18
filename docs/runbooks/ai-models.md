@@ -39,6 +39,12 @@ approves it in Admin → People (badge "Pending AI request", dialog: Test reques
 - `PUT /me/ai` (202) records it, `DELETE /me/ai/request` withdraws it; `POST /admin/users/{id}/ai/approve |
   reject | test-request`. Audit: `ai_model_requested`, `ai_model_request_cancelled`,
   `admin.ai_request_approved`, `admin.ai_request_rejected`. Admins can still set a model directly.
+- **Admins' own change applies at once** (200, `applied: true`, audit `ai_model_changed`). A stored key only follows
+  the same provider and address, so a Claude key is never sent to a local server.
+- **No "confirm it's you" step for AI settings** (since 2026-12-18, the owner's decision): Settings → AI model,
+  per-person AI, approvals and organisation endpoints. It is still asked when adding or removing people and API tokens.
+- **Creating a person** (Admin → People → Give someone access) can set their AI model from the start: their own Claude
+  key (checked with Anthropic first; nothing is created if it fails), an organisation endpoint, or their own endpoint.
 
 ## What differs from Claude
 

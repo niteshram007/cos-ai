@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (pytest fixtures imported from other test modules)
 """Per-person AI model: Claude (organisation or own key) or an OpenAI-compatible endpoint."""
 
 import json
@@ -119,7 +120,11 @@ async def test_endpoint_errors_look_like_sdk_errors():
 
 @pytest.mark.usefixtures("clean_grants")
 async def test_admin_sets_up_a_local_model_and_chat_uses_it(
-    client, db, principal, admin_login, monkeypatch  # noqa: F811
+    client,
+    db,
+    principal,
+    admin_login,
+    monkeypatch,  # noqa: F811
 ):  # noqa: F811
     headers = {"x-csrf-token": admin_login}
     r = await client.post(
@@ -206,7 +211,11 @@ async def test_admin_sets_up_a_local_model_and_chat_uses_it(
 
 @pytest.mark.usefixtures("clean_grants")
 async def test_own_key_and_endpoint_wait_for_an_admin(
-    client, db, principal, admin_login, monkeypatch  # noqa: F811
+    client,
+    db,
+    principal,
+    admin_login,
+    monkeypatch,  # noqa: F811
 ):  # noqa: F811
     from app.api.v1 import ai_settings
     from app.core.config import get_settings
@@ -219,6 +228,8 @@ async def test_own_key_and_endpoint_wait_for_an_admin(
         return None if key == "sk-ant-my-own-key-9876" else "Anthropic didn't accept this key."
 
     monkeypatch.setattr(ai_settings, "verify_claude_key", fake_verify)
+    # Act as a regular person for Settings (admins' own changes apply at once; tested below).
+    monkeypatch.setattr(ai_settings, "is_admin", lambda principal, grant: False)
     assert (await client.get("/api/v1/me/ai")).json()["provider"] == "org"
 
     # Only Claude keys, and only working ones.
@@ -327,3 +338,130 @@ async def test_endpoints_are_admin_only(client, login):
         headers={"x-csrf-token": login},
     )
     assert r.status_code == 403
+
+
+async def _stale_sign_in(fake_redis, client):
+    """Make the signed-in session old, so a "confirm it's you" check would refuse it."""
+    from dataclasses import replace
+
+    from app.auth.sessions import SessionStore
+
+    store = SessionStore(fake_redis, 3600)
+    sid = client.cookies.get("cos_session")
+    data = await store.get(sid)
+    await store.update(sid, replace(data, auth_at=0.0))
+
+
+@pytest.mark.usefixtures("clean_grants")
+async def test_admins_own_model_applies_at_once_without_confirming(  # noqa: F811
+    client, db, principal, admin_login, fake_redis, monkeypatch
+):
+    from app.api.v1 import ai_settings
+    from app.core.config import get_settings
+
+    headers = {"x-csrf-token": admin_login}
+    await _stale_sign_in(fake_redis, client)
+
+    async def fake_verify(key):
+        return None
+
+    monkeypatch.setattr(ai_settings, "verify_claude_key", fake_verify)
+    r = await client.put(
+        "/api/v1/me/ai",
+        json={"provider": "anthropic", "api_key": "sk-ant-admin-own-1111"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["applied"] is True and r.json()["provider"] == "anthropic"
+    assert r.json()["request"] is None
+
+    # Switching to a local server without a key drops the Claude key (never sent there).
+    r = await client.put(
+        "/api/v1/me/ai",
+        json={
+            "provider": "custom",
+            "base_url": "http://172.16.5.222:11434/v1",
+            "model": "qwen3.5:2b",
+        },
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["provider"] == "custom" and body["has_key"] is False
+    assert body["custom"]["model"] == "qwen3.5:2b"
+    grant = await db.scalar(select(AccessGrant).where(AccessGrant.principal_id == principal.id))
+    await db.refresh(grant)
+    provider = await providers.provider_for(db, principal, get_settings())
+    assert provider.kind == "custom" and provider.label == "qwen3.5:2b"
+
+    # Organisation endpoints and per-person settings work without confirming too.
+    r = await client.post(
+        "/api/v1/admin/ai-endpoints",
+        json={
+            "name": "Local Qwen",
+            "base_url": "http://172.16.5.222:11434/v1",
+            "model": "qwen3.5:2b",
+        },
+        headers=headers,
+    )
+    assert r.status_code in (200, 201), r.text
+    actions = set(await db.scalars(select(AuditLog.action)))
+    assert "ai_model_changed" in actions
+
+
+@pytest.mark.usefixtures("clean_grants")
+async def test_new_person_gets_their_own_key_at_creation(  # noqa: F811
+    client, db, principal, admin_login, monkeypatch
+):
+    from app.agent import providers as prov
+    from app.api.v1 import ai_settings  # noqa: F401
+
+    headers = {"x-csrf-token": admin_login}
+
+    async def fake_verify(key):
+        return None if key.endswith("good") else "Anthropic didn't accept this key."
+
+    monkeypatch.setattr(prov, "verify_claude_key", fake_verify)
+    r = await client.post(
+        "/api/v1/admin/users",
+        json={
+            "email": "bad.key@contoso.example",
+            "ai": {"provider": "anthropic", "api_key": "sk-ant-x-bad"},
+        },
+        headers=headers,
+    )
+    assert r.status_code == 422 and "didn't accept" in r.text
+    assert (
+        await db.scalar(select(AccessGrant).where(AccessGrant.email == "bad.key@contoso.example"))
+        is None
+    )
+
+    r = await client.post(
+        "/api/v1/admin/users",
+        json={
+            "email": "analyst@contoso.example",
+            "ai": {"provider": "anthropic", "api_key": "sk-ant-x-good"},
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    created = r.json()
+    assert created["ai"]["provider"] == "anthropic" and created["ai"]["key_hint"] == "good"
+    assert created["ai"]["set_by"] == "admin" and "sk-ant-x-good" not in r.text
+
+    r = await client.post(
+        "/api/v1/admin/users",
+        json={
+            "email": "local.user@contoso.example",
+            "ai": {
+                "provider": "custom",
+                "base_url": "http://172.16.5.222:11434/v1",
+                "model": "qwen3.5:2b",
+                "api_key": "anything",
+            },
+        },
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["ai"]["custom"]["base_url"] == "http://172.16.5.222:11434/v1"
+    assert r.json()["ai"]["has_key"] is True

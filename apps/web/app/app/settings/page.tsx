@@ -519,6 +519,8 @@ function AiModelSection({ ai, onChange }: { ai: MyAi; onChange: (view: AiChoice)
 }
 
 function AiRequestForm({ ai, onSent }: { ai: MyAi; onSent: (view: AiChoice) => void }) {
+  // Administrators change their own model directly (no approval).
+  const direct = useMe().role === "admin";
   const form = useAiChoiceForm(ai, "request");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -534,7 +536,12 @@ function AiRequestForm({ ai, onSent }: { ai: MyAi; onSent: (view: AiChoice) => v
     try {
       const view = await api.requestMyAi(form.body());
       onSent(view);
-      setMessage({ ok: true, text: "Sent. An administrator will review it; until then chat keeps using your current model." });
+      setMessage({
+        ok: true,
+        text: view.applied
+          ? "Saved. Chat uses this model from your next message."
+          : "Sent. An administrator will review it; until then chat keeps using your current model.",
+      });
     } catch (err) {
       setMessage({ ok: false, text: requestError(err) });
     } finally {
@@ -559,10 +566,12 @@ function AiRequestForm({ ai, onSent }: { ai: MyAi; onSent: (view: AiChoice) => v
   return (
     <form onSubmit={send} className="grid gap-4 border-t border-line pt-4">
       <div>
-        <h3 className="text-sm font-semibold text-slate-900">Request a change</h3>
+        <h3 className="text-sm font-semibold text-slate-900">{direct ? "Change model" : "Request a change"}</h3>
         <p className="mt-0.5 text-xs text-slate-500">
-          An administrator approves changes. Until then, chat keeps using your current model.
-          {ai.request && " A new request replaces the one that's waiting."}
+          {direct
+            ? "As an administrator, your change applies at once."
+            : "An administrator approves changes. Until then, chat keeps using your current model."}
+          {!direct && ai.request && " A new request replaces the one that's waiting."}
         </p>
       </div>
       <fieldset className="grid gap-1.5">
@@ -597,8 +606,8 @@ function AiRequestForm({ ai, onSent }: { ai: MyAi; onSent: (view: AiChoice) => v
       />
       {message &&
         (message.ok ? (
-          // Gone once the request is withdrawn.
-          ai.request && (
+          // A request's note is gone once it is withdrawn.
+          (direct || ai.request) && (
             <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
               {message.text}
             </div>
@@ -608,7 +617,7 @@ function AiRequestForm({ ai, onSent }: { ai: MyAi; onSent: (view: AiChoice) => v
         ))}
       <div>
         <button type="submit" disabled={busy || !form.dirty} className={btnPrimary}>
-          {busy ? "Sending…" : "Send for approval"}
+          {direct ? (busy ? "Saving…" : "Save") : busy ? "Sending…" : "Send for approval"}
         </button>
       </div>
     </form>
