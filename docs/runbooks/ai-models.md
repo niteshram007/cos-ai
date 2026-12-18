@@ -149,3 +149,9 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
 - **Fix in the command** (from the next deploy): it recreates nginx and backup after the restart, and checks the key
   together with the saved workspace ID, asking before clearing it. Until that deploy, don't run `set-anthropic-key`.
 - Lesson: restart containers on the server only through `remote.sh` (`compose()` passes the shared folders).
+- **Fix deployed 2026-12-18, 10:13 UTC:** release `20261218-101331-8d6ac0b` (before: `20261218-100029-75a00b2`),
+  no migration. Backup: `~/cos/shared/predeploy-20261218g/cos-20261218T101309Z.dump` (checksum checked). Checked
+  after: all services up, no errors, nginx mounts correct, `set-anthropic-key` now recreates nginx and checks the
+  workspace ID, `ANTHROPIC_WORKSPACE_ID` still empty, a real AI request answered. Michael's upload started at
+  10:00:12 was cut off by the 10:00 deploy (20 MB received, status `recording`); the retention sweep closes it
+  after 24 h; he needs to upload that file again.
