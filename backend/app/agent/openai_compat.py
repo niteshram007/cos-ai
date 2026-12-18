@@ -286,6 +286,10 @@ class _Beta:
         self.messages = _Messages(client)
 
 
+# Base URLs whose servers refused `reasoning_effort: none` (asked without it from then on).
+_NO_THINK_REJECTED: set[str] = set()
+
+
 class OpenAICompatClient:
     def __init__(
         self,
@@ -332,8 +336,18 @@ class OpenAICompatClient:
     async def complete(self, request: dict[str, Any]) -> Message:
         body = self.build(request)
         url = f"{self.base_url}/chat/completions"
+        # Ask for no hidden reasoning: thinking models (Qwen 3.x, DeepSeek R1 on Ollama) otherwise
+        # spend minutes "thinking" on CPU before a word of the reply. A server that rejects the
+        # option is asked again without it, and remembered.
+        no_think = self.base_url not in _NO_THINK_REJECTED
+        if no_think:
+            body["reasoning_effort"] = "none"
         try:
             response = await self._http.post(url, json=body)
+            if no_think and response.status_code in (400, 422):
+                _NO_THINK_REJECTED.add(self.base_url)
+                body.pop("reasoning_effort", None)
+                response = await self._http.post(url, json=body)
         except httpx.HTTPError as exc:
             raise anthropic.APIConnectionError(request=_sdk_request(url)) from exc
         if response.status_code >= 400:

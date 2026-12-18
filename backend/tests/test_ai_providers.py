@@ -465,3 +465,37 @@ async def test_new_person_gets_their_own_key_at_creation(  # noqa: F811
     assert r.status_code == 201, r.text
     assert r.json()["ai"]["custom"]["base_url"] == "http://172.16.5.222:11434/v1"
     assert r.json()["ai"]["has_key"] is True
+
+
+async def test_endpoint_is_asked_not_to_think_and_retried_without_if_refused():
+    from app.agent import openai_compat
+
+    seen: list = []
+    client = OpenAICompatClient(
+        "http://ollama.test:11434/v1",
+        "qwen3.5:2b",
+        None,
+        transport=_mock_endpoint([_answer("Hi")], seen),
+    )
+    reply = await client.messages.create(
+        model="x", max_tokens=100, messages=[{"role": "user", "content": "Hello"}]
+    )
+    assert seen[0][1]["reasoning_effort"] == "none" and reply.content[0].text == "Hi"
+
+    # A server that rejects the option is asked again without it, and remembered.
+    seen.clear()
+    strict = OpenAICompatClient(
+        "http://vllm.test/v1",
+        "m",
+        None,
+        transport=_mock_endpoint([400, _answer("Hi"), _answer("Again")], seen),
+    )
+    await strict.messages.create(
+        model="x", max_tokens=100, messages=[{"role": "user", "content": "Hello"}]
+    )
+    assert "reasoning_effort" in seen[0][1] and "reasoning_effort" not in seen[1][1]
+    await strict.messages.create(
+        model="x", max_tokens=100, messages=[{"role": "user", "content": "Hello"}]
+    )
+    assert len(seen) == 3 and "reasoning_effort" not in seen[2][1]
+    openai_compat._NO_THINK_REJECTED.discard("http://vllm.test/v1")

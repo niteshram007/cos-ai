@@ -51,7 +51,11 @@ approves it in Admin → People (badge "Pending AI request", dialog: Test reques
 - Chat only. Meeting notes, briefs, commitments extraction and the Mind still use the organisation's
   Claude account.
 - No web search; PDFs and images attached in chat are replaced by a note (text documents are inlined).
-- Replies arrive whole, not word by word. `<think>` reasoning is removed.
+- Replies arrive whole, not word by word. `<think>` reasoning is removed, and every request asks for no hidden
+  reasoning (`reasoning_effort: "none"`; Qwen 3.5 2B on CPU: "Hello" 2.5 s instead of minutes). A server that refuses
+  the option (HTTP 400/422) is asked again without it, remembered until the API restarts.
+- Ollama's default context is 4,096 tokens, smaller than the assistant's instructions: set `OLLAMA_CONTEXT_LENGTH`
+  (e.g. 16384) on the model server, or the start of the conversation is cut off.
 - Up to 8,192 output tokens per reply; the request timeout is 5 minutes.
 
 ## Security
