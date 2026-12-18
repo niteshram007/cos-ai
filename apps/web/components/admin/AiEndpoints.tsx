@@ -4,23 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, errorText, type AiEndpoint, type AiTestResult } from "@cos/api-client";
 import { ErrorBox, btn, btnPrimary, input } from "@cos/ui";
 import { Dialog } from "@/components/Dialog";
-import { keyHint } from "@/components/admin/ai";
+import { TestResult, keyHint } from "@/components/admin/ai";
 
 function endpointError(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.status === 409) return "An endpoint with this name already exists.";
   if (err instanceof ApiError && err.status === 422 && typeof err.detail === "string") return err.detail;
   return errorText(err, fallback);
-}
-
-function TestResult({ result }: { result: AiTestResult | "running" | undefined }) {
-  if (!result) return null;
-  if (result === "running") return <p className="text-xs text-slate-500">Testing…</p>;
-  return (
-    <p role="status" className={`text-xs break-words ${result.ok ? "text-emerald-700" : "text-rose-700"}`}>
-      {result.ok ? "✓ " : "✗ "}
-      {result.message}
-    </p>
-  );
 }
 
 /** Add or edit an endpoint. A blank key field keeps the saved key. */

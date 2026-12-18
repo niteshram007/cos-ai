@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { Me, Notification } from "@cos/api-client";
 import { ContextPanel } from "@/components/ContextPanel";
+import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { Menu } from "@/components/Menu";
 import { MICROSOFT, NAV, Sidebar } from "@/components/Sidebar";
 import { TaskBar } from "@/components/TaskBar";
@@ -271,64 +272,67 @@ function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; child
   };
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-canvas">
-      {/* Sidebar: inline on desktop (collapsible), a drawer on narrow screens. */}
-      <aside
-        aria-label="Sidebar"
-        className={`hidden shrink-0 overflow-hidden border-line bg-[#f4f3f0] transition-[width] duration-200 ease-out md:block ${
-          collapsed ? "w-0 border-r-0" : "w-[272px] border-r"
-        }`}
-      >
-        <div className="h-full w-[272px]" inert={collapsed}>
-          <Sidebar me={me} onLogout={onLogout} onClose={toggleCollapsed} mobile={false} />
-        </div>
-      </aside>
-      {drawer && (
-        <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Menu">
-          <div className="absolute inset-0 animate-fade-in bg-black/25" onClick={() => setDrawer(false)} />
-          <div className="absolute inset-y-0 left-0 w-[86%] max-w-[300px] animate-slide-in-left border-r border-line bg-[#f4f3f0] shadow-xl">
-            <Sidebar me={me} onLogout={onLogout} onClose={() => setDrawer(false)} mobile />
+    <div className="flex h-dvh flex-col overflow-hidden bg-canvas">
+      <DesktopUpdateBanner />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Sidebar: inline on desktop (collapsible), a drawer on narrow screens. */}
+        <aside
+          aria-label="Sidebar"
+          className={`hidden shrink-0 overflow-hidden border-line bg-[#f4f3f0] transition-[width] duration-200 ease-out md:block ${
+            collapsed ? "w-0 border-r-0" : "w-[272px] border-r"
+          }`}
+        >
+          <div className="h-full w-[272px]" inert={collapsed}>
+            <Sidebar me={me} onLogout={onLogout} onClose={toggleCollapsed} mobile={false} />
           </div>
-        </div>
-      )}
+        </aside>
+        {drawer && (
+          <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Menu">
+            <div className="absolute inset-0 animate-fade-in bg-black/25" onClick={() => setDrawer(false)} />
+            <div className="absolute inset-y-0 left-0 w-[86%] max-w-[300px] animate-slide-in-left border-r border-line bg-[#f4f3f0] shadow-xl">
+              <Sidebar me={me} onLogout={onLogout} onClose={() => setDrawer(false)} mobile />
+            </div>
+          </div>
+        )}
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-1.5 px-2 sm:px-3">
-          <button onClick={() => setDrawer(true)} aria-label="Open menu" className={`${iconBtn} md:hidden`}>
-            <IconMenu className="h-[18px] w-[18px]" />
-          </button>
-          {collapsed && (
-            <button id="expand-sidebar" onClick={toggleCollapsed} aria-label="Expand sidebar" title="Expand sidebar" className={`${iconBtn} hidden md:flex`}>
-              <IconSidebar className="h-[18px] w-[18px]" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-12 shrink-0 items-center gap-1.5 px-2 sm:px-3">
+            <button onClick={() => setDrawer(true)} aria-label="Open menu" className={`${iconBtn} md:hidden`}>
+              <IconMenu className="h-[18px] w-[18px]" />
             </button>
-          )}
-          <div className="flex min-w-0 flex-1 items-center">
-            {chat ? <ChatTitle /> : <span className="truncate px-2 text-[14px] text-slate-500">{pageLabel(pathname)}</span>}
-          </div>
-          <Bell notifications={ws.notifications} onOpen={ws.reloadNotifications} onMarkAll={ws.markAllNotificationsRead} />
-          <button
-            onClick={togglePanel}
-            aria-label={panel ? "Hide context panel" : "Show context panel"}
-            aria-pressed={panel}
-            title={panel ? "Hide context" : "Show context"}
-            className={`${iconBtn} ${panel ? "bg-black/[0.06] text-slate-800" : ""}`}
-          >
-            <IconPanelRight className="h-[18px] w-[18px]" />
-          </button>
-        </header>
+            {collapsed && (
+              <button id="expand-sidebar" onClick={toggleCollapsed} aria-label="Expand sidebar" title="Expand sidebar" className={`${iconBtn} hidden md:flex`}>
+                <IconSidebar className="h-[18px] w-[18px]" />
+              </button>
+            )}
+            <div className="flex min-w-0 flex-1 items-center">
+              {chat ? <ChatTitle /> : <span className="truncate px-2 text-[14px] text-slate-500">{pageLabel(pathname)}</span>}
+            </div>
+            <Bell notifications={ws.notifications} onOpen={ws.reloadNotifications} onMarkAll={ws.markAllNotificationsRead} />
+            <button
+              onClick={togglePanel}
+              aria-label={panel ? "Hide context panel" : "Show context panel"}
+              aria-pressed={panel}
+              title={panel ? "Hide context" : "Show context"}
+              className={`${iconBtn} ${panel ? "bg-black/[0.06] text-slate-800" : ""}`}
+            >
+              <IconPanelRight className="h-[18px] w-[18px]" />
+            </button>
+          </header>
 
-        <div className="flex min-h-0 flex-1">
-          <div className="flex min-w-0 flex-1 flex-col">
-            <TaskBar />
-            <main id="main" className={`min-h-0 min-w-0 flex-1 ${chat ? "flex flex-col" : "overflow-y-auto"}`}>
-              {chat ? children : <div className="mx-auto w-full max-w-6xl px-4 pt-4 pb-10 sm:px-6 md:px-8">{children}</div>}
-            </main>
+          <div className="flex min-h-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <TaskBar />
+              <main id="main" className={`min-h-0 min-w-0 flex-1 ${chat ? "flex flex-col" : "overflow-y-auto"}`}>
+                {chat ? children : <div className="mx-auto w-full max-w-6xl px-4 pt-4 pb-10 sm:px-6 md:px-8">{children}</div>}
+              </main>
+            </div>
+            {panel && wide && (
+              <aside aria-label="Context" className="w-[300px] shrink-0 animate-fade-in border-l border-line bg-[#fcfbfa]">
+                <ContextPanel onClose={togglePanel} />
+              </aside>
+            )}
           </div>
-          {panel && wide && (
-            <aside aria-label="Context" className="w-[300px] shrink-0 animate-fade-in border-l border-line bg-[#fcfbfa]">
-              <ContextPanel onClose={togglePanel} />
-            </aside>
-          )}
         </div>
       </div>
 

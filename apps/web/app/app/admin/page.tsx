@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText, type AccessRole, type AccessUser, type AiEndpoint, type AuditEvent } from "@cos/api-client";
 import { Badge, Card, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
 import { useMe } from "@/components/Authed";
-import { PersonAiDialog, aiLabel } from "@/components/admin/ai";
+import { PersonAiDialog, aiLabel, requestLabel } from "@/components/admin/ai";
 
 const STATUS_TONE = { active: "good", invited: "info", suspended: "bad" } as const;
 
@@ -17,7 +17,11 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.ai_endpoint_created": "Added a model endpoint",
   "admin.ai_endpoint_updated": "Changed a model endpoint",
   "admin.ai_endpoint_deleted": "Deleted a model endpoint",
+  "admin.ai_request_approved": "Approved an AI model request",
+  "admin.ai_request_rejected": "Rejected an AI model request",
   ai_model_set: "Changed their AI model",
+  ai_model_requested: "Asked for a different AI model",
+  ai_model_request_cancelled: "Withdrew their AI model request",
   "auth.mfa_enabled": "Turned on two-step verification",
   "auth.mfa_disabled": "Turned off two-step verification",
   "auth.mfa_recovery_regenerated": "Made new recovery codes",
@@ -87,7 +91,7 @@ function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
             autoComplete="new-password"
             minLength={12}
             maxLength={128}
-            placeholder="Share it with them privately; they can change it in Settings"
+            placeholder="Share it with them privately"
             className={input}
           />
         </label>
@@ -129,6 +133,7 @@ function UserRow({
   onPassword,
   onResetMfa,
   aiText,
+  aiRequestText,
   onAi,
   now,
 }: {
@@ -140,6 +145,8 @@ function UserRow({
   onPassword: (password: string) => Promise<boolean>;
   onResetMfa: () => void;
   aiText: string;
+  /** What they asked for, waiting for approval. */
+  aiRequestText: string | null;
   onAi: () => void;
   now: number;
 }) {
@@ -163,6 +170,18 @@ function UserRow({
               <Badge tone="good">2-step</Badge>
             </span>
           )}
+          {aiRequestText && (
+            <button
+              type="button"
+              onClick={onAi}
+              disabled={busy}
+              title={`Asked for: ${aiRequestText}`}
+              aria-label={`Review the pending AI model request from ${user.email}`}
+              className="disabled:opacity-40"
+            >
+              <Badge tone="warn">Pending AI request</Badge>
+            </button>
+          )}
           {user.bootstrap && <Badge>server config</Badge>}
           {isMe && <Badge>you</Badge>}
         </div>
@@ -177,6 +196,7 @@ function UserRow({
           <span>
             AI model: <span className="text-slate-700">{aiText}</span>
           </span>
+          {aiRequestText && <span className="text-amber-800">· asked for {aiRequestText}</span>}
           <button
             type="button"
             disabled={busy}
@@ -184,7 +204,7 @@ function UserRow({
             aria-label={`Change AI model for ${user.email}`}
             className="text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-40"
           >
-            Change
+            {aiRequestText ? "Review" : "Change"}
           </button>
         </div>
         {settingPw && (
@@ -339,6 +359,7 @@ export default function AdminPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [now] = useState(() => Date.now());
   const [endpoints, setEndpoints] = useState<AiEndpoint[] | null>(null);
   const [aiFor, setAiFor] = useState<AccessUser | null>(null);
@@ -434,14 +455,17 @@ export default function AdminPage() {
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (users ?? []).filter(
-      (u) => !q || u.email.includes(q) || (u.name ?? "").toLowerCase().includes(q) || (u.note ?? "").toLowerCase().includes(q),
+      (u) =>
+        (!pendingOnly || u.ai?.request) &&
+        (!q || u.email.includes(q) || (u.name ?? "").toLowerCase().includes(q) || (u.note ?? "").toLowerCase().includes(q)),
     );
-  }, [users, query]);
+  }, [users, query, pendingOnly]);
 
   if (me.role !== "admin")
     return <ErrorBox>Only administrators can open this page.</ErrorBox>;
 
   const counts = (users ?? []).reduce<Record<string, number>>((acc, u) => ({ ...acc, [u.status]: (acc[u.status] ?? 0) + 1 }), {});
+  const pending = (users ?? []).filter((u) => u.ai?.request).length;
 
   return (
     <div className="space-y-6">
@@ -467,18 +491,37 @@ export default function AdminPage() {
       <Card
         title={`People${users ? ` (${counts.active ?? 0} active, ${counts.invited ?? 0} invited, ${counts.suspended ?? 0} suspended)` : ""}`}
         action={
-          <input
-            type="search"
-            aria-label="Filter people"
-            placeholder="Filter"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className={`${input} w-40`}
-          />
+          <div className="flex items-center gap-2">
+            {(pending > 0 || pendingOnly) && (
+              <button
+                type="button"
+                onClick={() => setPendingOnly((p) => !p)}
+                aria-pressed={pendingOnly}
+                title={pendingOnly ? "Show everyone" : "Show only people waiting for approval"}
+                className={`rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
+                  pendingOnly
+                    ? "border-amber-300 bg-amber-100 text-amber-900"
+                    : "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                }`}
+              >
+                {pending} pending AI request{pending === 1 ? "" : "s"}
+              </button>
+            )}
+            <input
+              type="search"
+              aria-label="Filter people"
+              placeholder="Filter"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className={`${input} w-40`}
+            />
+          </div>
         }
       >
         {!users && !error && <p className="text-sm text-slate-500">Loading…</p>}
-        {users && shown.length === 0 && <p className="text-sm text-slate-500">Nobody matches.</p>}
+        {users && shown.length === 0 && (
+          <p className="text-sm text-slate-500">{pendingOnly && !query.trim() ? "No AI model requests are waiting." : "Nobody matches."}</p>
+        )}
         <ul className="divide-y divide-slate-100 dark:divide-slate-800">
           {shown.map((u) => (
             <UserRow
@@ -492,6 +535,7 @@ export default function AdminPage() {
               onPassword={(pw) => setPassword(u, pw)}
               onResetMfa={() => resetMfa(u)}
               aiText={aiLabel(u.ai, endpoints)}
+              aiRequestText={u.ai?.request ? requestLabel(u.ai.request, endpoints) : null}
               onAi={() => {
                 setNotice(null);
                 setAiFor(u);
@@ -506,8 +550,12 @@ export default function AdminPage() {
           user={aiFor}
           endpoints={endpoints}
           onClose={() => setAiFor(null)}
-          onSaved={(ai) => {
-            setNotice(`${aiFor.email} now uses ${aiLabel(ai, endpoints)}.`);
+          onSaved={(ai, how) => {
+            setNotice(
+              how === "rejected"
+                ? `Rejected ${aiFor.email}'s AI model request. They still use ${aiLabel(ai, endpoints)}.`
+                : `${aiFor.email} now uses ${aiLabel(ai, endpoints)}.`,
+            );
             setAiFor(null);
             load();
           }}

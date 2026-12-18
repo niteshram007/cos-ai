@@ -75,21 +75,51 @@ export type AccessUser = {
 
 /**
  * Where a person's chat goes: the organisation's Claude account, Claude with their own API key,
- * or one of the organisation's OpenAI-compatible endpoints. Keys are write-only: only the last
- * four characters (`key_hint`) ever come back.
+ * one of the organisation's OpenAI-compatible endpoints, or the person's own OpenAI-compatible
+ * endpoint ("custom"). Keys are write-only: only the last four characters (`key_hint`) ever come
+ * back.
  */
-export type AiProviderKind = "org" | "anthropic" | "endpoint";
+export type AiProviderKind = "org" | "anthropic" | "endpoint" | "custom";
+
+/** A person's own OpenAI-compatible endpoint (provider "custom"). */
+export type AiCustom = { base_url: string; model: string; tools: boolean };
+
+/** A change a person asked for in Settings; nothing changes until an administrator approves it. */
+export type AiRequest = {
+  provider: AiProviderKind;
+  endpoint_id: string | null;
+  base_url: string | null;
+  model: string | null;
+  tools: boolean | null;
+  has_key: boolean;
+  key_hint: string | null;
+  requested_at: string;
+};
 
 export type AiChoice = {
   provider: AiProviderKind;
   endpoint_id: string | null;
+  /** Set for provider "custom". */
+  custom: AiCustom | null;
   has_key: boolean;
   key_hint: string | null;
   set_by: "admin" | "user" | null;
+  /** A pending request (waiting for an administrator), or null. */
+  request: AiRequest | null;
 };
 
-/** `api_key`: a new key; "" removes the stored one; omitted keeps it (changing provider clears it). */
-export type AiChoiceUpdate = { provider: AiProviderKind; endpoint_id?: string | null; api_key?: string };
+/**
+ * `api_key`: a new key; "" removes the stored one; omitted keeps it (changing provider clears it).
+ * `base_url`, `model`, `tools`: provider "custom" only.
+ */
+export type AiChoiceUpdate = {
+  provider: AiProviderKind;
+  endpoint_id?: string | null;
+  base_url?: string;
+  model?: string;
+  tools?: boolean;
+  api_key?: string;
+};
 
 export type MyAi = AiChoice & {
   /** The server has an organisation Claude account configured. */
@@ -1117,11 +1147,6 @@ export const api = {
       { method: "POST", body: JSON.stringify(body) },
       true,
     ),
-  changePassword: (current_password: string, new_password: string) =>
-    request<{ status: string }>("/api/v1/auth/password/change", {
-      method: "POST",
-      body: JSON.stringify({ current_password, new_password }),
-    }),
   graphDelegated: () => request<Record<string, unknown>>("/api/v1/diagnostics/graph/delegated"),
   graphApp: () => request<Record<string, unknown>>("/api/v1/diagnostics/graph/app"),
   webhookConfig: () => request<Record<string, string>>("/api/v1/diagnostics/webhook"),
@@ -1173,9 +1198,15 @@ export const api = {
       "/api/v1/chat/models",
     ),
 
-  // My AI model (Settings → AI model). Changing it needs a recent sign-in.
+  // My AI model (Settings → AI model). A change is a request an administrator approves; the
+  // current model keeps working meanwhile. Asking needs a recent sign-in. 422 `detail` says why a
+  // Claude key was refused (it is checked with Anthropic).
   myAi: () => request<MyAi>("/api/v1/me/ai"),
-  setMyAi: (body: AiChoiceUpdate) => request<AiChoice>("/api/v1/me/ai", { method: "PUT", body: JSON.stringify(body) }),
+  /** Replaces any earlier request. */
+  requestMyAi: (body: AiChoiceUpdate) =>
+    request<AiChoice>("/api/v1/me/ai", { method: "PUT", body: JSON.stringify(body) }),
+  withdrawMyAiRequest: () => request<AiChoice>("/api/v1/me/ai/request", { method: "DELETE" }),
+  /** Tries the current (approved) model. */
   testMyAi: () =>
     request<AiTestResult & { provider: AiProviderKind; label: string }>("/api/v1/me/ai/test", { method: "POST" }),
 
@@ -1394,6 +1425,14 @@ export const api = {
   /** A person's AI model (works before they first sign in); `id` is the access entry's id. */
   adminSetUserAi: (id: string, body: AiChoiceUpdate) =>
     request<AiChoice>(`/api/v1/admin/users/${encodeURIComponent(id)}/ai`, { method: "PUT", body: JSON.stringify(body) }),
+  /** Apply the person's pending AI model request. */
+  adminApproveUserAi: (id: string) =>
+    request<AiChoice>(`/api/v1/admin/users/${encodeURIComponent(id)}/ai/approve`, { method: "POST" }),
+  adminRejectUserAi: (id: string) =>
+    request<AiChoice>(`/api/v1/admin/users/${encodeURIComponent(id)}/ai/reject`, { method: "POST" }),
+  /** Try what the person asked for, before approving it. */
+  adminTestUserAiRequest: (id: string) =>
+    request<AiTestResult>(`/api/v1/admin/users/${encodeURIComponent(id)}/ai/test-request`, { method: "POST" }),
 
   browserTz,
 };
@@ -1422,7 +1461,13 @@ export function inDesktopApp(): boolean {
   return typeof navigator !== "undefined" && /ChiefOfStaffDesktop\//.test(navigator.userAgent);
 }
 
+/** The desktop app's version from its user agent (" ChiefOfStaffDesktop/0.5.5"), or null. */
+export function desktopAppVersion(): string | null {
+  if (typeof navigator === "undefined") return null;
+  return /ChiefOfStaffDesktop\/([0-9][0-9A-Za-z.+-]*)/.exec(navigator.userAgent)?.[1] ?? null;
+}
+
 /** Ask the desktop shell to do something (see apps/desktop: navigation interception). */
-export function desktopAction(action: "reauth" | "controls" | "permissions" | "activity"): void {
+export function desktopAction(action: "reauth" | "controls" | "permissions" | "activity" | "update"): void {
   window.location.href = `/__desktop/${action}`;
 }

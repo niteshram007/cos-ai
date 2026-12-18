@@ -4,11 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Card, useMe, useSession } from "@/components/Authed";
 import { Dialog } from "@/components/Dialog";
 import { CodeConfirmForm, MfaSetupFlow, RecoveryCodes } from "@/components/mfa";
-import { AiKeyField, useAiChoiceForm } from "@/components/admin/ai";
+import { AiCustomFields, AiKeyField, TestResult, aiLabel, requestLabel, useAiChoiceForm } from "@/components/admin/ai";
 import {
   api,
   ApiError,
   errorText,
+  type AiChoice,
   type AiTestResult,
   type MfaStatus,
   type MyAi,
@@ -17,7 +18,7 @@ import {
   type SourceStatus,
   type TeamsListing,
 } from "@cos/api-client";
-import { Badge as Pill, ErrorBox, btn, btnPrimary, input } from "@cos/ui";
+import { Badge as Pill, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
 
 type Check = { status: "idle" | "running" | "ok" | "error"; detail?: string };
 
@@ -412,75 +413,7 @@ function TeamsChannelsCard() {
   );
 }
 
-function PasswordCard() {
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [repeat, setRepeat] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (next !== repeat) {
-      setMessage({ ok: false, text: "The new passwords don't match." });
-      return;
-    }
-    setBusy(true);
-    setMessage(null);
-    try {
-      await api.changePassword(current, next);
-      setCurrent("");
-      setNext("");
-      setRepeat("");
-      setMessage({ ok: true, text: "Password changed. Your other browsers and apps were signed out." });
-    } catch (err) {
-      setMessage({ ok: false, text: errorText(err, "Could not change the password.") });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Card title="Password">
-      <form onSubmit={submit} className="grid max-w-md gap-3">
-        {(
-          [
-            ["Current password", current, setCurrent, "current-password"],
-            ["New password (at least 12 characters)", next, setNext, "new-password"],
-            ["Repeat new password", repeat, setRepeat, "new-password"],
-          ] as const
-        ).map(([label, value, set, auto]) => (
-          <label key={label} className="text-sm">
-            <span className="mb-1 block text-slate-600 dark:text-slate-300">{label}</span>
-            <input
-              type="password"
-              required
-              autoComplete={auto}
-              value={value}
-              onChange={(e) => set(e.target.value)}
-              className={input}
-            />
-          </label>
-        ))}
-        {message &&
-          (message.ok ? (
-            <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
-              {message.text}
-            </div>
-          ) : (
-            <ErrorBox>{message.text}</ErrorBox>
-          ))}
-        <div>
-          <button type="submit" disabled={busy || !current || next.length < 12} className={btn}>
-            {busy ? "Changing…" : "Change password"}
-          </button>
-        </div>
-      </form>
-    </Card>
-  );
-}
-
-/** Which AI model chat uses for me: the organisation's Claude, Claude with my key, or an endpoint. */
+/** Which AI model chat uses for me, and asking an administrator for a different one. */
 function AiModelCard() {
   const [ai, setAi] = useState<MyAi | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -494,37 +427,22 @@ function AiModelCard() {
     <Card title="AI model">
       {error && <ErrorBox>{error}</ErrorBox>}
       {!ai && !error && <p className="text-sm text-slate-500">Loading…</p>}
-      {ai && <AiModelForm ai={ai} onSaved={(saved) => setAi({ ...ai, ...saved })} />}
+      {ai && <AiModelSection ai={ai} onChange={(view) => setAi({ ...ai, ...view })} />}
     </Card>
   );
 }
 
-function AiModelForm({ ai, onSaved }: { ai: MyAi; onSaved: (saved: Partial<MyAi>) => void }) {
-  const form = useAiChoiceForm(ai);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [test, setTest] = useState<AiTestResult | "running" | null>(null);
+/** A 422 from the server is a sentence for the person (e.g. why a Claude key was refused). */
+const requestError = (err: unknown) =>
+  err instanceof ApiError && err.status === 422 && typeof err.detail === "string"
+    ? err.detail.charAt(0).toUpperCase() + err.detail.slice(1)
+    : errorText(err, "Could not send your request.");
 
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (form.missing) {
-      setMessage({ ok: false, text: form.missing });
-      return;
-    }
-    setBusy(true);
-    setMessage(null);
-    setTest(null);
-    try {
-      const saved = await api.setMyAi(form.body());
-      form.reset();
-      onSaved(saved);
-      setMessage({ ok: true, text: "Saved. Your next chat message uses it." });
-    } catch (err) {
-      setMessage({ ok: false, text: errorText(err, "Could not change your AI model.") });
-    } finally {
-      setBusy(false);
-    }
-  };
+function AiModelSection({ ai, onChange }: { ai: MyAi; onChange: (view: AiChoice) => void }) {
+  const [test, setTest] = useState<AiTestResult | "running" | null>(null);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   const runTest = async () => {
     setTest("running");
@@ -536,6 +454,96 @@ function AiModelForm({ ai, onSaved }: { ai: MyAi; onSaved: (saved: Partial<MyAi>
     }
   };
 
+  const withdraw = async () => {
+    setWithdrawing(true);
+    setError(null);
+    try {
+      onChange(await api.withdrawMyAiRequest());
+    } catch (err) {
+      setError(errorText(err, "Could not withdraw your request."));
+    } finally {
+      setWithdrawing(false);
+    }
+  };
+
+  const req = ai.request;
+  return (
+    <div className="grid max-w-xl gap-4">
+      <p className="text-sm text-slate-500">
+        What answers you in chat. Background work such as meeting notes always uses the organisation&apos;s Claude account.
+      </p>
+      <div className="rounded-md border border-line px-3 py-2.5">
+        <div className="text-xs text-slate-500">Current model</div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-2">
+          <span className="min-w-0 font-medium break-all text-slate-900">{aiLabel(ai, ai.endpoints, true)}</span>
+          {ai.set_by === "admin" && <Pill>Set by your administrator</Pill>}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <button type="button" onClick={() => void runTest()} disabled={test === "running"} className={btn}>
+            {test === "running" ? "Testing…" : "Test connection"}
+          </button>
+          {test && test !== "running" && <TestResult result={test} />}
+        </div>
+      </div>
+      {ai.provider === "org" && !ai.org_available && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          The organisation&apos;s Claude account isn&apos;t set up on this server, so chat can&apos;t answer you yet. Request
+          another model below, or ask your administrator.
+        </p>
+      )}
+      {req && (
+        <div role="status" className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <p className="min-w-0 break-words">
+              <span className="font-medium">Waiting for an administrator:</span> {requestLabel(req, ai.endpoints, true)} (sent{" "}
+              {fmtAgo(req.requested_at, now)})
+            </p>
+            <button type="button" onClick={() => void withdraw()} disabled={withdrawing} className={`${btn} shrink-0`}>
+              {withdrawing ? "Withdrawing…" : "Withdraw"}
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-amber-800">Your current model keeps working until it&apos;s approved.</p>
+        </div>
+      )}
+      {error && <ErrorBox>{error}</ErrorBox>}
+      <AiRequestForm
+        ai={ai}
+        onSent={(view) => {
+          setNow(Date.now());
+          setError(null);
+          onChange(view);
+        }}
+      />
+    </div>
+  );
+}
+
+function AiRequestForm({ ai, onSent }: { ai: MyAi; onSent: (view: AiChoice) => void }) {
+  const form = useAiChoiceForm(ai, "request");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const send = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (form.missing) {
+      setMessage({ ok: false, text: form.missing });
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      const view = await api.requestMyAi(form.body());
+      onSent(view);
+      setMessage({ ok: true, text: "Sent. An administrator will review it; until then chat keeps using your current model." });
+    } catch (err) {
+      setMessage({ ok: false, text: requestError(err) });
+    } finally {
+      // Keys are never kept in the page, whether or not the request went through.
+      form.reset();
+      setBusy(false);
+    }
+  };
+
   const options: { value: string; label: string; note?: string; disabled?: boolean }[] = [
     {
       value: "org",
@@ -543,28 +551,22 @@ function AiModelForm({ ai, onSaved }: { ai: MyAi; onSaved: (saved: Partial<MyAi>
       note: ai.org_available ? undefined : "(not configured on this server)",
       disabled: !ai.org_available,
     },
-    { value: "anthropic", label: "Claude with my own API key" },
+    { value: "anthropic", label: "Claude with my API key" },
+    { value: "custom", label: "My own model endpoint" },
     ...ai.endpoints.map((e) => ({ value: `endpoint:${e.id}`, label: e.name, note: e.model })),
   ];
 
   return (
-    <form onSubmit={save} className="grid max-w-xl gap-4">
-      <p className="text-sm text-slate-500">
-        What answers you in chat. Background work such as meeting notes always uses the organisation&apos;s Claude account.
-      </p>
-      {ai.set_by === "admin" && (
-        <p className="rounded-md border border-line bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          Set by your administrator. You can change it; they can see and change it too.
+    <form onSubmit={send} className="grid gap-4 border-t border-line pt-4">
+      <div>
+        <h3 className="text-sm font-semibold text-slate-900">Request a change</h3>
+        <p className="mt-0.5 text-xs text-slate-500">
+          An administrator approves changes. Until then, chat keeps using your current model.
+          {ai.request && " A new request replaces the one that's waiting."}
         </p>
-      )}
-      {form.provider === "org" && !ai.org_available && (
-        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          The organisation&apos;s Claude account isn&apos;t set up on this server, so chat can&apos;t answer you yet. Choose
-          another model below, or ask your administrator.
-        </p>
-      )}
+      </div>
       <fieldset className="grid gap-1.5">
-        <legend className="sr-only">AI model</legend>
+        <legend className="sr-only">AI model to request</legend>
         {options.map((o) => (
           <label key={o.value} className={`flex items-start gap-2 text-sm ${o.disabled ? "text-slate-400" : ""}`}>
             <input
@@ -586,35 +588,29 @@ function AiModelForm({ ai, onSaved }: { ai: MyAi; onSaved: (saved: Partial<MyAi>
           </label>
         ))}
       </fieldset>
-      <AiKeyField form={form} anthropicLabel="Your Anthropic API key" endpointHelp="Only if your administrator gave you a key of your own for it." />
+      <AiCustomFields form={form} />
+      <AiKeyField
+        form={form}
+        anthropicLabel="Your Claude API key"
+        anthropicHelp="Only Claude API keys (sk-ant-…) are accepted; it's checked with Anthropic."
+        endpointHelp="Only if your administrator gave you a key of your own for it."
+      />
       {message &&
         (message.ok ? (
-          <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
-            {message.text}
-          </div>
+          // Gone once the request is withdrawn.
+          ai.request && (
+            <div role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-800">
+              {message.text}
+            </div>
+          )
         ) : (
           <ErrorBox>{message.text}</ErrorBox>
         ))}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="submit" disabled={busy || !form.dirty} className={btn}>
-          {busy ? "Saving…" : "Save"}
-        </button>
-        <button
-          type="button"
-          onClick={() => void runTest()}
-          disabled={busy || test === "running" || form.dirty}
-          title={form.dirty ? "Save first: the test uses your saved choice" : undefined}
-          className={btn}
-        >
-          {test === "running" ? "Testing…" : "Test connection"}
+      <div>
+        <button type="submit" disabled={busy || !form.dirty} className={btnPrimary}>
+          {busy ? "Sending…" : "Send for approval"}
         </button>
       </div>
-      {test && test !== "running" && (
-        <p role="status" className={`text-sm break-words ${test.ok ? "text-emerald-700" : "text-rose-700"}`}>
-          {test.ok ? "✓ " : "✗ "}
-          {test.message}
-        </p>
-      )}
     </form>
   );
 }
@@ -902,7 +898,6 @@ export default function SettingsPage() {
       <h1 className="mb-6 text-2xl font-semibold tracking-tight text-slate-900">Settings</h1>
       <div className="grid grid-cols-1 gap-6">
         <SecurityCard />
-        {me.has_password && <PasswordCard />}
         <div id="ai-model" className="scroll-mt-6">
           <AiModelCard />
         </div>
