@@ -105,7 +105,7 @@ function RecordButton({ suggestedTitle }: { suggestedTitle: string | null }) {
 const UPLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** Upload an audio/video file of a conversation (up to 2 GB); it is transcribed on the server. */
-function UploadRecording({ onUploaded }: { onUploaded: () => void }) {
+function UploadRecording({ onUploaded }: { onUploaded: (startedAt: Date) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -118,9 +118,13 @@ function UploadRecording({ onUploaded }: { onUploaded: () => void }) {
     setBusy(true);
     setNote(null);
     try {
-      await api.uploadRecording(file, file.name.replace(/\.[^.]+$/, ""));
-      setNote("Uploaded. The transcript is usually ready in about a sixth of the recording's length (around 10 minutes for an hour); the meeting then shows it.");
-      onUploaded();
+      const rec = await api.uploadRecording(file, file.name.replace(/\.[^.]+$/, ""));
+      const at = new Date(rec.started_at);
+      const when = at.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      setNote(
+        `Uploaded. The transcript is usually ready in about a sixth of the recording's length (around 10 minutes for an hour). Find it on this calendar on ${when}: in its meeting, or as “${rec.title ?? "Recorded conversation"}”.`,
+      );
+      onUploaded(at);
     } catch (e) {
       setNote(errorText(e));
     } finally {
@@ -234,7 +238,12 @@ export default function MeetingsPage() {
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Meetings</h1>
         </div>
         <RecordButton suggestedTitle={suggestedTitle === "(no title)" ? null : suggestedTitle} />
-        <UploadRecording onUploaded={() => setReload((n) => n + 1)} />
+        <UploadRecording
+          onUploaded={(at) => {
+            setAnchor(startOfDay(at));
+            setReload((n) => n + 1);
+          }}
+        />
       </div>
 
       {error && (

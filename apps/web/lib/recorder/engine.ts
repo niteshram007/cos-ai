@@ -161,9 +161,22 @@ export class LiveRecorder {
     this.wakeRetry = new AbortController();
   }
 
-  async start({ mode, title }: { mode: RecorderMode; title?: string | null }): Promise<StartResult> {
+  /**
+   * Start recording. `meetingLater`: microphone now, with a second (meeting sound) channel kept
+   * silent until addMeetingSound() is clicked; used when a call starts without a click (sharing
+   * a tab or screen always needs one).
+   */
+  async start({
+    mode,
+    title,
+    meetingLater = false,
+  }: {
+    mode: RecorderMode;
+    title?: string | null;
+    meetingLater?: boolean;
+  }): Promise<StartResult> {
     if (this.busy) return "failed";
-    const channels = mode === "tab" ? 2 : 1;
+    const channels = mode === "tab" || meetingLater ? 2 : 1;
     const cleanTitle = title?.trim() || null;
     this.discarded = false;
     this.set({
@@ -283,6 +296,9 @@ export class LiveRecorder {
 
       if (ctx.state !== "running") await ctx.resume().catch(() => undefined);
       this.set({ phase: "recording", recordingId: id });
+      // Started without a click (a call began): the browser may hold audio until the page is
+      // clicked once. Nothing is lost meanwhile but nothing is captured either: say so.
+      if (ctx.state !== "running") this.waitForClick(ctx);
       document.addEventListener("visibilitychange", this.onVisibility);
       void this.lockScreen();
       // A source may have ended while starting (its "ended" event then never fires).
@@ -355,7 +371,74 @@ export class LiveRecorder {
     }
   }
 
+  /** Add the meeting's sound (a shared tab, or the screen with system audio) to a recording
+   * started with the microphone only. Call from a click. */
+  async addMeetingSound(): Promise<StartResult> {
+    const ctx = this.ctx;
+    const merger = this.merger;
+    if (this.state.phase !== "recording" || this.state.channels !== 2 || this.state.meeting === "live" || !ctx || !merger) return "failed";
+    let display: MediaStream;
+    try {
+      const options = {
+        video: true,
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        systemAudio: "include",
+        selfBrowserSurface: "exclude",
+        surfaceSwitching: "include",
+        preferCurrentTab: false,
+      };
+      display = await navigator.mediaDevices.getDisplayMedia(options as DisplayMediaStreamOptions);
+    } catch (err) {
+      const name = errorName(err);
+      if (name === "NotAllowedError" || name === "AbortError") return "cancelled";
+      this.set({ notice: "The tab or screen couldn't be shared. Still recording your microphone." });
+      return "failed";
+    }
+    display.getVideoTracks().forEach((t) => t.stop());
+    if (this.state.phase !== "recording" || this.ctx !== ctx) {
+      display.getTracks().forEach((t) => t.stop());
+      return "failed";
+    }
+    if (!display.getAudioTracks().length) {
+      display.getTracks().forEach((t) => t.stop());
+      this.set({ notice: "That share had no sound: tick “Also share tab audio” (or “Share system audio”). Still recording your microphone." });
+      return "no-meeting-audio";
+    }
+    this.streams.push(display);
+    if (ctx.state !== "running") await ctx.resume().catch(() => undefined);
+    const source = ctx.createMediaStreamSource(new MediaStream(display.getAudioTracks()));
+    source.connect(merger, 0, 1);
+    this.sources.push(source);
+    for (const t of display.getAudioTracks()) t.addEventListener("ended", () => this.sourceEnded("meeting"), { once: true });
+    this.set({ meeting: "live", notice: "Recording the call's sound and your microphone." });
+    return "started";
+  }
+
   // --- internals ---------------------------------------------------------------------------
+
+  /** Resume audio on the next click or key press (autoplay rules); clears the notice then. */
+  private waitForClick(ctx: AudioContext) {
+    const notice = "Recording paused by the browser until you click anywhere on this page.";
+    this.set({ notice });
+    const resume = () => {
+      if (this.ctx !== ctx) return done();
+      void ctx.resume().then(() => {
+        if (ctx.state === "running") done();
+      });
+    };
+    const done = () => {
+      window.removeEventListener("pointerdown", resume, true);
+      window.removeEventListener("keydown", resume, true);
+      ctx.removeEventListener("statechange", changed);
+      if (this.state.notice === notice) this.set({ notice: null });
+    };
+    const changed = () => {
+      if (ctx.state === "running" || ctx.state === "closed") done();
+    };
+    window.addEventListener("pointerdown", resume, true);
+    window.addEventListener("keydown", resume, true);
+    ctx.addEventListener("statechange", changed);
+  }
 
   private onWorklet(msg: { type?: string; pcm?: ArrayBuffer; frames?: number; levels?: number[] }) {
     if (msg.type === "flushed") {

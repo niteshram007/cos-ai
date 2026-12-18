@@ -494,6 +494,17 @@ export type CatchUpJob = {
 
 /** Meetings the browser recorder may offer to record as they start (the desktop app records
  * them by itself). `action` follows the person's recording settings. */
+/** Whether Teams shows the person in a call (the browser records calls by it). */
+export type CallStatus = {
+  /** Their "when a meeting starts" setting, within the organisation's rules. */
+  mode: "auto" | "ask" | "off";
+  available: boolean;
+  in_call?: boolean;
+  activity?: string | null;
+  /** When not available: "off", "permission_missing" (Presence.Read.All not granted), "no_microsoft_account", "unavailable". */
+  reason?: string;
+};
+
 export type LiveRecordingSchedule = {
   mode: "auto" | "ask" | "off";
   /** Ad hoc conversation detection setting (used by the desktop app). */
@@ -1295,6 +1306,7 @@ export const api = {
   liveCatchUpStatus: (jobId: string) => request<CatchUpJob>(`/api/v1/recordings/live/catch-up/${encodeURIComponent(jobId)}`),
   /** Meetings starting soon, for the browser's "‹meeting› is starting — Record" prompt. */
   liveRecordingSchedule: () => request<LiveRecordingSchedule>("/api/v1/recordings/live/schedule"),
+  callStatus: () => request<CallStatus>("/api/v1/recordings/live/call-status"),
   uploadRecording: (file: File, title?: string) => {
     const form = new FormData();
     form.append("file", file);

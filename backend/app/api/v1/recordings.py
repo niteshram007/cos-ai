@@ -22,7 +22,7 @@ from app.audit.writer import write_audit
 from app.core.config import get_settings
 from app.db.models import Device, Principal, Recording
 from app.devices.service import DeviceError, device_from_bearer
-from app.recordings import autorecord, service
+from app.recordings import autorecord, presence, service
 from app.recordings.service import RecordingError
 from app.workers.celery_app import celery_app
 
@@ -334,6 +334,24 @@ async def live_schedule(session: CurrentSession, db: DbDep) -> dict[str, Any]:
     if principal is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
     return await autorecord.schedule(db, principal, datetime.now(timezone.utc))
+
+
+@router.get("/live/call-status")
+async def live_call_status(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str, Any]:
+    """Whether Teams shows the person in a call now; the browser starts recording when it does.
+
+    "mode" is their "when a meeting starts" setting (auto | ask | off, within the organisation's
+    rules). {"mode", "available": true, "in_call": bool, "activity": str}, or
+    {"mode", "available": false, "reason": ...}; with mode "off" Teams isn't asked.
+    """
+    _enabled()
+    principal = await db.get(Principal, session.principal_uuid)
+    if principal is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    mode = autorecord.mode_for(principal)
+    if mode == "off":
+        return {"mode": mode, "available": False, "reason": "off"}
+    return {"mode": mode, **await presence.call_status(redis, principal)}
 
 
 @router.post("/live", status_code=status.HTTP_201_CREATED)
@@ -675,6 +693,9 @@ async def upload(request: Request, session: CurrentSession, db: DbDep) -> dict[s
             if given.tzinfo is None:
                 given = given.replace(tzinfo=timezone.utc)
             rec.started_at = given.astimezone(timezone.utc)
+        elif named := service.upload_time_from_name(filename):
+            # A Teams or Zoom recording: its file name says when the call started.
+            rec.started_at = named
         await db.flush()
         await service.complete(db, rec, chunk_count=seq, ended_at=None)
     except BaseException as exc:

@@ -216,8 +216,19 @@ function Bar({
       {recording && (
         <span className="flex items-center gap-3">
           <Meter label="Microphone" icon={<IconMic className="h-3.5 w-3.5 text-rose-700" />} level={s.levels[0]} source={s.mic} />
-          {s.channels === 2 && (
+          {s.channels === 2 && s.meeting === "live" && (
             <Meter label="Meeting sound" icon={<IconSpeaker className="h-3.5 w-3.5 text-rose-700" />} level={s.levels[1]} source={s.meeting} />
+          )}
+          {s.channels === 2 && s.meeting !== "live" && (
+            <button
+              type="button"
+              onClick={() => void recorder.addMeetingSound()}
+              title="Share the call's tab (or your screen with its sound) so both sides are recorded clearly, with speaker names"
+              className={`${barBtn} inline-flex items-center gap-1 border border-rose-200 bg-white text-rose-800 hover:bg-rose-100`}
+            >
+              <IconSpeaker className="h-3.5 w-3.5" />
+              Add call sound
+            </button>
           )}
         </span>
       )}

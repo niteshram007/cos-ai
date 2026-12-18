@@ -274,3 +274,41 @@ drops it. Old code can still play compacted uploads (it serves `media_type`).
   microphone/tab capture in Chrome/Edge on a Mac or Windows PC, and a real 2 GB upload through nginx.
 - Rollback: `scripts/deploy.sh rollback` (migration 0023 only adds a table; the previous release ignores it), and
   restore `DESKTOP_ONLY_MEMBERS` from `env.prod.bak` if wanted.
+
+## Calls recorded in the browser (since 2026-12-18)
+
+A browser can't see calls on the computer, so the open Chief of Staff tab asks
+`GET /api/v1/recordings/live/call-status` every 15 s. The server reads the person's Teams presence
+(application permission **`Presence.Read.All`**, app token, cached 10 s per person) and answers
+`in_call` for the activities `InACall`, `InAConferenceCall`, `Presenting` (a calendar "In a meeting"
+alone is not a call).
+
+- The person's "When a meeting or call starts" setting decides: **Record automatically** → recording
+  starts with the microphone the moment the call starts, and stops and is transcribed 30 s after Teams
+  shows the call ended; **Ask me** → a banner and notification offer "Record"; **Do nothing** → Teams
+  isn't asked. The organisation's `AUTO_RECORD_ALLOW_AUTO=false` turns "automatically" into "ask".
+- Automatic start needs the microphone already allowed for the site (first time: click Record and
+  choose "Allow while visiting the site"). Until then the banner asks instead.
+- The call's own sound (other people, speaker names) needs a click: **Add call sound** in the recorder
+  bar shares the call's tab, or the whole screen with system audio (Windows). Until then only the
+  microphone is recorded.
+- A Chief of Staff tab must be open (it may be in the background; Chrome may then check only once a
+  minute).
+
+**Setup (tenant admin, once):** Entra admin center → App registrations → the Chief of Staff app → API
+permissions → Add → Microsoft Graph → Application permissions → `Presence.Read.All` → **Grant admin
+consent**. Before that, `call-status` answers `{"available": false, "reason": "permission_missing"}`
+(re-checked every 5 minutes) and nothing else changes.
+
+## Uploads: which meeting they belong to (since 2026-12-18)
+
+Before: an upload with no start time was stamped with the upload time and attached to whatever
+calendar meeting was going on then (Michael's two Teams call recordings, uploaded during
+"Chief of Staff Logistical Coordination.", landed in that meeting). Now:
+
+- A Teams (`…-YYYYMMDD_HHMMSS-Meeting Recording`) or Zoom (`GMTYYYYMMDD-HHMMSS…`) file name gives
+  the start time (UTC), and the recording is matched to the calendar meeting at that time, or gets
+  its own entry under its title.
+- An upload of unknown time (stamped within 2 minutes of its creation) is never matched to a
+  calendar meeting: it gets its own entry, dated at the upload.
+- After uploading, the Meetings page says the date and name to look for and jumps there.

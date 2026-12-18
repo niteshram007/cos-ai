@@ -847,7 +847,7 @@ function MeetingsCard() {
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <label className="text-sm">
-            <span className="font-medium">When a meeting starts (desktop app)</span>
+            <span className="font-medium">When a meeting or call starts</span>
             <select value={autoRecord} onChange={(e) => setAutoRecord(e.target.value as "off" | "ask" | "auto")} className={`${input} mt-1`}>
               <option value="off">Do nothing</option>
               <option value="ask">Ask me to record it</option>
@@ -856,9 +856,10 @@ function MeetingsCard() {
               </option>
             </select>
             <span className="mt-1 block text-xs text-slate-500">
-              Starts when your call app (Teams, Zoom, Webex…) is using the microphone during a calendar meeting, and stops when the call ends.
-              {policy?.external_ask !== false && " Meetings with people from outside your organisation are always asked about first."} Calls that aren&apos;t on your calendar are only
-              ever asked about. Windows, Linux and macOS 14 or newer.
+              In the browser: starts when Teams shows you in a call (keep a Chief of Staff tab open), and stops when the call ends. In the desktop app: when your call app
+              (Teams, Zoom, Webex…) is using the microphone during a calendar meeting
+              {policy?.external_ask !== false && "; meetings with people from outside your organisation are asked about first"}, and calls that aren&apos;t on your calendar
+              are only asked about.
             </span>
           </label>
           <label className="text-sm">

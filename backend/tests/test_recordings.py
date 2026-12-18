@@ -416,6 +416,59 @@ async def test_upload_a_file(client, login, queued, monkeypatch):
     assert bad.status_code == 415
 
 
+def test_upload_time_from_teams_and_zoom_file_names():
+    now = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc)
+    teams = service.upload_time_from_name("Call with Chang-20261216_044639-Meeting Recording", now)
+    assert teams == datetime(2026, 12, 16, 4, 46, 39, tzinfo=timezone.utc)
+    zoom = service.upload_time_from_name("GMT20261217-150102_Recording_1920x1080.mp4", now)
+    assert zoom == datetime(2026, 12, 17, 15, 1, 2, tzinfo=timezone.utc)
+    for name in ("interview.m4a", "x-20261399_999999-Meeting Recording", "GMT20271217-150102"):
+        assert service.upload_time_from_name(name, now) is None  # no date, invalid, future
+
+
+async def test_uploads_are_not_filed_under_the_meeting_on_during_the_upload(
+    client, login, queued, principal, monkeypatch
+):
+    monkeypatch.setattr(
+        service,
+        "decode_upload",
+        lambda data, max_seconds: (np.zeros(4 * RATE, dtype=np.float32), False),
+    )
+    monkeypatch.setattr(service, "compact_audio", lambda samples: None)
+    now = datetime.now(timezone.utc)
+    # A meeting is going on while the person uploads an older call's recording.
+    await _calendar_event(principal.id, now - timedelta(minutes=20), now + timedelta(minutes=10))
+    # Its Teams name dates it; there was a meeting then too, and that's where it belongs.
+    then = datetime(2026, 12, 16, 4, 46, 39, tzinfo=timezone.utc)
+    then_event = await _calendar_event(
+        principal.id, then, then + timedelta(minutes=30), "Chang 1:1"
+    )
+
+    async def upload(name: str) -> tuple[str, dict]:
+        r = await client.post(
+            "/api/v1/recordings/upload",
+            files={"file": (f"{name}.mp4", b"fake-video-bytes" * 100, "video/mp4")},
+            data={"title": name},
+            headers={"x-csrf-token": login},
+        )
+        assert r.status_code == 201, r.text
+        await _transcribe(r.json()["id"])
+        return r.json()["id"], (await client.get(f"/api/v1/recordings/{r.json()['id']}")).json()
+
+    rid, view = await upload("Call with Chang-20261216_044639-Meeting Recording")
+    assert view["started_at"].startswith("2026-12-16T04:46:39")
+    async with get_sessionmaker()() as db:
+        meeting = await db.get(Meeting, uuid.UUID(view["meeting_id"]))
+        assert meeting is not None and meeting.calendar_item_id == then_event
+
+    # No date anywhere: its own entry under its title, not the meeting on now.
+    rid, view = await upload("Board call")
+    async with get_sessionmaker()() as db:
+        meeting = await db.get(Meeting, uuid.UUID(view["meeting_id"]))
+        event = await db.get(SourceItem, meeting.calendar_item_id)
+        assert event.source == service.ADHOC_SOURCE and event.subject == "Board call"
+
+
 async def test_recordings_can_be_turned_off(client, login, queued, monkeypatch):
     monkeypatch.setattr(get_settings(), "recordings_enabled", False)
     _d, _k, token, _ = await _pair(client, login)

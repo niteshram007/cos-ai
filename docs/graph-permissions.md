@@ -45,6 +45,7 @@ This page is for the Microsoft 365, Exchange and Teams admins. It lists every pe
 | `OnlineMeetings.Read.All` | 2 | **Teams application access policy** (CEO only) | Meeting lookup |
 | `OnlineMeetingTranscript.Read.All` | 2 | **Teams application access policy** (CEO only) | Meeting transcripts |
 | `CallRecords.Read.All` | 2 | Tenant-wide; the app filters to the CEO during processing | Call metadata |
+| `Presence.Read.All` | 6 | Tenant-wide read of Teams presence; the app reads only signed-in users' own presence, at most every 10 s each | Browser call recording: start recording when Teams shows the person "In a call" (`GET /users/{id}/presence`) |
 
 ## 3. Scoping application mail and calendar access to the CEO only
 

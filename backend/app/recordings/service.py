@@ -22,6 +22,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -78,6 +79,15 @@ MEETING_SOURCES = ("calendar", ADHOC_SOURCE)
 # (or at least MIN_OVERLAP_SECONDS), so a call that ran over still matches its event.
 MIN_OVERLAP_SHARE = 0.25
 MIN_OVERLAP_SECONDS = 5 * 60
+# An upload whose start time nobody gave (no form field, no date in the file name) is stamped
+# with the upload time: it is then not matched to the calendar meeting going on at upload time.
+UPLOAD_TIME_UNKNOWN = timedelta(minutes=2)
+# Recording names that carry the call's start in UTC: Teams ("Call with Ana-20261216_044639-
+# Meeting Recording") and Zoom ("GMT20261216-044639_Recording").
+_NAME_TIMES = (
+    re.compile(r"-(\d{8})_(\d{6})-Meeting Recording", re.IGNORECASE),
+    re.compile(r"GMT(\d{8})-(\d{6})"),
+)
 # Consecutive segments from the same speaker are merged unless separated by this long a pause.
 MERGE_GAP_SECONDS = 2.0
 
@@ -665,6 +675,28 @@ def _skip_event(e: SourceItem) -> bool:
     )
 
 
+def upload_time_from_name(name: str, now: datetime | None = None) -> datetime | None:
+    """The call's start from a Teams or Zoom recording's file name (UTC), if it has one."""
+    now = now or datetime.now(timezone.utc)
+    for pattern in _NAME_TIMES:
+        if m := pattern.search(name):
+            try:
+                t = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+            except ValueError:
+                continue
+            t = t.replace(tzinfo=timezone.utc)
+            if datetime(2000, 1, 1, tzinfo=timezone.utc) < t <= now:
+                return t
+    return None
+
+
+def upload_time_unknown(rec: Recording) -> bool:
+    """An upload stamped with its upload time (see UPLOAD_TIME_UNKNOWN)."""
+    if rec.origin != "upload" or rec.created_at is None:
+        return False
+    return abs(rec.started_at - rec.created_at) < UPLOAD_TIME_UNKNOWN
+
+
 async def find_calendar_event(
     db: AsyncSession, principal_id: uuid.UUID, start: datetime, end: datetime
 ) -> SourceItem | None:
@@ -787,6 +819,8 @@ async def _event_for(db: AsyncSession, rec: Recording) -> SourceItem | None:
         meeting = await db.get(Meeting, rec.meeting_id)
         if meeting is not None:
             return await db.get(SourceItem, meeting.calendar_item_id)
+    if upload_time_unknown(rec):
+        return None
     seconds = duration_seconds(rec) or 60.0
     end = rec.ended_at or rec.started_at + timedelta(seconds=seconds)
     return await find_calendar_event(db, rec.principal_id, rec.started_at, end)
@@ -1108,7 +1142,13 @@ async def _store(
         return {"skipped": "no principal"}
 
     end = rec.ended_at or rec.started_at + timedelta(seconds=seconds)
-    event = await find_calendar_event(db, rec.principal_id, rec.started_at, end)
+    # An upload of unknown time gets its own entry: whatever meeting was on while it was
+    # uploaded is not the one it recorded.
+    event = (
+        None
+        if upload_time_unknown(rec)
+        else await find_calendar_event(db, rec.principal_id, rec.started_at, end)
+    )
     me = principal.display_name or principal.email or "Me"
     others = await _other_party(db, principal, event)
     turns = to_turns(label_segments(segments, stereo, SAMPLE_RATE, me=me, others=others))

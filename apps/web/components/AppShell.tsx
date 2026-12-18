@@ -8,6 +8,7 @@ import { ContextPanel } from "@/components/ContextPanel";
 import { DesktopUpdateBanner } from "@/components/DesktopUpdateBanner";
 import { Menu } from "@/components/Menu";
 import { MICROSOFT, NAV, Sidebar } from "@/components/Sidebar";
+import { CallWatcher } from "@/components/recorder/CallWatcher";
 import { MeetingStartPrompt } from "@/components/recorder/MeetingPrompt";
 import { RecorderBar, RecorderProvider } from "@/components/recorder/RecorderProvider";
 import { TaskBar } from "@/components/TaskBar";
@@ -278,6 +279,7 @@ function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; child
       <DesktopUpdateBanner />
       <RecorderBar />
       <MeetingStartPrompt />
+      <CallWatcher />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Sidebar: inline on desktop (collapsible), a drawer on narrow screens. */}
         <aside
