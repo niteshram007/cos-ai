@@ -148,6 +148,42 @@ case "$cmd" in
     # For someone who lost their authenticator and recovery codes (incl. bootstrap admins).
     compose exec api python -m app.cli reset-mfa
     ;;
+  set-anthropic-key)
+    # Replace the organisation's Anthropic API key. Typed hidden, never printed or put on a
+    # command line; checked with Anthropic before anything changes; .env.prod is backed up first.
+    read -rsp "New Anthropic API key (typing is hidden): " key; echo
+    [[ "$key" == sk-ant-* ]] || die "that doesn't look like an Anthropic API key (it starts with sk-ant-)"
+    say "Checking the key with Anthropic"
+    printf '%s' "$key" | compose exec -T api python -c '
+import sys, anthropic
+try:
+    anthropic.Anthropic(api_key=sys.stdin.read().strip(), max_retries=1).models.list(limit=1)
+except anthropic.AuthenticationError:
+    sys.exit("Anthropic refused this key: check it and try again. Nothing was changed.")
+except Exception as exc:
+    sys.exit(f"Could not check the key ({type(exc).__name__}). Nothing was changed.")
+print("The key works.")' || die "key not changed"
+    backup="$COS_ENV_FILE.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+    cp -p "$COS_ENV_FILE" "$backup" && chmod 600 "$backup"
+    printf '%s' "$key" | python3 -c '
+import os, sys, tempfile
+path, key = sys.argv[1], sys.stdin.read().strip()
+lines = open(path).read().splitlines()
+out = [("ANTHROPIC_API_KEY=" + key) if l.startswith("ANTHROPIC_API_KEY=") else l for l in lines]
+if out == lines or not any(l.startswith("ANTHROPIC_API_KEY=") for l in lines):
+    out = [l for l in out if not l.startswith("ANTHROPIC_API_KEY=")] + ["ANTHROPIC_API_KEY=" + key]
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, "w") as f:
+    f.write("\n".join(out) + "\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)' "$COS_ENV_FILE"
+    unset key
+    say "Key saved (previous settings: $backup). Restarting the services that use it"
+    export COS_VERSION="$(cat "$APP/DEPLOYED_VERSION" 2>/dev/null || echo latest)"
+    compose up -d --no-build
+    wait_healthy
+    say "Done: the new key is in use. To undo: cp -p $backup $COS_ENV_FILE, then remote.sh up"
+    ;;
   encrypt-documents) compose exec -T api python -m app.cli encrypt-documents </dev/null ;;
   login-link)
     [[ -n "${2:-}" ]] || die "usage: remote.sh login-link <email>"

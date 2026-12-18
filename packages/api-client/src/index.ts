@@ -226,13 +226,19 @@ export type AdminUsageRow = {
   /** Chat plus background work, estimated. */
   cost_usd: number;
   background_cost_usd: number;
+  /** This month's spend on the organisation's key (null for "today"). */
+  allowance_spent_usd?: number | null;
 };
 export type AdminUsage = {
   period: "today" | "month";
   since: string;
   people: AdminUsageRow[];
   totals: { replies: number; input_tokens: number; output_tokens: number; cost_usd: number };
+  /** Each person's monthly AI allowance on the organisation's key; 0 = no cap. */
+  allowance_usd?: number;
 };
+/** This month's AI allowance on the organisation's key (cap 0 = no cap). */
+export type AiAllowance = { cap_usd: number; spent_usd: number; left_usd: number | null; reached: boolean; renews_on: string };
 export type AdminApiToken = ApiTokenInfo & { owner_email: string; owner_name: string | null; revoked_at: string | null };
 
 export type WebhookInfo = {
@@ -1456,7 +1462,7 @@ export const api = {
   editMemory: (id: string, patch: Partial<Pick<KnowledgeFact, "content" | "category" | "pinned">>) =>
     request<KnowledgeFact>(`/api/v1/agent/memory/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteMemory: (id: string) => request<{ status: string }>(`/api/v1/agent/memory/${id}`, { method: "DELETE" }),
-  usage: () => request<{ today: Usage; month: Usage }>("/api/v1/agent/usage"),
+  usage: () => request<{ today: Usage; month: Usage; allowance?: AiAllowance }>("/api/v1/agent/usage"),
 
   // Daily reports (morning and afternoon, or generated on demand; 429 within 10 minutes of the last)
   reports: (limit = 30) => request<{ reports: Report[] }>(`/api/v1/reports?limit=${limit}`),

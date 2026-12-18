@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import allowance
 from app.core.config import get_settings
 from app.db.models import Commitment, Meeting, Principal, Report, SourceItem
 from app.intelligence.notify import notify
@@ -179,7 +180,11 @@ async def generate_weekly(
     start = datetime.combine(monday, time(0, 0), tzinfo=tz).astimezone(timezone.utc)
     facts = await gather_week(db, principal, start, now)
     markdown, usage, model = plain_weekly(facts), None, None
-    if facts["meetings"] and client is not None:
+    if (
+        facts["meetings"]
+        and client is not None
+        and not await allowance.reached(db, None, principal.id, now)
+    ):
         try:
             text, usage = await _write(client, facts, f"{monday:%d %b} to {local:%a %d %b}")
             if text:

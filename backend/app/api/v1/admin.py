@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
+from app.agent import allowance
 from app.api.deps import CurrentSession, DbDep, RecentAuth, RedisDep, SettingsDep
 from app.audit.writer import write_audit
 from app.auth.access import (
@@ -29,6 +30,7 @@ from app.auth.access import (
 from app.auth.mfa import disable_mfa, mfa_enabled
 from app.auth.passwords import WeakPassword, clear_failures, hash_password
 from app.auth.sessions import revoke_all_sessions
+from app.core.config import get_settings
 from app.db.models import (
     AccessGrant,
     ApiToken,
@@ -511,6 +513,10 @@ async def usage(
                 "cache_read_tokens": u["cache_read_tokens"],
                 "cost_usd": round(u["cost_usd"] + u["background_cost_usd"], 4),
                 "background_cost_usd": round(u["background_cost_usd"], 4),
+                # This month's spend on the organisation's key, against the monthly allowance.
+                "allowance_spent_usd": round(await allowance.month_spend(db, pid, now), 4)
+                if period == "month"
+                else None,
             }
         )
     out.sort(key=lambda r: r["cost_usd"], reverse=True)
@@ -518,7 +524,13 @@ async def usage(
         k: (round(sum(r[k] for r in out), 4) if k.endswith("usd") else sum(r[k] for r in out))
         for k in ("replies", "input_tokens", "output_tokens", "cost_usd")
     }
-    return {"period": period, "since": start.isoformat(), "people": out, "totals": totals}
+    return {
+        "period": period,
+        "since": start.isoformat(),
+        "people": out,
+        "totals": totals,
+        "allowance_usd": get_settings().ai_monthly_cap_usd,
+    }
 
 
 @router.get("/api-tokens")

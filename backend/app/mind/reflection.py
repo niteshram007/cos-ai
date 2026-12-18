@@ -43,6 +43,7 @@ from sqlalchemy import Text, and_, cast, delete, func, select
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import allowance
 from app.agent.knowledge import add_fact
 from app.agent.pricing import cost
 from app.core.config import get_settings
@@ -550,6 +551,8 @@ async def reflect(
         settings.mind_daily_budget_usd + settings.mind_reflect_max_usd
     ):
         stats["skipped"] = "daily budget reached"
+    elif await allowance.reached(db, redis, principal.id, now):
+        stats["skipped"] = "monthly allowance reached"
     else:
         try:
             out, model_name, spend = await write_with_model(client, principal, day, material)

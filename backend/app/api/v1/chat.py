@@ -20,7 +20,7 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
 
 from app.actions.tools import ACTION_TOOLS
-from app.agent import conversations
+from app.agent import allowance, conversations
 from app.agent.capabilities import microsoft_connected, tools_for
 from app.agent.knowledge import (
     KNOWLEDGE_TOOLS,
@@ -259,6 +259,36 @@ async def chat(
                 conv.updated_at = func.now()
                 await db.commit()
                 return
+            if provider.kind == "org":
+                state = await allowance.status(db, redis, principal_id)
+                if state["reached"]:
+                    # This month's AI allowance on the organisation's key is used up: a short
+                    # notice instead of a model call (it isn't counted as a reply).
+                    text = allowance.notice(state)
+                    yield _sse("route", {"tier": "local", "model": None})
+                    yield _sse("text", {"text": text})
+                    yield _sse("done", {"citations": {}})
+                    await conversations.persist(
+                        db,
+                        conv.id,
+                        [
+                            TurnRecord(
+                                "user",
+                                [{"type": "text", "text": body.message}],
+                                visible=True,
+                                meta={"text": body.message},
+                            ),
+                            TurnRecord(
+                                "assistant",
+                                [{"type": "text", "text": text}],
+                                visible=True,
+                                meta={"text": text, "kind": "notice", "tier": "local"},
+                            ),
+                        ],
+                    )
+                    conv.updated_at = func.now()
+                    await db.commit()
+                    return
             connected = await microsoft_connected(db, principal_id)
             facts = await list_facts(db, principal_id, PROMPT_FACTS)
             memory_text = knowledge_block(facts)
@@ -370,6 +400,8 @@ async def chat(
                     for r in records:
                         if r.role == "assistant":
                             r.meta["tier"] = decision.tier
+                            # Whose key paid (the monthly allowance counts only the org's).
+                            r.meta["provider"] = provider.kind
                     # Persist whatever was produced, even if the client disconnected mid-stream.
                     await conversations.persist(db, conv.id, records)
                     conv.updated_at = func.now()

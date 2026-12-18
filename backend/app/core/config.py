@@ -234,6 +234,11 @@ class Settings(BaseSettings):
     # Estimated model spend after which a background task pauses (USD, from agent/pricing.py).
     # Resuming it grants this much again.
     task_max_cost_usd: float = 3.0
+    # Each person's monthly AI allowance on the organisation's key (USD, estimated from
+    # agent/pricing.py; chat, reports and the background assistant). 0 = no cap. app.agent.allowance
+    ai_monthly_cap_usd: float = 10.0
+    # Chat is for work: clearly personal or leisure requests are pointed to the Claude app.
+    chat_work_only: bool = True
     # Awareness core (app.mind): background senses, attention and thoughts.
     mind_enabled: bool = True
     mind_pulse_seconds: int = 300

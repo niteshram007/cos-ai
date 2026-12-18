@@ -37,6 +37,7 @@ from redis.asyncio import Redis
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import allowance
 from app.agent.pricing import cost
 from app.core.config import get_settings
 from app.core.metrics import record_llm
@@ -336,6 +337,8 @@ async def pulse(
             stats["skipped"] = "no model configured"
         elif await spent_today(db, redis, principal, now) >= settings.mind_daily_budget_usd:
             stats["skipped"] = "daily budget reached"
+        elif await allowance.reached(db, redis, principal.id, now):
+            stats["skipped"] = "monthly allowance reached"
         else:
             await _voice(db, redis, client, principal, worth, situations, focus, notes, now, stats)
 

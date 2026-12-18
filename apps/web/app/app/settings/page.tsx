@@ -9,6 +9,7 @@ import {
   api,
   ApiError,
   errorText,
+  type AiAllowance,
   type AiChoice,
   type AiTestResult,
   type MfaStatus,
@@ -438,6 +439,27 @@ const requestError = (err: unknown) =>
     ? err.detail.charAt(0).toUpperCase() + err.detail.slice(1)
     : errorText(err, "Could not send your request.");
 
+/** This month's AI allowance on the organisation's key: "$3.20 of $10 used, renews 1 Jan". */
+function AllowanceLine() {
+  const [a, setA] = useState<AiAllowance | null>(null);
+  useEffect(() => {
+    api
+      .usage()
+      .then((u) => setA(u.allowance ?? null))
+      .catch(() => undefined);
+  }, []);
+  if (!a || a.cap_usd <= 0) return null;
+  const money = (n: number) => `$${n.toFixed(2)}`;
+  const renews = new Date(`${a.renews_on}T00:00:00`).toLocaleDateString([], { day: "numeric", month: "short" });
+  return (
+    <p className={`text-xs ${a.reached ? "rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800" : "text-slate-500"}`}>
+      {a.reached
+        ? `You've used this month's AI allowance (${money(a.cap_usd)}). Chat answers again on ${renews}; your own Claude key (below) isn't limited.`
+        : `AI allowance this month: ${money(a.spent_usd)} of ${money(a.cap_usd)} used. Renews ${renews}.`}
+    </p>
+  );
+}
+
 function AiModelSection({ ai, onChange }: { ai: MyAi; onChange: (view: AiChoice) => void }) {
   const [test, setTest] = useState<AiTestResult | "running" | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
@@ -485,6 +507,7 @@ function AiModelSection({ ai, onChange }: { ai: MyAi; onChange: (view: AiChoice)
           {test && test !== "running" && <TestResult result={test} />}
         </div>
       </div>
+      {ai.provider === "org" && <AllowanceLine />}
       {ai.provider === "org" && !ai.org_available && (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
           The organisation&apos;s Claude account isn&apos;t set up on this server, so chat can&apos;t answer you yet. Request

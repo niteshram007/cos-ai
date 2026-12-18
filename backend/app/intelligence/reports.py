@@ -19,6 +19,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import allowance
 from app.core.config import get_settings
 from app.db.models import (
     AccessGrant,
@@ -257,7 +258,8 @@ async def generate(
     }.get(kind, f"Report · {when}, {local.strftime('%H:%M')}")
     quiet = not any(stats_of(facts).values()) and not facts["unfinished_tasks"]
     markdown, usage, model = plain_report(facts), None, None
-    if not quiet and client is not None:
+    # At the monthly AI allowance (app.agent.allowance) the report is the plain one.
+    if not quiet and client is not None and not await allowance.reached(db, redis, principal.id):
         label = f"{start.astimezone(zone(principal)):%a %d %b %H:%M} to {local:%a %d %b %H:%M} ({zone(principal).key})"
         try:
             text, usage = await write_with_model(client, facts, label)

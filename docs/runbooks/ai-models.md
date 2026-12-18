@@ -113,3 +113,18 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   `previous-version.txt` and `env.prod.bak`. Checked after: all services up, no errors, `/login` shows
   "Sign in with Microsoft — Opens your workspace" and "Administrator sign-in", `/api/v1/admin/*` 401 without a session.
   Rollback: `scripts/deploy.sh rollback`.
+
+## Monthly AI allowance and work-only chat (since 2026-12-18)
+
+- **Allowance:** each person may spend `AI_MONTHLY_CAP_USD` (default **$10**) a calendar month (UTC) on the
+  organisation's Claude key: chat replies, reports and the background assistant, estimated from
+  `app/agent/pricing.py` (`app/agent/allowance.py`). At the cap chat answers with a short notice instead of
+  calling the model, reports are the plain (no-AI) version and the background assistant skips its model
+  calls, until the 1st. Their own Claude key or a model endpoint isn't counted or capped. Admin → Usage
+  shows "Allowance used" per person; Settings → AI model shows each person theirs. `0` = no cap.
+  Not counted (organisation-wide, not per person): meeting summaries and item extraction.
+- **Work only:** `CHAT_WORK_ONLY=true` (default) adds an instruction to the chat prompts: clearly personal or
+  leisure requests get a warm one-or-two-sentence pointer to the Claude app (claude.ai, desktop, mobile);
+  anything plausibly for work is answered; people in distress are always helped first.
+- **New organisation key:** `scripts/deploy.sh set-anthropic-key` asks for the key (typed hidden), checks it
+  with Anthropic, backs up `.env.prod` (`.env.prod.bak-<time>`, mode 600), saves it and restarts the services.

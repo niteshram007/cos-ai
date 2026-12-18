@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.agent import allowance
 from app.agent.capabilities import microsoft_connected
 from app.agent.knowledge import CATEGORIES, Category, add_fact, clean, fact_view, list_facts
 from app.agent.pricing import cost
@@ -155,8 +156,9 @@ def _add(total: dict[str, Any], model: str | None, usage: dict[str, Any] | None)
 
 
 @router.get("/usage")
-async def usage(session: CurrentSession, db: DbDep) -> dict[str, Any]:
-    """Tokens and estimated cost today and this month (the user's timezone)."""
+async def usage(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str, Any]:
+    """Tokens and estimated cost today and this month (the user's timezone), and the monthly AI
+    allowance on the organisation's key (`allowance`, see app.agent.allowance)."""
     principal = await db.get(Principal, session.principal_uuid)
     if principal is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not_authenticated")
@@ -197,4 +199,4 @@ async def usage(session: CurrentSession, db: DbDep) -> dict[str, Any]:
             _add(b, model, rep_usage)
     for b in out.values():
         b["cost_usd"] = round(b["cost_usd"], 4)
-    return out
+    return {**out, "allowance": await allowance.status(db, redis, principal.id)}

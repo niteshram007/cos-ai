@@ -24,6 +24,8 @@ export default function UsagePage() {
   }, [period]);
 
   const shown = data?.period === period ? data : null;
+  const cap = shown?.allowance_usd ?? 0;
+  const capped = period === "month" && cap > 0;
   return (
     <div className="space-y-6">
       <div className="flex items-end justify-between gap-4">
@@ -72,19 +74,20 @@ export default function UsagePage() {
               <th className="px-4 py-2 text-right font-medium">Output tokens</th>
               <th className="px-4 py-2 text-right font-medium">Background</th>
               <th className="px-4 py-2 text-right font-medium">Estimated cost</th>
+              {capped && <th className="px-4 py-2 text-right font-medium">Allowance used</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
             {!shown && !error && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-slate-500">
+                <td colSpan={capped ? 7 : 6} className="px-4 py-6 text-slate-500">
                   Loading…
                 </td>
               </tr>
             )}
             {shown && shown.people.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-slate-500">
+                <td colSpan={capped ? 7 : 6} className="px-4 py-6 text-slate-500">
                   No AI usage in this period.
                 </td>
               </tr>
@@ -100,6 +103,13 @@ export default function UsagePage() {
                 <td className="px-4 py-2.5 text-right tabular-nums">{num.format(p.output_tokens)}</td>
                 <td className="px-4 py-2.5 text-right tabular-nums">{usd.format(p.background_cost_usd)}</td>
                 <td className="px-4 py-2.5 text-right font-medium tabular-nums">{usd.format(p.cost_usd)}</td>
+                {capped && (
+                  <td
+                    className={`px-4 py-2.5 text-right tabular-nums ${(p.allowance_spent_usd ?? 0) >= cap ? "font-medium text-rose-700" : ""}`}
+                  >
+                    {usd.format(p.allowance_spent_usd ?? 0)} of {usd.format(cap)}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -107,6 +117,8 @@ export default function UsagePage() {
       </div>
       <p className="text-[12px] text-slate-500">
         Background is work the assistant does on its own (focus, reminders). Costs are estimates from list prices.
+        {capped &&
+          ` Each person may spend ${usd.format(cap)} a month on the organisation's key (chat, reports, background); at that point chat pauses until the 1st. Their own Claude key or a model endpoint isn't counted.`}
       </p>
     </div>
   );
