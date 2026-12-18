@@ -159,12 +159,7 @@ async def start(body: StartIn, request: Request, db: DbDep, redis: RedisDep) -> 
     return {**service.view(rec), "chunk_max_bytes": get_settings().recording_chunk_max_bytes}
 
 
-@device_router.put("/{recording_id}/chunks/{seq}")
-async def put_chunk(
-    recording_id: uuid.UUID, seq: int, request: Request, db: DbDep, redis: RedisDep
-) -> dict[str, Any]:
-    device = await _device(request, db, redis)
-    rec = await _device_recording(db, device, recording_id)
+async def _put_chunk(request: Request, db: DbDep, rec: Recording, seq: int) -> dict[str, Any]:
     limit = get_settings().recording_chunk_max_bytes
     data = bytearray()
     async for part in request.stream():
@@ -180,12 +175,7 @@ async def put_chunk(
     return {"seq": seq, "stored": stored, "chunks": len(rec.chunks)}
 
 
-@device_router.post("/{recording_id}/complete")
-async def complete(
-    recording_id: uuid.UUID, body: CompleteIn, request: Request, db: DbDep, redis: RedisDep
-) -> dict[str, Any]:
-    device = await _device(request, db, redis)
-    rec = await _device_recording(db, device, recording_id)
+async def _complete(db: DbDep, rec: Recording, body: CompleteIn) -> dict[str, Any]:
     try:
         ready = await service.complete(
             db, rec, chunk_count=body.chunk_count, ended_at=body.ended_at
@@ -195,6 +185,24 @@ async def complete(
     if ready:
         await _queue(rec)
     return service.view(rec)
+
+
+@device_router.put("/{recording_id}/chunks/{seq}")
+async def put_chunk(
+    recording_id: uuid.UUID, seq: int, request: Request, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    device = await _device(request, db, redis)
+    rec = await _device_recording(db, device, recording_id)
+    return await _put_chunk(request, db, rec, seq)
+
+
+@device_router.post("/{recording_id}/complete")
+async def complete(
+    recording_id: uuid.UUID, body: CompleteIn, request: Request, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    device = await _device(request, db, redis)
+    rec = await _device_recording(db, device, recording_id)
+    return await _complete(db, rec, body)
 
 
 async def _forget_catch_up(redis: Any, recording_id: uuid.UUID) -> None:
@@ -208,16 +216,11 @@ class CatchUpIn(BaseModel):
     minutes: int = Field(default=5, ge=1, le=15)
 
 
-@device_router.post("/{recording_id}/catch-up", status_code=status.HTTP_202_ACCEPTED)
-async def catch_up(
-    recording_id: uuid.UUID, body: CatchUpIn, request: Request, db: DbDep, redis: RedisDep
+async def _start_catch_up(
+    redis: Any, rec: Recording, principal_id: uuid.UUID, minutes: int
 ) -> dict[str, Any]:
-    """ "What did I miss?" during a recording: transcribe and summarise the last few minutes
-    uploaded so far. Runs on the transcription queue; poll GET /catch-up/{job_id}."""
     import json
 
-    device = await _device(request, db, redis)
-    rec = await _device_recording(db, device, recording_id)
     if rec.status != "recording" or not rec.chunks:
         raise HTTPException(status.HTTP_409_CONFLICT, "nothing recorded yet")
     job_id = str(uuid.uuid4())
@@ -228,11 +231,7 @@ async def catch_up(
     await redis.set(
         f"catchup:{job_id}",
         json.dumps(
-            {
-                "status": "queued",
-                "principal_id": str(device.principal_id),
-                "recording_id": str(rec.id),
-            }
+            {"status": "queued", "principal_id": str(principal_id), "recording_id": str(rec.id)}
         ),
         ex=60 * 60,
     )
@@ -242,7 +241,7 @@ async def catch_up(
         await anyio.to_thread.run_sync(
             lambda: celery_app.send_task(
                 TASK_CATCH_UP,
-                kwargs={"recording_id": str(rec.id), "job_id": job_id, "minutes": body.minutes},
+                kwargs={"recording_id": str(rec.id), "job_id": job_id, "minutes": minutes},
             )
         )
     except Exception as exc:  # noqa: BLE001
@@ -253,20 +252,37 @@ async def catch_up(
     return {"job_id": job_id}
 
 
+async def _catch_up_result(
+    redis: Any, job_id: uuid.UUID, principal_id: uuid.UUID
+) -> dict[str, Any]:
+    import json
+
+    raw = await redis.get(f"catchup:{job_id}")
+    data = json.loads(raw) if raw else None
+    if not data or data.get("principal_id") != str(principal_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    data.pop("principal_id", None)
+    data.pop("recording_id", None)
+    return dict(data)
+
+
+@device_router.post("/{recording_id}/catch-up", status_code=status.HTTP_202_ACCEPTED)
+async def catch_up(
+    recording_id: uuid.UUID, body: CatchUpIn, request: Request, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    """ "What did I miss?" during a recording: transcribe and summarise the last few minutes
+    uploaded so far. Runs on the transcription queue; poll GET /catch-up/{job_id}."""
+    device = await _device(request, db, redis)
+    rec = await _device_recording(db, device, recording_id)
+    return await _start_catch_up(redis, rec, device.principal_id, body.minutes)
+
+
 @device_router.get("/catch-up/{job_id}")
 async def catch_up_result(
     job_id: uuid.UUID, request: Request, db: DbDep, redis: RedisDep
 ) -> dict[str, Any]:
-    import json
-
     device = await _device(request, db, redis)
-    raw = await redis.get(f"catchup:{job_id}")
-    data = json.loads(raw) if raw else None
-    if not data or data.get("principal_id") != str(device.principal_id):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-    data.pop("principal_id", None)
-    data.pop("recording_id", None)
-    return data
+    return await _catch_up_result(redis, job_id, device.principal_id)
 
 
 @device_router.delete("/{recording_id}")
@@ -292,6 +308,95 @@ async def _own(db: DbDep, session: CurrentSession, recording_id: uuid.UUID) -> R
     if rec is None or rec.principal_id != session.principal_uuid or rec.status == "deleted":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
     return rec
+
+
+# --- browser recorder (same PCM format and live transcription as the desktop app) ---------------
+
+
+class LiveStartIn(BaseModel):
+    started_at: datetime
+    title: str | None = Field(default=None, max_length=200)
+    channels: Literal[1, 2] = 2
+
+
+async def _live(db: DbDep, session: CurrentSession, recording_id: uuid.UUID) -> Recording:
+    rec = await _own(db, session, recording_id)
+    if rec.origin != "browser":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    return rec
+
+
+@router.get("/live/schedule")
+async def live_schedule(session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    """Meetings in the next few hours and what to do when one starts (the browser prompts)."""
+    _enabled()
+    principal = await db.get(Principal, session.principal_uuid)
+    if principal is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    return await autorecord.schedule(db, principal, datetime.now(timezone.utc))
+
+
+@router.post("/live", status_code=status.HTTP_201_CREATED)
+async def live_start(body: LiveStartIn, session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    """Start recording a meeting in the browser: 16 kHz 16-bit PCM chunks (channel 0 the
+    microphone, channel 1 the shared meeting tab), transcribed while it runs."""
+    _enabled()
+    rec = Recording(
+        principal_id=session.principal_uuid,
+        device_id=None,
+        origin="browser",
+        title=(body.title or "").strip() or None,
+        status="recording",
+        started_at=body.started_at.astimezone(timezone.utc),
+        sample_rate=16000,
+        channels=body.channels,
+        chunks=[],
+        media_type="audio/wav",
+    )
+    db.add(rec)
+    await db.flush()
+    await write_audit(
+        db,
+        action="recording.started",
+        actor_type="user",
+        actor_id=str(session.principal_uuid),
+        principal_id=session.principal_uuid,
+        target=str(rec.id),
+        details={"origin": "browser"},
+    )
+    await db.commit()
+    return {**service.view(rec), "chunk_max_bytes": get_settings().recording_chunk_max_bytes}
+
+
+@router.put("/live/{recording_id}/chunks/{seq}")
+async def live_chunk(
+    recording_id: uuid.UUID, seq: int, request: Request, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    rec = await _live(db, session, recording_id)
+    return await _put_chunk(request, db, rec, seq)
+
+
+@router.post("/live/{recording_id}/complete")
+async def live_complete(
+    recording_id: uuid.UUID, body: CompleteIn, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    rec = await _live(db, session, recording_id)
+    return await _complete(db, rec, body)
+
+
+@router.post("/live/{recording_id}/catch-up", status_code=status.HTTP_202_ACCEPTED)
+async def live_catch_up(
+    recording_id: uuid.UUID, body: CatchUpIn, session: CurrentSession, db: DbDep, redis: RedisDep
+) -> dict[str, Any]:
+    rec = await _live(db, session, recording_id)
+    return await _start_catch_up(redis, rec, session.principal_uuid, body.minutes)
+
+
+@router.get("/live/catch-up/{job_id}")
+async def live_catch_up_result(
+    job_id: uuid.UUID, session: CurrentSession, redis: RedisDep
+) -> dict[str, Any]:
+    return await _catch_up_result(redis, job_id, session.principal_uuid)
 
 
 @router.get("")
@@ -362,7 +467,9 @@ async def audio(
     if partial:
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
     media = (
-        "audio/wav" if rec.origin == "desktop" else (rec.media_type or "application/octet-stream")
+        "audio/wav"
+        if rec.origin in service.PCM_ORIGINS
+        else (rec.media_type or "application/octet-stream")
     )
     return StreamingResponse(
         service.iter_audio(rec, start, end),

@@ -89,6 +89,11 @@ class RecordingError(Exception):
         self.message = message
 
 
+# Recordings that arrive as raw 16 kHz PCM chunks while the meeting runs: the desktop app, and the
+# browser recorder (same format: channel 0 microphone, channel 1 meeting audio).
+PCM_ORIGINS = ("desktop", "browser")
+
+
 def _dir_key(rec: Recording) -> str:
     return f"recordings/{rec.principal_id}/{rec.id}"
 
@@ -98,7 +103,7 @@ def chunk_key(rec: Recording, seq: int) -> str:
 
 
 def duration_seconds(rec: Recording) -> float | None:
-    if rec.origin != "desktop":
+    if rec.origin not in PCM_ORIGINS:
         if rec.started_at and rec.ended_at:
             return (rec.ended_at - rec.started_at).total_seconds()
         return None
@@ -156,16 +161,16 @@ async def add_chunk(db: AsyncSession, rec: Recording, seq: int, data: bytes) -> 
     settings = get_settings()
     if rec.status != "recording":
         raise RecordingError(409, f"recording is {rec.status}")
-    if not 0 <= seq < (max_chunks() if rec.origin == "desktop" else UPLOAD_MAX_CHUNKS):
+    if not 0 <= seq < (max_chunks() if rec.origin in PCM_ORIGINS else UPLOAD_MAX_CHUNKS):
         raise RecordingError(422, "chunk number out of range")
     if not data or len(data) > settings.recording_chunk_max_bytes:
         raise RecordingError(413, "chunk is empty or too large")
-    if rec.origin == "desktop" and len(data) % (2 * rec.channels):
+    if rec.origin in PCM_ORIGINS and len(data) % (2 * rec.channels):
         raise RecordingError(422, "chunk is not whole 16-bit samples")
     if seq in rec.chunks:
         return False
     max_bytes = settings.recording_max_seconds * rec.sample_rate * rec.channels * 2
-    if rec.origin == "desktop" and rec.bytes_received + len(data) > max_bytes:
+    if rec.origin in PCM_ORIGINS and rec.bytes_received + len(data) > max_bytes:
         raise RecordingError(413, "recording is longer than allowed")
     key = chunk_key(rec, seq)
     await write_file(key, data)
@@ -225,7 +230,7 @@ async def complete(
         if ended_at <= rec.started_at:
             raise RecordingError(422, "ended_at is before started_at")
         end = ended_at
-    elif rec.origin == "desktop":
+    elif rec.origin in PCM_ORIGINS:
         end = rec.started_at + timedelta(seconds=duration_seconds(rec) or 0)
     else:
         end = None
@@ -601,7 +606,7 @@ def _wav_header(rec: Recording) -> bytes:
 
 def audio_size(rec: Recording) -> int:
     body = sum(_plain_size(chunk_key(rec, s)) for s in rec.chunks)
-    return body + (44 if rec.origin == "desktop" else 0)
+    return body + (44 if rec.origin in PCM_ORIGINS else 0)
 
 
 def iter_audio(rec: Recording, start: int, end: int):  # noqa: ANN201 - sync generator
@@ -609,7 +614,7 @@ def iter_audio(rec: Recording, start: int, end: int):  # noqa: ANN201 - sync gen
     original file for uploads. One chunk is decrypted at a time; chunks before `start` are
     skipped by size without decrypting them."""
     pos = 0
-    if rec.origin == "desktop":
+    if rec.origin in PCM_ORIGINS:
         header = _wav_header(rec)
         if start < len(header):
             yield header[start : end + 1]
@@ -883,9 +888,9 @@ async def transcribe(
     rec = await db.get(Recording, recording_id)
     if rec is None or rec.status not in ("uploaded", "transcribing", "failed"):
         return {"skipped": rec.status if rec else "missing"}
-    wait = LIVE_LOCK_WAIT if rec.origin == "desktop" else 0.0
+    wait = LIVE_LOCK_WAIT if rec.origin in PCM_ORIGINS else 0.0
     async with stt_lock(db, recording_id, wait=wait) as got:
-        if not got and rec.origin == "desktop":
+        if not got and rec.origin in PCM_ORIGINS:
             log.warning(
                 "a live transcription window is still running; going ahead without it",
                 extra={"recording": str(recording_id)},
@@ -906,7 +911,7 @@ async def _transcribe_claimed(
     # lookup rolls back, which expires it).
     rec = await db.get(Recording, recording_id, populate_existing=True)
     assert rec is not None
-    windows = await load_windows(db, recording_id) if rec.origin == "desktop" else None
+    windows = await load_windows(db, recording_id) if rec.origin in PCM_ORIGINS else None
     await db.commit()  # no transaction left open during speech-to-text
     try:
         result = await anyio.to_thread.run_sync(run_stt, rec, prompt, windows)
@@ -934,7 +939,7 @@ def live_due(rec: Recording, added: int) -> bool:
     so a live job should be queued. A missed or early trigger is harmless: each job transcribes
     every complete window there is, and the final job the rest."""
     s = get_settings()
-    if not s.stt_live or rec.origin != "desktop" or rec.status != "recording":
+    if not s.stt_live or rec.origin not in PCM_ORIGINS or rec.status != "recording":
         return False
     window = s.stt_live_window_seconds * rec.sample_rate * rec.channels * 2
     return (rec.bytes_received - added) // window < rec.bytes_received // window
@@ -1042,7 +1047,7 @@ async def transcribe_live(db: AsyncSession, recording_id: uuid.UUID) -> dict[str
     rec = await db.get(Recording, recording_id)
     if not settings.stt_live:
         return {"skipped": "off"}
-    if rec is None or rec.origin != "desktop" or rec.status != "recording":
+    if rec is None or rec.origin not in PCM_ORIGINS or rec.status != "recording":
         return {"skipped": rec.status if rec else "missing"}
     window = settings.stt_live_window_seconds * SAMPLE_RATE
     search = settings.stt_live_cut_search_seconds * SAMPLE_RATE

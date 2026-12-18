@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ConversationSummary, Me } from "@cos/api-client";
+import { inDesktopApp, type ConversationSummary, type Me } from "@cos/api-client";
 import { Menu } from "@/components/Menu";
 import { Orb } from "@/components/Orb";
 import { useWorkspace } from "@/components/Workspace";
@@ -194,7 +194,7 @@ export function Sidebar({
     const list = [...(ws.conversations ?? [])].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at));
     return q ? list.filter((c) => (c.title ?? "untitled").toLowerCase().includes(q)) : list;
   }, [ws.conversations, query]);
-  // Administration is in a browser (the admin console), not in the workspace.
+  // Administration is in the browser's admin console (user menu → Administration).
   const nav = NAV;
 
   const closeSearch = () => {
@@ -365,6 +365,19 @@ export function Sidebar({
                 navigate();
               },
             },
+            // Administration opens in the browser's admin console (not in the desktop app).
+            ...(me.role === "admin" && me.client !== "desktop" && !inDesktopApp()
+              ? [
+                  {
+                    label: "Administration",
+                    icon: <IconSettings className="h-4 w-4" />,
+                    onSelect: () => {
+                      router.push("/app/admin");
+                      navigate();
+                    },
+                  },
+                ]
+              : []),
             me.client === "desktop"
               ? { label: "Signed in on this computer", note: true, icon: <IconLaptop className="h-4 w-4" /> }
               : { label: "Sign out", icon: <IconLogout className="h-4 w-4" />, onSelect: onLogout },
