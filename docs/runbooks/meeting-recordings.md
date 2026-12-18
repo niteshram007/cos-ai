@@ -312,3 +312,8 @@ calendar meeting was going on then (Michael's two Teams call recordings, uploade
 - An upload of unknown time (stamped within 2 minutes of its creation) is never matched to a
   calendar meeting: it gets its own entry, dated at the upload.
 - After uploading, the Meetings page says the date and name to look for and jumps there.
+- **Deployed 2026-12-18, 09:28 UTC:** release `20261218-092840-ca0aa20` (before: `20261218-083930-1adb140`),
+  no migration. Backup first: `~/cos/shared/predeploy-20261218e/cos-20261218T092829Z.dump` (checksum
+  checked) with manifests, `previous-version.txt` and `env.prod.bak`; no recording was in progress.
+  Checked after: all services up, no errors, file-name dating works, `call-status` answers
+  `permission_missing` until `Presence.Read.All` is granted. Rollback: `scripts/deploy.sh rollback`.
