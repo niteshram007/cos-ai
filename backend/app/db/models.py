@@ -83,9 +83,10 @@ class AccessGrant(UUIDPk, Timestamps, Base):
     mfa_last_step: Mapped[int | None] = mapped_column(BigInteger)
     mfa_recovery: Mapped[list[str] | None] = mapped_column(JSONB)
     # The AI model this person's chat uses (app.agent.providers): "org" (the server's Claude
-    # key), "anthropic" (Claude with this person's own key) or "endpoint" (one of the
-    # organisation's OpenAI-compatible endpoints, e.g. a locally hosted model). Set by an admin
-    # (Admin → People) or by the person (Settings → AI model).
+    # key), "anthropic" (Claude with this person's own key), "endpoint" (one of the
+    # organisation's OpenAI-compatible endpoints, e.g. a locally hosted model) or "custom" (the
+    # person's own endpoint, see ai_custom). Set by an admin (Admin → People); a person's own
+    # choice in Settings becomes a request (ai_request) that an admin approves.
     ai_provider: Mapped[str] = mapped_column(
         String(16), default="org", server_default="org", nullable=False
     )
@@ -96,6 +97,14 @@ class AccessGrant(UUIDPk, Timestamps, Base):
     ai_api_key: Mapped[bytes | None] = mapped_column(LargeBinary)
     ai_key_hint: Mapped[str | None] = mapped_column(String(8))  # last 4 characters, for display
     ai_set_by: Mapped[str | None] = mapped_column(String(8))  # admin | user
+    # Provider "custom": the person's own OpenAI-compatible endpoint, approved by an admin:
+    # {"base_url": ..., "model": ..., "tools": bool}.
+    ai_custom: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # A change the person asked for in Settings, waiting for an admin (Admin → People):
+    # {"provider", "endpoint_id", "base_url", "model", "tools", "has_key", "key_hint",
+    #  "requested_at"}. Its key is kept apart, encrypted. Until approved, the admin's choice holds.
+    ai_request: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    ai_request_key: Mapped[bytes | None] = mapped_column(LargeBinary)
 
 
 class AIEndpoint(UUIDPk, Timestamps, Base):

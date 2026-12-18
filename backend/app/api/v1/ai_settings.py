@@ -7,7 +7,10 @@ Admin (Admin page):
 - PUT /admin/users/{grant_id}/ai: a person's AI model and key (also before they sign in).
 
 Everyone (Settings → AI model):
-- GET/PUT /me/ai: my AI model and key; POST /me/ai/test: try it.
+- GET /me/ai: my AI model (and any pending request); POST /me/ai/test: try the current one;
+- PUT /me/ai: ask for a different one (own Claude key, own endpoint, an organisation endpoint, or
+  the organisation's Claude). It waits for an admin: POST /admin/users/{id}/ai/approve | reject,
+  POST /admin/users/{id}/ai/test-request. DELETE /me/ai/request withdraws it.
 
 Keys are write-only: responses carry only `key_hint` (the last four characters).
 """
@@ -15,8 +18,10 @@ Keys are write-only: responses carry only `key_hint` (the last four characters).
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Literal
 
+import anthropic
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
@@ -33,6 +38,7 @@ from app.agent.providers import (
     open_key,
     provider_for,
     seal_key,
+    verify_claude_key,
 )
 from app.api.deps import CurrentSession, DbDep, RecentAuth, SettingsDep
 from app.api.v1.admin import AdminDep, AdminStepUp
@@ -42,7 +48,7 @@ from app.db.models import AccessGrant, AIEndpoint, Principal
 admin_router = APIRouter(prefix="/admin", tags=["admin"])
 me_router = APIRouter(prefix="/me", tags=["me"])
 
-Provider = Literal["org", "anthropic", "endpoint"]
+Provider = Literal["org", "anthropic", "endpoint", "custom"]
 
 
 def endpoint_view(e: AIEndpoint) -> dict[str, Any]:
@@ -58,12 +64,16 @@ def endpoint_view(e: AIEndpoint) -> dict[str, Any]:
 
 
 def ai_view(g: AccessGrant) -> dict[str, Any]:
+    custom = g.ai_custom if g.ai_provider == "custom" else None
     return {
         "provider": g.ai_provider or "org",
         "endpoint_id": str(g.ai_endpoint_id) if g.ai_endpoint_id else None,
+        "custom": custom,  # {"base_url", "model", "tools"} for provider "custom"
         "has_key": g.ai_api_key is not None,
         "key_hint": g.ai_key_hint,
         "set_by": g.ai_set_by,
+        # What the person asked for in Settings, waiting for an admin (or None).
+        "request": g.ai_request,
     }
 
 
@@ -228,8 +238,21 @@ async def test_endpoint(
 class AIChoice(BaseModel):
     provider: Provider
     endpoint_id: uuid.UUID | None = None
+    # provider "custom": the person's own OpenAI-compatible endpoint (anything is accepted).
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=200)
+    tools: bool = True
     # A new key (Claude, or for the endpoint); "" removes it; absent keeps the stored one.
     api_key: str | None = Field(default=None, max_length=500)
+
+
+def _custom_or_422(body: AIChoice) -> dict[str, Any]:
+    model = (body.model or "").strip()
+    if not body.base_url or not model:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "your endpoint needs an address and a model name"
+        )
+    return {"base_url": _url_or_422(body.base_url), "model": model, "tools": body.tools}
 
 
 async def _apply(db: DbDep, grant: AccessGrant, body: AIChoice, by: str) -> None:
@@ -239,6 +262,7 @@ async def _apply(db: DbDep, grant: AccessGrant, body: AIChoice, by: str) -> None
         grant.ai_endpoint_id = body.endpoint_id
     else:
         grant.ai_endpoint_id = None
+    grant.ai_custom = _custom_or_422(body) if body.provider == "custom" else None
     if body.api_key is not None:
         key = body.api_key.strip()
         grant.ai_api_key = seal_key(key, grant_context(grant.id)) if key else None
@@ -302,26 +326,164 @@ async def my_ai(session: CurrentSession, db: DbDep, settings: SettingsDep) -> di
     }
 
 
-@me_router.put("/ai")
-async def set_my_ai(
-    body: AIChoice, session: CurrentSession, _recent: RecentAuth, db: DbDep
+REQUEST_CONTEXT = "ai-request-key:{}"
+
+
+@me_router.put("/ai", status_code=status.HTTP_202_ACCEPTED)
+async def request_my_ai(
+    body: AIChoice,
+    session: CurrentSession,
+    _recent: RecentAuth,
+    db: DbDep,
 ) -> dict[str, Any]:
+    """Ask for a different AI model. Nothing changes until an admin approves it (Admin → People);
+    a newer request replaces an older one. Claude keys must be real (checked with Anthropic);
+    for your own endpoint any address, model and key are accepted."""
     principal, grant = await _my_grant(db, session)
-    await _apply(db, grant, body, "user")
+    key = (body.api_key or "").strip()
+    request: dict[str, Any] = {
+        "provider": body.provider,
+        "endpoint_id": None,
+        "base_url": None,
+        "model": None,
+        "tools": None,
+        "has_key": bool(key),
+        "key_hint": hint(key) if key else None,
+        "requested_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if body.provider == "anthropic":
+        if not key:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "enter your Claude API key")
+        if problem := await verify_claude_key(key):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
+    elif body.provider == "endpoint":
+        if body.endpoint_id is None or await db.get(AIEndpoint, body.endpoint_id) is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "choose an endpoint")
+        request["endpoint_id"] = str(body.endpoint_id)
+    elif body.provider == "custom":
+        request.update(_custom_or_422(body))
+    else:  # back to the organisation's Claude: no key
+        request["has_key"], request["key_hint"], key = False, None, ""
+    grant.ai_request = request
+    grant.ai_request_key = seal_key(key, REQUEST_CONTEXT.format(grant.id)) if key else None
     await write_audit(
         db,
-        action="ai_model_set",
+        action="ai_model_requested",
         actor_type="user",
         actor_id=str(principal.id),
         principal_id=principal.id,
-        details={
-            "provider": body.provider,
-            "endpoint_id": str(body.endpoint_id) if body.endpoint_id else None,
-            "key_changed": body.api_key is not None,
-        },
+        details={k: v for k, v in request.items() if k not in ("key_hint",)},
     )
     await db.commit()
     return ai_view(grant)
+
+
+@me_router.delete("/ai/request")
+async def cancel_my_request(session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    principal, grant = await _my_grant(db, session)
+    if grant.ai_request is not None:
+        grant.ai_request, grant.ai_request_key = None, None
+        await write_audit(
+            db,
+            action="ai_model_request_cancelled",
+            actor_type="user",
+            actor_id=str(principal.id),
+            principal_id=principal.id,
+        )
+        await db.commit()
+    return ai_view(grant)
+
+
+def _requested(grant: AccessGrant) -> tuple[AIChoice, str | None]:
+    req = grant.ai_request
+    if not req:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no pending request")
+    key = open_key(grant.ai_request_key, REQUEST_CONTEXT.format(grant.id))
+    choice = AIChoice(
+        provider=req["provider"],
+        endpoint_id=uuid.UUID(req["endpoint_id"]) if req.get("endpoint_id") else None,
+        base_url=req.get("base_url"),
+        model=req.get("model"),
+        tools=bool(req.get("tools", True)) if req.get("tools") is not None else True,
+        api_key=key or "",
+    )
+    return choice, key
+
+
+@admin_router.post("/users/{grant_id}/ai/approve")
+async def approve_user_ai(grant_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+    grant = await db.get(AccessGrant, grant_id)
+    if grant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    choice, _ = _requested(grant)
+    await _apply(db, grant, choice, "user")
+    request = grant.ai_request
+    grant.ai_request, grant.ai_request_key = None, None
+    await write_audit(
+        db,
+        action="admin.ai_request_approved",
+        actor_type="user",
+        actor_id=str(admin.id),
+        principal_id=admin.id,
+        target=grant.email,
+        details={k: v for k, v in (request or {}).items() if k != "key_hint"},
+    )
+    await db.commit()
+    return ai_view(grant)
+
+
+@admin_router.post("/users/{grant_id}/ai/reject")
+async def reject_user_ai(grant_id: uuid.UUID, admin: AdminStepUp, db: DbDep) -> dict[str, Any]:
+    grant = await db.get(AccessGrant, grant_id)
+    if grant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    request = grant.ai_request
+    if request is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no pending request")
+    grant.ai_request, grant.ai_request_key = None, None
+    await write_audit(
+        db,
+        action="admin.ai_request_rejected",
+        actor_type="user",
+        actor_id=str(admin.id),
+        principal_id=admin.id,
+        target=grant.email,
+        details={"provider": request.get("provider")},
+    )
+    await db.commit()
+    return ai_view(grant)
+
+
+@admin_router.post("/users/{grant_id}/ai/test-request")
+async def test_user_request(
+    grant_id: uuid.UUID, admin: AdminDep, db: DbDep, settings: SettingsDep
+) -> dict[str, Any]:
+    """Try what a person asked for before approving it."""
+    grant = await db.get(AccessGrant, grant_id)
+    if grant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    choice, key = _requested(grant)
+    client: Any = None
+    if choice.provider == "custom":
+        custom = _custom_or_422(choice)
+        client = OpenAICompatClient(custom["base_url"], custom["model"], key, tools=False)
+    elif choice.provider == "endpoint" and choice.endpoint_id is not None:
+        endpoint = await db.get(AIEndpoint, choice.endpoint_id)
+        if endpoint is None:
+            return {"ok": False, "message": "That endpoint no longer exists."}
+        shared = open_key(endpoint.api_key, endpoint_context(endpoint.id))
+        client = OpenAICompatClient(endpoint.base_url, endpoint.model, key or shared, tools=False)
+    elif choice.provider == "anthropic" and key:
+        client = anthropic.AsyncAnthropic(api_key=key, max_retries=1)
+    else:
+        client = None
+    if client is None:
+        return {"ok": True, "message": "Organisation Claude: nothing to test."}
+    try:
+        ok, message = await check(ChatProvider(choice.provider, client, choice.provider), settings)
+    finally:
+        await client.close()
+    return {"ok": ok, "message": message}
 
 
 @me_router.post("/ai/test")

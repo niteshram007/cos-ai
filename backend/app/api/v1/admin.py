@@ -100,6 +100,9 @@ def _view(
             "has_key": g.ai_api_key is not None,
             "key_hint": g.ai_key_hint,
             "set_by": g.ai_set_by,
+            "custom": g.ai_custom if g.ai_provider == "custom" else None,
+            # A change the person asked for in Settings, waiting for approval (or None).
+            "request": g.ai_request,
         },
     }
 

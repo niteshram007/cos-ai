@@ -40,7 +40,9 @@ def upgrade() -> None:
         sa.Column("people", postgresql.JSONB, nullable=False, server_default="[]"),
         sa.Column("occurred_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("model", sa.String(64)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("principal_id", "source", name="uq_episodes_source"),
     )
     op.create_index("ix_episodes_principal_occurred", "episodes", ["principal_id", "occurred_at"])
@@ -57,8 +59,12 @@ def upgrade() -> None:
         sa.Column("complete", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("model", sa.String(64)),
         sa.Column("cost_usd", sa.Float, nullable=False, server_default="0"),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("principal_id", "day", name="uq_reflections_day"),
     )
 

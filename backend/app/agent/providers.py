@@ -29,7 +29,7 @@ from app.auth.access import normalise
 from app.core.config import Settings
 from app.db.models import AccessGrant, AIEndpoint, Principal
 
-PROVIDERS = ("org", "anthropic", "endpoint")
+PROVIDERS = ("org", "anthropic", "endpoint", "custom")
 _clients: dict[str, Any] = {}
 
 
@@ -93,7 +93,8 @@ class ChatProvider:
 
     @property
     def is_endpoint(self) -> bool:
-        return self.kind == "endpoint"
+        """An OpenAI-compatible endpoint (the organisation's or the person's own)."""
+        return self.kind in ("endpoint", "custom")
 
 
 def _cached(key: str, make: Any) -> Any:
@@ -115,13 +116,15 @@ def anthropic_client(api_key: str, workspace_id: str | None = None) -> anthropic
 
 
 def endpoint_client(endpoint: AIEndpoint, api_key: str | None) -> Any:
+    return compat_client(endpoint.base_url, endpoint.model, api_key, endpoint.tools)
+
+
+def compat_client(base_url: str, model: str, api_key: str | None, tools: bool) -> Any:
     from app.agent.openai_compat import OpenAICompatClient
 
     return _cached(
-        f"endpoint\0{endpoint.base_url}\0{endpoint.model}\0{api_key}\0{endpoint.tools}",
-        lambda: OpenAICompatClient(
-            endpoint.base_url, endpoint.model, api_key, tools=endpoint.tools
-        ),
+        f"endpoint\0{base_url}\0{model}\0{api_key}\0{tools}",
+        lambda: OpenAICompatClient(base_url, model, api_key, tools=tools),
     )
 
 
@@ -156,6 +159,17 @@ async def provider_for(db: AsyncSession, principal: Principal, settings: Setting
                 endpoint_id=endpoint.id,
             )
         kind = "org"
+    custom = grant.ai_custom if grant is not None else None
+    if grant is not None and kind == "custom" and custom and custom.get("base_url"):
+        key = open_key(grant.ai_api_key, grant_context(grant.id))
+        return ChatProvider(
+            "custom",
+            compat_client(
+                custom["base_url"], custom.get("model") or "", key, bool(custom.get("tools", True))
+            ),
+            custom.get("model") or "Your model",
+            tools=bool(custom.get("tools", True)),
+        )
     client = (
         anthropic_client(settings.anthropic_api_key, settings.anthropic_workspace_id)
         if settings.anthropic_api_key
@@ -170,7 +184,7 @@ async def check(provider: ChatProvider, settings: Settings) -> tuple[bool, str]:
 
     if provider.client is None:
         return False, "No AI key is configured for this choice."
-    model = settings.light_model if provider.kind != "endpoint" else "endpoint"
+    model = "endpoint" if provider.is_endpoint else settings.light_model
     try:
         message = await provider.client.beta.messages.create(
             model=model,
@@ -186,3 +200,25 @@ async def check(provider: ChatProvider, settings: Settings) -> tuple[bool, str]:
         True,
         f"Connected ({getattr(message, 'model', '') or provider.label}): {reply[:40] or 'no text'}",
     )
+
+
+async def verify_claude_key(key: str) -> str | None:
+    """None when `key` is a working Claude API key, else why not (for the person). Lists models,
+    which costs nothing and works without credit."""
+    if not key.startswith("sk-ant-"):
+        return "Only Claude API keys are accepted here (they start with sk-ant-)."
+    client = anthropic.AsyncAnthropic(api_key=key, max_retries=1, timeout=20.0)
+    try:
+        await client.models.list(limit=1)
+    except anthropic.AuthenticationError:
+        return "Anthropic didn't accept this key. Check it in the Anthropic Console."
+    except anthropic.PermissionDeniedError:
+        return "This key isn't allowed to use the Claude API."
+    except anthropic.APIConnectionError:
+        return "Couldn't reach Anthropic to check the key. Try again shortly."
+    except anthropic.APIStatusError as exc:
+        if exc.status_code >= 500 or exc.status_code == 429:
+            return "Anthropic is busy; couldn't check the key. Try again shortly."
+    finally:
+        await client.close()
+    return None

@@ -119,7 +119,7 @@ async def test_endpoint_errors_look_like_sdk_errors():
 
 @pytest.mark.usefixtures("clean_grants")
 async def test_admin_sets_up_a_local_model_and_chat_uses_it(
-    client, db, principal, admin_login, monkeypatch
+    client, db, principal, admin_login, monkeypatch  # noqa: F811
 ):  # noqa: F811
     headers = {"x-csrf-token": admin_login}
     r = await client.post(
@@ -205,42 +205,111 @@ async def test_admin_sets_up_a_local_model_and_chat_uses_it(
 
 
 @pytest.mark.usefixtures("clean_grants")
-async def test_people_set_their_own_key(client, db, principal, admin_login):  # noqa: F811
+async def test_own_key_and_endpoint_wait_for_an_admin(
+    client, db, principal, admin_login, monkeypatch  # noqa: F811
+):  # noqa: F811
+    from app.api.v1 import ai_settings
+    from app.core.config import get_settings
+
     headers = {"x-csrf-token": admin_login}
-    r = await client.get("/api/v1/me/ai")
-    assert r.status_code == 200 and r.json()["provider"] == "org"
-    # Claude with your own key needs a key.
+    checked = []
+
+    async def fake_verify(key):
+        checked.append(key)
+        return None if key == "sk-ant-my-own-key-9876" else "Anthropic didn't accept this key."
+
+    monkeypatch.setattr(ai_settings, "verify_claude_key", fake_verify)
+    assert (await client.get("/api/v1/me/ai")).json()["provider"] == "org"
+
+    # Only Claude keys, and only working ones.
     r = await client.put("/api/v1/me/ai", json={"provider": "anthropic"}, headers=headers)
     assert r.status_code == 422
+    r = await client.put(
+        "/api/v1/me/ai",
+        json={"provider": "anthropic", "api_key": "sk-ant-wrong-0000"},
+        headers=headers,
+    )
+    assert r.status_code == 422 and "didn't accept" in r.text
     r = await client.put(
         "/api/v1/me/ai",
         json={"provider": "anthropic", "api_key": "sk-ant-my-own-key-9876"},
         headers=headers,
     )
-    assert r.status_code == 200, r.text
+    assert r.status_code == 202, r.text
     body = r.json()
-    assert body == {
-        "provider": "anthropic",
-        "endpoint_id": None,
-        "has_key": True,
-        "key_hint": "9876",
-        "set_by": "user",
-    }
-    assert "sk-ant-my-own-key" not in (await client.get("/api/v1/me/ai")).text
-    provider = await providers.provider_for(
-        db, principal, __import__("app.core.config", fromlist=["x"]).get_settings()
+    # Requested, not applied: the admin's choice (organisation Claude) still holds.
+    assert body["provider"] == "org" and body["request"]["provider"] == "anthropic"
+    assert body["request"]["key_hint"] == "9876" and "sk-ant-my-own" not in r.text
+    settings = get_settings()
+    assert (await providers.provider_for(db, principal, settings)).kind == "org"
+
+    # The admin sees it and approves it; the key moves over and chat uses it.
+    users = (await client.get("/api/v1/admin/users")).json()["users"]
+    [me] = [u for u in users if u["principal_id"] == str(principal.id)]
+    assert me["ai"]["request"]["provider"] == "anthropic"
+    r = await client.post(f"/api/v1/admin/users/{me['id']}/ai/approve", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "anthropic" and r.json()["request"] is None
+    grant = await db.scalar(
+        select(AccessGrant).where(AccessGrant.id == __import__("uuid").UUID(me["id"]))
     )
+    await db.refresh(grant)
+    provider = await providers.provider_for(db, principal, settings)
     assert provider.kind == "anthropic" and provider.client.api_key == "sk-ant-my-own-key-9876"
-    # Switching provider drops the key that belonged to the old one.
-    r = await client.put("/api/v1/me/ai", json={"provider": "org"}, headers=headers)
-    assert r.json()["has_key"] is False
-    # An endpoint must exist.
+
+    # Your own local endpoint: anything is accepted, nothing is checked, it waits for approval.
     r = await client.put(
         "/api/v1/me/ai",
-        json={"provider": "endpoint", "endpoint_id": "00000000-0000-0000-0000-000000000000"},
+        json={
+            "provider": "custom",
+            "base_url": "http://192.168.1.20:11434/v1",
+            "model": "llama3.1:8b",
+            "api_key": "anything",
+        },
         headers=headers,
     )
-    assert r.status_code == 422
+    assert r.status_code == 202, r.text
+    assert r.json()["provider"] == "anthropic"  # still the approved one
+    assert checked == ["sk-ant-wrong-0000", "sk-ant-my-own-key-9876"]  # no check for endpoints
+
+    seen = []
+    transport = _mock_endpoint([_answer("OK")], seen)
+    real = ai_settings.OpenAICompatClient
+    monkeypatch.setattr(
+        ai_settings,
+        "OpenAICompatClient",
+        lambda base, model, key, tools=False: real(
+            base, model, key, tools=tools, transport=transport
+        ),
+    )
+    r = await client.post(f"/api/v1/admin/users/{me['id']}/ai/test-request", headers=headers)
+    assert r.json()["ok"] is True, r.text
+    assert seen[0][0] == "Bearer anything" and seen[0][1]["model"] == "llama3.1:8b"
+    r = await client.post(f"/api/v1/admin/users/{me['id']}/ai/approve", headers=headers)
+    assert r.json()["provider"] == "custom"
+    assert r.json()["custom"] == {
+        "base_url": "http://192.168.1.20:11434/v1",
+        "model": "llama3.1:8b",
+        "tools": True,
+    }
+    await db.refresh(grant)
+    provider = await providers.provider_for(db, principal, settings)
+    assert provider.kind == "custom" and provider.is_endpoint and provider.label == "llama3.1:8b"
+
+    # A request can be withdrawn, or rejected by the admin.
+    await client.put("/api/v1/me/ai", json={"provider": "org"}, headers=headers)
+    r = await client.delete("/api/v1/me/ai/request", headers=headers)
+    assert r.json()["request"] is None
+    await client.put("/api/v1/me/ai", json={"provider": "org"}, headers=headers)
+    r = await client.post(f"/api/v1/admin/users/{me['id']}/ai/reject", headers=headers)
+    assert r.json()["request"] is None and r.json()["provider"] == "custom"
+    actions = set(await db.scalars(select(AuditLog.action).where(AuditLog.action.like("%ai_%"))))
+    assert {
+        "ai_model_requested",
+        "admin.ai_request_approved",
+        "admin.ai_request_rejected",
+        "ai_model_request_cancelled",
+    } <= actions
 
 
 async def test_endpoint_urls_are_checked(client, login):
