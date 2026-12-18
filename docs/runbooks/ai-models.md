@@ -155,3 +155,16 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   workspace ID, `ANTHROPIC_WORKSPACE_ID` still empty, a real AI request answered. Michael's upload started at
   10:00:12 was cut off by the 10:00 deploy (20 MB received, status `recording`); the retention sweep closes it
   after 24 h; he needs to upload that file again.
+
+## Meeting notes and AI spend (2026-12-18)
+
+- Meeting digests (`DIGEST_VERSION = digest-2026-12-18`) now hold a detailed summary (1-4
+  paragraphs) and `notes` by topic with timestamps and specific points, besides decisions, action
+  items, questions and chapters. The prompt puts accuracy first: only what the transcript says,
+  misheard words marked "(unclear)", no guessed owners or dates. Effort: `DIGEST_EFFORT` (default
+  `high`), `max_tokens` 20,000.
+- Each digest keeps its `model` and `usage`, so its cost appears in the person's AI spend. Meeting
+  notes are not counted toward the monthly allowance (they keep working at the cap).
+- `/agent/usage` now adds meeting notes and the background assistant to `today`/`month` and returns
+  `month_parts` (chat, reports, meetings, background). The right-hand panel shows "AI spend": this
+  month, today, the breakdown, tokens and the allowance bar (refreshed every minute while open).

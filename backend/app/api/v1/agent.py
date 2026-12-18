@@ -19,7 +19,16 @@ from app.agent.pricing import cost
 from app.agent.situation import attention_items, build_situation
 from app.api.deps import CurrentSession, DbDep, RedisDep
 from app.audit.writer import write_audit
-from app.db.models import Conversation, ConversationMessage, KnowledgeFact, Principal, Report
+from app.db.models import (
+    Conversation,
+    ConversationMessage,
+    KnowledgeFact,
+    Meeting,
+    Principal,
+    Reflection,
+    Report,
+    Thought,
+)
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -190,6 +199,7 @@ async def usage(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str
             # Count replies per tier (one visible reply per turn; tool steps aren't replies).
             if meta.get("text") and tier in b["by_tier"]:
                 b["by_tier"][tier] += 1
+    parts = {"chat": out["month"]["cost_usd"], "reports": 0.0, "meetings": 0.0, "background": 0.0}
     for model, rep_usage, created in await db.execute(
         select(Report.model, Report.usage, Report.created_at).where(
             Report.principal_id == principal.id, Report.created_at >= month_start
@@ -197,6 +207,32 @@ async def usage(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str
     ):
         for b in [out["month"]] + ([out["today"]] if created >= day_start else []):
             _add(b, model, rep_usage)
+        parts["reports"] += cost(model, rep_usage)
+    # Meeting summaries and notes (the cost is kept with the digest from 2026-12-18).
+    for digest, created in await db.execute(
+        select(Meeting.digest, Meeting.digest_generated_at).where(
+            Meeting.principal_id == principal.id, Meeting.digest_generated_at >= month_start
+        )
+    ):
+        if not isinstance(digest, dict) or not digest.get("usage"):
+            continue
+        for b in [out["month"]] + ([out["today"]] if created >= day_start else []):
+            _add(b, digest.get("model"), digest["usage"])
+        parts["meetings"] += cost(digest.get("model"), digest["usage"])
+    # The background assistant (thoughts and reflections) records only its cost.
+    for table in (Thought, Reflection):
+        for spent, created in await db.execute(
+            select(table.cost_usd, table.created_at).where(
+                table.principal_id == principal.id, table.created_at >= month_start
+            )
+        ):
+            for b in [out["month"]] + ([out["today"]] if created >= day_start else []):
+                b["cost_usd"] += float(spent or 0.0)
+            parts["background"] += float(spent or 0.0)
     for b in out.values():
         b["cost_usd"] = round(b["cost_usd"], 4)
-    return {**out, "allowance": await allowance.status(db, redis, principal.id)}
+    return {
+        **out,
+        "month_parts": {k: round(v, 4) for k, v in parts.items()},
+        "allowance": await allowance.status(db, redis, principal.id),
+    }

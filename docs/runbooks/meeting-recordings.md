@@ -324,3 +324,28 @@ calendar meeting was going on then (Michael's two Teams call recordings, uploade
   no transcript ("pending"); transcripts re-indexed for search; audited as `recording.refiled`. Nothing
   else had been derived from them (no action items, decisions, shares or summaries). Rows before the
   change: `~/cos/shared/predeploy-20261218e/refile-michael-rows.sql.json` (plus that folder's full dump).
+
+## Accurate second transcription for uploads (2026-12-18)
+
+- An upload is first transcribed with the fast model (`STT_UPLOAD_MODEL`, "small": a 1-hour file in
+  ~10 min), so a transcript and notes appear quickly. With `STT_UPLOAD_REFINE=true` (default) the
+  stored audio is then transcribed again with the accurate model (`STT_MODEL`, large-v3-turbo).
+- It runs in 10-minute pieces (`recordings.refine` on the transcribe queue, ~7 min each on the
+  transcriber's 1.5 CPUs; about 45 min per audio hour). Each piece is kept in `recording_windows`
+  and the next piece goes to the back of the queue, so live calls and new uploads wait at most one
+  piece. When all pieces are done the transcript is replaced (same item), which queues new notes;
+  the meeting page says "Quick transcript…" until then. Audit: `recording.refined`.
+- State is in the transcript item's `extra.stt_refine`: `pending`, `done`, or `failed` (the quick
+  transcript stays). `extra.stt_model` names the model that made the current text.
+- `recordings.sweep` (every 10 min) restarts a pass that went quiet for an hour (worker died, a
+  piece failed), up to 3 times, for uploads from the last 7 days. Deleting the recording or its audio
+  stops the pass.
+- Memory: the piece's audio is cut out and the decoded file freed before the model runs (a 4-hour
+  file decodes to ~0.9 GB; the model needs ~2.2 GB of the transcriber's 3 GB).
+- Uploads transcribed before this change have no `stt_refine` and are left as they are.
+
+## Calls in the browser need Presence.Read.All
+
+Automatic call recording in the browser reads Teams presence. Without the `Presence.Read.All`
+application permission (admin consent in Entra), `/recordings/live/call-status` answers
+`permission_missing` and nothing starts; Settings shows a note saying so.

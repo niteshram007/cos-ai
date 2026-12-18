@@ -147,7 +147,37 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function DigestBody({ d, mine }: { d: Omit<MeetingDigest, "follow_up_email">; mine: boolean }) {
   return (
     <div className="space-y-5 text-sm">
-      <p className="leading-relaxed text-slate-700">{d.summary}</p>
+      <div className="space-y-2.5 leading-relaxed text-slate-700">
+        {d.summary
+          .split(/\n\s*\n/)
+          .filter((p) => p.trim())
+          .map((p, i) => (
+            <p key={i}>{p.trim()}</p>
+          ))}
+      </div>
+      {(d.notes?.length ?? 0) > 0 && (
+        <Section title="Notes">
+          <div className="space-y-3">
+            {d.notes?.map((n, i) => (
+              <div key={i}>
+                <p className="flex items-baseline gap-2 font-medium text-slate-900">
+                  {n.start && (
+                    <a href={`#t=${seconds(n.start)}`} className="font-mono text-xs font-normal text-slate-500 tabular-nums hover:underline">
+                      {n.start}
+                    </a>
+                  )}
+                  <span>{n.topic}</span>
+                </p>
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-700">
+                  {n.points.map((pt, j) => (
+                    <li key={j}>{pt}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
       {d.decisions.length > 0 && (
         <Section title="Decisions">
           <ul className="list-disc space-y-1 pl-5">

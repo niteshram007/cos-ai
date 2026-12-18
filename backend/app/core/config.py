@@ -154,6 +154,9 @@ class Settings(BaseSettings):
     # The transcriber keeps one model in memory at a time: switching between the two (an upload
     # after a meeting) unloads one and loads the other, a few seconds.
     stt_upload_model: str | None = "small"
+    # After the fast upload transcript, transcribe the file again with `stt_model` in
+    # 10-minute pieces (live calls go between pieces) and replace transcript and summary.
+    stt_upload_refine: bool = True
     # Desktop recordings are transcribed while they are recorded: every ~STT_LIVE_WINDOW_SECONDS
     # of uploaded audio becomes one job on the transcribe queue (large-v3-turbo runs at ~0.55x
     # real time, so it keeps up), cut at the quietest moment of the window's last
@@ -208,6 +211,8 @@ class Settings(BaseSettings):
     extraction_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
     brief_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     meeting_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # Post-meeting summary and notes: detail and accuracy matter more than speed.
+    digest_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     default_brief_time: str = "07:30"  # principal's local time; overridable per principal
     prep_lead_minutes: int = 30
     important_score_threshold: int = 70

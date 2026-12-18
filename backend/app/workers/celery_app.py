@@ -44,6 +44,7 @@ celery_app.conf.update(
         # Speech-to-text runs only in the transcriber service (heavy, one at a time).
         "recordings.transcribe": {"queue": "transcribe"},
         "recordings.transcribe_live": {"queue": "transcribe"},
+        "recordings.refine": {"queue": "transcribe"},
         "recordings.catch_up": {"queue": "transcribe"},
         "recordings.sweep": {"queue": "maintenance"},
         "recordings.purge_audio": {"queue": "maintenance"},

@@ -426,6 +426,12 @@ function Transcripts({ m, focus, onDeleted }: { m: MeetingDetail; focus: number 
             <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
               <Badge tone={r.status === "failed" ? "bad" : r.status === "done" ? "good" : "neutral"}>{STATUS_TEXT[r.status]}</Badge>
               {r.error && <span className="text-xs text-slate-500">{r.error}</span>}
+              {t?.accuracy === "pending" && (
+                <span className="text-xs text-slate-500">
+                  Quick transcript. A more accurate one is being made; it replaces this, and the notes are rewritten from it.
+                </span>
+              )}
+              {t?.accuracy === "done" && <span className="text-xs text-slate-500">Accurate transcript</span>}
               <button type="button" className="ml-auto text-xs text-rose-700 hover:underline" onClick={() => void remove(r)}>
                 Delete recording and transcript
               </button>

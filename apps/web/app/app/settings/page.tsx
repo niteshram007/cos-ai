@@ -9,6 +9,7 @@ import {
   api,
   ApiError,
   errorText,
+  inDesktopApp,
   type AiAllowance,
   type AiChoice,
   type AiTestResult,
@@ -440,6 +441,25 @@ const requestError = (err: unknown) =>
     : errorText(err, "Could not send your request.");
 
 /** This month's AI allowance on the organisation's key: "$3.20 of $10 used, renews 1 Jan". */
+/** In the browser, calls are seen through Teams presence: say when the server can't read it. */
+function CallDetectionNote() {
+  const [reason, setReason] = useState<string | null>(null);
+  useEffect(() => {
+    if (inDesktopApp()) return;
+    api
+      .callStatus()
+      .then((s) => setReason(s.available ? null : (s.reason ?? null)))
+      .catch(() => undefined);
+  }, []);
+  if (reason !== "permission_missing") return null;
+  return (
+    <span className="mt-2 block rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+      Teams calls aren&apos;t detected yet in the browser: an administrator must grant this app the Microsoft Graph permission
+      Presence.Read.All (with admin consent). Until then, start recording from the Meetings page.
+    </span>
+  );
+}
+
 function AllowanceLine() {
   const [a, setA] = useState<AiAllowance | null>(null);
   useEffect(() => {
@@ -884,6 +904,7 @@ function MeetingsCard() {
               {policy?.external_ask !== false && "; meetings with people from outside your organisation are asked about first"}, and calls that aren&apos;t on your calendar
               are only asked about.
             </span>
+            {autoRecord !== "off" && <CallDetectionNote />}
           </label>
           <label className="text-sm">
             <span className="font-medium">Never offer to record</span>

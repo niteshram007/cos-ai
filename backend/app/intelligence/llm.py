@@ -102,7 +102,9 @@ async def structured_call(
     effort: str,
     max_tokens: int = 16_000,
     route: str = "structured",
+    usage_out: dict[str, Any] | None = None,
 ) -> T:
+    """`usage_out`, when given, receives {"model", "usage"} for cost accounting."""
     settings = get_settings()
     message = await client.beta.messages.create(
         model=settings.anthropic_model,
@@ -117,6 +119,11 @@ async def structured_call(
         },
     )
     record_llm(route, message.stop_reason or "unknown", getattr(message, "usage", None))
+    if usage_out is not None:
+        raw_usage = getattr(message, "usage", None)
+        usage_out["model"] = getattr(message, "model", None) or settings.anthropic_model
+        dump = getattr(raw_usage, "model_dump", None)
+        usage_out["usage"] = dump(exclude_none=True) if callable(dump) else dict(raw_usage or {})
     if message.stop_reason == "refusal":
         raise LLMRefusal("model declined")
     if message.stop_reason == "max_tokens":

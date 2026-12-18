@@ -959,6 +959,8 @@ async def _transcribe_claimed(
         stored["live_windows"] = result.reused_windows
     if result.compact is not None and "skipped" not in stored:
         await keep_compact_audio(db, recording_id, *result.compact)
+    if stored.get("turns") and refine_wanted(rec):
+        stored["refine"] = True
     return stored
 
 
@@ -1164,22 +1166,16 @@ async def _store(
 
     pipeline = make_pipeline(db, principal, enqueue)
     external_id = f"recording:{rec.id}"
+    first_model = upload_model() if rec.origin == "upload" else get_settings().stt_model
     await pipeline.upsert(
         [
-            NormalizedItem(
-                source="transcript",
-                external_id=external_id,
-                occurred_at=rec.started_at,
-                ends_at=end,
-                thread_id=external_id,
-                subject=f"Transcript: {event.subject or 'conversation'}",
-                body_text=render_turns(turns),
-                extra={
-                    "calendar_item_id": str(event.id),
-                    "recording_id": str(rec.id),
-                    "origin": rec.origin,
-                    "speakers": sorted({t.speaker for t in turns if t.speaker}),
-                },
+            _transcript_item(
+                rec,
+                event,
+                turns,
+                end,
+                stt_model=first_model,
+                stt_refine="pending" if refine_wanted(rec) else None,
             )
         ]
     )
@@ -1214,6 +1210,226 @@ async def _store(
     )
     await pipeline.commit()  # commits, then queues embedding + extraction + the digest
     return {"turns": len(turns), "meeting_id": str(meeting.id)}
+
+
+def _transcript_item(
+    rec: Recording,
+    event: SourceItem,
+    turns: list[Turn],
+    end: datetime,
+    *,
+    stt_model: str,
+    stt_refine: str | None,
+) -> NormalizedItem:
+    """The transcript source item of a recording. `stt_model`: the speech model that made it;
+    `stt_refine`: uploads only, "pending" while the accurate pass is to come, then "done" (or
+    "failed": the fast transcript stays)."""
+    external_id = f"recording:{rec.id}"
+    extra: dict[str, Any] = {
+        "calendar_item_id": str(event.id),
+        "recording_id": str(rec.id),
+        "origin": rec.origin,
+        "speakers": sorted({t.speaker for t in turns if t.speaker}),
+        "stt_model": stt_model,
+    }
+    if stt_refine:
+        extra["stt_refine"] = stt_refine
+    return NormalizedItem(
+        source="transcript",
+        external_id=external_id,
+        occurred_at=rec.started_at,
+        ends_at=end,
+        thread_id=external_id,
+        subject=f"Transcript: {event.subject or 'conversation'}",
+        body_text=render_turns(turns),
+        extra=extra,
+    )
+
+
+# --- accurate second pass for uploads --------------------------------------------------------
+# Uploads are first transcribed with the fast model (a 1-hour file in ~10 minutes). Then the
+# stored audio is transcribed again with the accurate model, one WINDOW_SECONDS piece per task:
+# each piece is kept as a RecordingWindow and the next piece goes to the back of the transcribe
+# queue, so live calls and new uploads wait at most one piece (~7 minutes). When every piece is
+# done the transcript is replaced, which queues a new summary.
+REFINE_RESTARTS = 3  # the sweep restarts a stalled pass this often, then gives up
+REFINE_WITHIN = timedelta(days=7)  # older pending passes are not restarted
+
+
+def refine_wanted(rec: Recording) -> bool:
+    s = get_settings()
+    return rec.origin == "upload" and s.stt_upload_refine and upload_model() != s.stt_model
+
+
+def _refine_piece(
+    rec: Recording, start: int, prompt: Prompt | None, previous: str
+) -> tuple[list[Segment], int, int]:
+    """Runs in a worker thread: the accurate model on frames [start, start + window) of the
+    stored audio. Returns (segments timed from the start of the recording, end frame, total
+    frames)."""
+    settings = get_settings()
+    with original_file(rec) as path:
+        mono, _ = decode_upload(path, settings.recording_max_seconds)
+    total = int(mono.size)
+    end = min(total, start + WINDOW_SECONDS * SAMPLE_RATE)
+    piece = mono[start:end].copy()
+    # A 4-hour file decodes to ~0.9 GB: free it before the accurate model (~2.2 GB at peak)
+    # runs, so both fit in the transcriber's 3 GB.
+    del mono
+    if start >= end:
+        return [], start, total
+    given = with_previous_text(prompt, previous) if settings.stt_context_prompt else prompt
+    got = run_engine(get_engine(settings.stt_model), piece, SAMPLE_RATE, given)
+    offset = start / SAMPLE_RATE
+    return [Segment(s.start + offset, s.end + offset, s.text) for s in got], end, total
+
+
+async def _refine_target(
+    db: AsyncSession, recording_id: uuid.UUID
+) -> tuple[Recording, SourceItem] | str:
+    """The recording and its transcript when the accurate pass should go on, else why not."""
+    rec = await db.get(Recording, recording_id, populate_existing=True)
+    if rec is None or rec.origin != "upload" or rec.status != "done":
+        return "not a transcribed upload"
+    if rec.audio_deleted_at is not None or not rec.chunks:
+        return "audio deleted"
+    if rec.transcript_item_id is None:
+        return "no transcript"
+    item = await db.get(SourceItem, rec.transcript_item_id, populate_existing=True)
+    if item is None or item.is_deleted:
+        return "transcript deleted"
+    if (item.extra or {}).get("stt_refine") != "pending":
+        return "nothing to refine"
+    return rec, item
+
+
+async def set_refine_state(db: AsyncSession, item_id: uuid.UUID, state: str) -> None:
+    """Mark a transcript's accurate pass (the caller commits)."""
+    await db.execute(
+        update(SourceItem)
+        .where(SourceItem.id == item_id)
+        .values(extra=SourceItem.extra.op("||")(func.jsonb_build_object("stt_refine", state)))
+    )
+
+
+async def refine(
+    db: AsyncSession, recording_id: uuid.UUID, enqueue: EmbedEnqueue | None
+) -> dict[str, Any]:
+    """Worker entry point: one piece of the accurate pass. Returns {"next": frame} when more
+    pieces remain (the caller queues the next one), else what happened."""
+    target = await _refine_target(db, recording_id)
+    if isinstance(target, str):
+        await clear_windows(db, recording_id)
+        await db.commit()
+        return {"skipped": target}
+    async with stt_lock(db, recording_id) as got:
+        if not got:
+            return {"skipped": "busy"}
+        rec, _item = target
+        windows = tiled(await load_windows(db, recording_id))
+        if windows is None:  # unreadable or not contiguous: start over
+            await clear_windows(db, recording_id)
+            await db.commit()
+            windows = []
+        start = windows[-1].end_frame if windows else 0
+        previous = _recent_text(windows[-1].segments) if windows else ""
+        prompt = await recording_prompt(db, rec)
+        fresh = await db.get(Recording, recording_id, populate_existing=True)
+        assert fresh is not None
+        rec = fresh
+        await db.commit()  # no transaction left open during speech-to-text
+        segments, end, total = await anyio.to_thread.run_sync(
+            _refine_piece, rec, start, prompt, previous
+        )
+        target = await _refine_target(db, recording_id)  # deleted meanwhile?
+        if isinstance(target, str):
+            await clear_windows(db, recording_id)
+            await db.commit()
+            return {"skipped": target}
+        if end > start:
+            db.add(
+                RecordingWindow(
+                    recording_id=recording_id,
+                    start_frame=start,
+                    end_frame=end,
+                    segments=[[s.start, s.end, s.text] for s in segments],
+                )
+            )
+            await db.commit()
+        if end < total:
+            return {"next": end, "of": total}
+        windows = tiled(await load_windows(db, recording_id)) or []
+        return await _replace_transcript(db, recording_id, windows, enqueue)
+
+
+async def _replace_transcript(
+    db: AsyncSession, recording_id: uuid.UUID, windows: list[Window], enqueue: EmbedEnqueue | None
+) -> dict[str, Any]:
+    from app.ingestion.service import make_pipeline
+
+    rec = await lock(db, recording_id)
+    target = await _refine_target(db, recording_id)
+    if rec is None or isinstance(target, str):
+        await clear_windows(db, recording_id)
+        await db.commit()
+        return {"skipped": target if isinstance(target, str) else "missing"}
+    _, item = target
+    principal = await db.get(Principal, rec.principal_id)
+    calendar_id = (item.extra or {}).get("calendar_item_id")
+    event = await db.get(SourceItem, uuid.UUID(calendar_id)) if calendar_id else None
+    if principal is None or event is None:
+        await clear_windows(db, recording_id)
+        await set_refine_state(db, item.id, "failed")
+        await db.commit()
+        return {"skipped": "meeting missing"}
+    segments = [s for w in windows for s in w.segments]
+    me = principal.display_name or principal.email or "Me"
+    others = await _other_party(db, principal, event)
+    turns = to_turns(label_segments(segments, None, SAMPLE_RATE, me=me, others=others))
+    if not turns:  # keep the fast transcript rather than none
+        await clear_windows(db, recording_id)
+        await set_refine_state(db, item.id, "failed")
+        await db.commit()
+        return {"skipped": "no speech in the accurate pass"}
+    end = item.ends_at or rec.ended_at or rec.started_at
+    pipeline = make_pipeline(db, principal, enqueue)
+    await pipeline.upsert(
+        [
+            _transcript_item(
+                rec, event, turns, end, stt_model=get_settings().stt_model, stt_refine="done"
+            )
+        ]
+    )
+    await clear_windows(db, recording_id)
+    await write_audit(
+        db,
+        action="recording.refined",
+        actor_type="system",
+        actor_id="worker",
+        principal_id=rec.principal_id,
+        target=str(rec.id),
+        details={"turns": len(turns), "model": get_settings().stt_model},
+    )
+    await pipeline.commit()  # commits, then queues embedding + extraction + a new summary
+    return {"turns": len(turns), "refined": True}
+
+
+async def stalled_refines(db: AsyncSession, now: datetime | None = None) -> list[uuid.UUID]:
+    """Uploads whose accurate pass is pending (recent ones only), for the sweep to restart."""
+    now = now or datetime.now(timezone.utc)
+    rows = await db.execute(
+        select(Recording.id)
+        .join(SourceItem, SourceItem.id == Recording.transcript_item_id)
+        .where(
+            Recording.origin == "upload",
+            Recording.status == "done",
+            Recording.audio_deleted_at.is_(None),
+            Recording.created_at >= now - REFINE_WITHIN,
+            SourceItem.is_deleted.is_(False),
+            SourceItem.extra["stt_refine"].astext == "pending",
+        )
+    )
+    return [r for (r,) in rows]
 
 
 # --- deletion and retention ------------------------------------------------------------------

@@ -1007,7 +1007,10 @@ async def _transcribe(recording_id: str, retry: bool) -> dict[str, Any]:
             )
             await db.commit()
             return {"skipped": "too many attempts"}
-        return await transcribe(db, rid, on_items_changed, retry=retry)
+        out = await transcribe(db, rid, on_items_changed, retry=retry)
+    if out.get("refine"):  # an upload: the accurate pass follows, piece by piece
+        await _queue_refine(recording_id)
+    return out
 
 
 @celery_app.task(
@@ -1022,6 +1025,36 @@ def transcribe_recording(self: Any, recording_id: str) -> dict[str, Any]:
         return run_async(_transcribe(recording_id, retry=self.request.retries > 0))
     except Exception as exc:
         raise self.retry(exc=exc, countdown=300) from exc
+
+
+TASK_REFINE = "recordings.refine"
+# A refine piece in the queue or running marks itself alive this long; the sweep restarts a pass
+# that went quiet (a worker died, a piece failed), up to REFINE_RESTARTS times.
+REFINE_ALIVE_SECONDS = 60 * 60
+
+
+async def _queue_refine(recording_id: str) -> None:
+    async with worker_redis() as redis:
+        await redis.set(f"refine-alive:{recording_id}", "1", ex=REFINE_ALIVE_SECONDS)
+    celery_app.send_task(TASK_REFINE, kwargs={"recording_id": recording_id})
+
+
+async def _refine(recording_id: str) -> dict[str, Any]:
+    from app.recordings.service import refine
+
+    async with worker_redis() as redis:
+        await redis.set(f"refine-alive:{recording_id}", "1", ex=REFINE_ALIVE_SECONDS)
+    async with worker_session() as db:
+        out = await refine(db, uuid.UUID(recording_id), on_items_changed)
+    if "next" in out:  # to the back of the queue: live calls and new uploads go first
+        await _queue_refine(recording_id)
+    return out
+
+
+# One 10-minute piece on the accurate model: ~7 minutes on the transcriber's 1.5 CPUs.
+@celery_app.task(name=TASK_REFINE, acks_late=False, time_limit=45 * 60, soft_time_limit=44 * 60)
+def refine_recording(recording_id: str) -> dict[str, Any]:
+    return run_async(_refine(recording_id))
 
 
 TASK_TRANSCRIBE_LIVE = "recordings.transcribe_live"
@@ -1090,7 +1123,13 @@ async def _recordings_sweep() -> dict[str, int]:
     from datetime import timedelta
 
     from app.db.models import Recording
-    from app.recordings.service import STALE_TRANSCRIBING, expire_abandoned
+    from app.recordings.service import (
+        REFINE_RESTARTS,
+        STALE_TRANSCRIBING,
+        expire_abandoned,
+        set_refine_state,
+        stalled_refines,
+    )
 
     now = datetime.now(timezone.utc)
     async with worker_session() as db:
@@ -1109,13 +1148,32 @@ async def _recordings_sweep() -> dict[str, int]:
                 )
             )
         )
-    queued = 0
+        refines = await stalled_refines(db, now)
+    queued = restarted = 0
+    gave_up: list[uuid.UUID] = []
     async with worker_redis() as redis:
         for rid in stuck:
             if await redis.set(f"rec-sweep:{rid}", "1", nx=True, ex=60 * 60):
                 celery_app.send_task(TASK_TRANSCRIBE, kwargs={"recording_id": str(rid)})
                 queued += 1
-    return {"queued": queued, "expired": expired}
+        for rid in refines:
+            if await redis.exists(f"refine-alive:{rid}"):
+                continue
+            tries = int(await redis.incr(f"refine-restarts:{rid}"))
+            await redis.expire(f"refine-restarts:{rid}", 8 * 24 * 60 * 60)
+            if tries > REFINE_RESTARTS:
+                gave_up.append(rid)
+                continue
+            await _queue_refine(str(rid))
+            restarted += 1
+    if gave_up:  # the fast transcript stays
+        async with worker_session() as db:
+            for rid in gave_up:
+                rec = await db.get(Recording, rid)
+                if rec is not None and rec.transcript_item_id is not None:
+                    await set_refine_state(db, rec.transcript_item_id, "failed")
+            await db.commit()
+    return {"queued": queued, "expired": expired, "refines_restarted": restarted}
 
 
 @celery_app.task(name="recordings.sweep")

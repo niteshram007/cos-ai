@@ -444,6 +444,8 @@ export type MeetingDigest = {
   action_items: { owner_name: string | null; owner_is_ceo: boolean; description: string; due_date: string | null }[];
   open_questions: string[];
   follow_up_email: { subject: string; body: string };
+  /** Detailed notes by topic, in order (digests from 2026-12-18). */
+  notes?: { topic: string; start: string | null; points: string[] }[];
   /** Topics in order with the transcript timestamp where each starts (digests from 2026-12-08). */
   chapters?: { start: string; title: string }[];
   key_questions?: { question: string; answered: boolean; answer: string | null }[];
@@ -462,6 +464,8 @@ export type MeetingDetail = MeetingSummary & {
     /** The whole transcript ("[mm:ss] Speaker: text" lines), on servers with recordings. */
     text?: string;
     recording_id?: string | null;
+    /** Uploads: "pending" while the accurate transcription runs, then "done" or "failed". */
+    accuracy?: "pending" | "done" | "failed" | null;
   }[];
   recordings?: Recording[];
   /** Only for the meeting's owner, and only after they turned analytics on. */
@@ -948,6 +952,9 @@ export type Usage = {
   /** Replies answered by each tier. */
   by_tier: Record<RouteTier, number>;
 };
+
+/** This month's AI spend by kind, in USD (servers from 2026-12-18). */
+export type UsageParts = { chat: number; reports: number; meetings: number; background: number };
 
 /** Messages pushed on the /api/v1/ws socket. */
 export type LiveEvent =
@@ -1462,7 +1469,8 @@ export const api = {
   editMemory: (id: string, patch: Partial<Pick<KnowledgeFact, "content" | "category" | "pinned">>) =>
     request<KnowledgeFact>(`/api/v1/agent/memory/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteMemory: (id: string) => request<{ status: string }>(`/api/v1/agent/memory/${id}`, { method: "DELETE" }),
-  usage: () => request<{ today: Usage; month: Usage; allowance?: AiAllowance }>("/api/v1/agent/usage"),
+  usage: () =>
+    request<{ today: Usage; month: Usage; month_parts?: UsageParts; allowance?: AiAllowance }>("/api/v1/agent/usage"),
 
   // Daily reports (morning and afternoon, or generated on demand; 429 within 10 minutes of the last)
   reports: (limit = 30) => request<{ reports: Report[] }>(`/api/v1/reports?limit=${limit}`),

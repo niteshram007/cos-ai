@@ -4,11 +4,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { usePathname, useRouter } from "next/navigation";
 import {
   api,
+  type AiAllowance,
   type Approval,
   type Briefing,
   type ConversationSummary,
   type Notification,
   type Usage,
+  type UsageParts,
 } from "@cos/api-client";
 import { useLiveEvents, useLiveRefresh } from "@/components/LiveEvents";
 
@@ -31,7 +33,7 @@ type WorkspaceValue = {
 
   briefing: Briefing | null;
   reloadBriefing: () => void;
-  usage: { today: Usage; month: Usage } | null;
+  usage: { today: Usage; month: Usage; month_parts?: UsageParts; allowance?: AiAllowance } | null;
   reloadUsage: () => void;
   approvals: Approval[];
   reloadApprovals: () => void;
@@ -64,7 +66,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [selection, setSelection] = useState<Selection>(() => ({ id: initialConversation(), nonce: 0 }));
   const [chatBusy, setChatBusy] = useState(false);
   const [briefing, setBriefing] = useState<Briefing | null>(null);
-  const [usage, setUsage] = useState<{ today: Usage; month: Usage } | null>(null);
+  const [usage, setUsage] = useState<{ today: Usage; month: Usage; month_parts?: UsageParts; allowance?: AiAllowance } | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
 

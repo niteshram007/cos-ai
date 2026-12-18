@@ -157,6 +157,8 @@ async def meeting_detail(item_id: uuid.UUID, session: CurrentSession, db: DbDep)
                     # Whole transcript for the meeting page (capped like the digest input).
                     "text": (t.body_text or "")[:200_000],
                     "recording_id": t.extra.get("recording_id"),
+                    # Uploads: "pending" while the accurate pass runs, then "done" / "failed".
+                    "accuracy": t.extra.get("stt_refine"),
                 }
             )
     recorded = []
