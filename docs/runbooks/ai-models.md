@@ -48,3 +48,12 @@ documents or memory.
 
 `scripts/deploy.sh rollback`; migration `0021` only adds a table and columns, so the previous release
 runs against it unchanged (`alembic downgrade 0020` removes them and every stored AI key).
+
+## Deployed
+
+- **2026-12-18, 03:26 UTC:** release `20261218-032615-52cd7d4` (before: `20261217-154730-ff50606`),
+  migration `0020 → 0021` applied. Backup first: `~/cos/shared/predeploy-20261218/cos-20261218T032609Z.dump`
+  (checksum checked) with both release manifests and `previous-version.txt`. Checked after: all services
+  healthy, no errors in any service, `/healthz`, login, Admin → AI models and Settings load, the new API
+  routes require a session. No endpoints configured yet; every person is on organisation Claude.
+  Tests: backend 398 passed (1 known fixture-date failure deselected), web lint, type checks and build clean.
