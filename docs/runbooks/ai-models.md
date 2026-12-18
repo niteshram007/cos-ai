@@ -108,3 +108,8 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
   mandatory for admins; the first sign-in after `reset-mfa` asks to set it up). It opens the **admin console** only.
 - Admin password: `scripts/deploy.sh set-password <email>` (typed hidden); lost authenticator:
   `scripts/deploy.sh reset-mfa`.
+- **Deployed 2026-12-18, 08:39 UTC:** release `20261218-083930-1adb140` (before: `20261218-075743-0185087`), no migration.
+  Backup first: `~/cos/shared/predeploy-20261218d/cos-20261218T083923Z.dump` (checksum checked) with manifests,
+  `previous-version.txt` and `env.prod.bak`. Checked after: all services up, no errors, `/login` shows
+  "Sign in with Microsoft — Opens your workspace" and "Administrator sign-in", `/api/v1/admin/*` 401 without a session.
+  Rollback: `scripts/deploy.sh rollback`.
