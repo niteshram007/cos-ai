@@ -59,7 +59,7 @@ export function AdminConsole({ me, onLogout, children }: { me: Me; onLogout: () 
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-5xl px-8 py-8">{inside ? children : null}</div>
+        <div className="mx-auto max-w-5xl px-8 py-8">{children}</div>
       </main>
     </div>
   );
