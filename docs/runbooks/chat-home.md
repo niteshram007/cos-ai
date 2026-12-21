@@ -98,3 +98,19 @@ COS_SERVER=user@<server> scripts/deploy.sh rollback
 
 or redeploy the previous commit. The Redis keys `homeans:*` and `briefctx:*` expire by
 themselves.
+
+## Deploy record: 2026-12-21
+
+- **Release:** `20261221-100525-7aecece`. The previous release, `20261221-080440-248d5d2`, is
+  kept as `~/cos/app.prev` for rollback.
+- **Backup before deploy:** `cos-20261221T100502Z.dump`, in the backups volume.
+- **Database:** no migration; still at 0024.
+- **Checks after deploy:**
+  - all services healthy;
+  - `/healthz` returns 200;
+  - `/api/v1/chat/home` returns 401 without a session;
+  - the API has `get_overview` and `update_todo` loaded with prompt version
+    `agent-2026-12-21a`;
+  - no errors in the api or worker logs.
+- **Clean-up:** the temporary predeploy copy and dangling build layers were removed. Disk is at
+  30%.
