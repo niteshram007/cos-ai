@@ -73,3 +73,20 @@ with no restart. "Use the server's value" deletes the row.
 `scripts/deploy.sh rollback` returns to the previous release; the old code ignores the new columns and
 tables. To remove them as well, run the downgrade to 0023 before rolling back (only if you accept losing
 personal limits, top-ups, requests and console settings).
+
+## Deployed 2026-12-21
+
+- **Release** `20261221-080440-248d5d2` (before: `20261218-110249-57c677f`), migration 0024 applied. All
+  services healthy, no errors in the logs; worker has `admin.allowance_alert` and `admin.budget_check`.
+- **Backup first:** `~/cos/shared/predeploy-20261221/cos-20261221T080433Z.dump` (checksum checked), with
+  `env.prod.bak` and `previous-version.txt`; folder mode 700, files 600. It still holds the data deleted
+  below, as do the hourly dumps until they expire (14 days).
+- **Approved data deletion** (by the administrator, 2026-12-21):
+  - Satya Garbhapu (suspended): the person and all their stored data deleted (676 rows in 15 tables,
+    including the Microsoft token cache; no subscriptions, recordings or documents existed). The access
+    entry is kept, suspended, so they stay blocked.
+  - The whole activity log (412 entries, 2026-11-29 to 2026-12-21): the update/delete trigger was switched
+    off for that one transaction and back on before commit (checked: deleting is refused again). The
+    first new entry, `admin.audit_log_cleared`, records it; `verify-audit-chain` passes.
+- **Found:** suspending someone doesn't stop the background Microsoft sync (Satya's mail kept syncing);
+  the server disk was 97% full after the deploy because old release images are never removed.
