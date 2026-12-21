@@ -40,6 +40,7 @@ from app.agent.recall_tools import RECALL_TOOLS
 from app.agent.router import Route, history_uses_tools, route
 from app.agent.runtime import ChatAgent, LLMClient, TurnRecord
 from app.agent.situation import build_situation, situation_text
+from app.agent.spend import keep_conversations
 from app.agent.task_tools import TASK_TOOLS
 from app.agent.tools.memory_tools import MEMORY_TOOLS
 from app.agent.tools.registry import ToolContext
@@ -647,6 +648,8 @@ async def delete_conversation(
     conv = await _owned_conversation(db, session.principal_uuid, conversation_id)
     if await db.scalar(select(Task.id).where(Task.conversation_id == conv.id).limit(1)):
         raise HTTPException(status.HTTP_409_CONFLICT, "this is a task's working log; see Tasks")
+    # Its AI cost stays in usage and monthly limits; only the content goes (2026-12-21).
+    await keep_conversations(db, [conv.id], "chat_deleted")
     await db.execute(
         sa_delete(ConversationMessage).where(ConversationMessage.conversation_id == conv.id)
     )

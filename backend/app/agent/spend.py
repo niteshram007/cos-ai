@@ -4,14 +4,20 @@ Kinds: "chat" (assistant replies), "reports", "background" (the background assis
 and reflections, which record only their cost) and "meetings" (meeting notes, cost kept with the
 digest from 2026-12-18). `org_key` says whether it was paid with the organisation's Claude key
 (chat with a person's own key or a model endpoint was not).
+
+Usage outlives what it was spent on (2026-12-21): deleting a chat, or dropping a recording's
+meeting notes, first copies their totals into ai_usage_kept (`keep`), which is counted here and
+in the monthly limits. Before that, deleting chats lowered usage and limits.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -19,7 +25,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.allowance import NOT_ORG
 from app.agent.pricing import cost
-from app.db.models import Conversation, ConversationMessage, Meeting, Reflection, Report, Thought
+from app.db.models import (
+    Conversation,
+    ConversationMessage,
+    Meeting,
+    Reflection,
+    Report,
+    Thought,
+    UsageKept,
+)
 
 KINDS = ("chat", "meetings", "reports", "background")
 
@@ -34,7 +48,7 @@ class Spend:
     input_tokens: int
     output_tokens: int
     org_key: bool
-    reply: bool = False
+    replies: int = 0
 
 
 def _tokens(usage: dict[str, Any] | None) -> tuple[int, int]:
@@ -49,6 +63,90 @@ def _tokens(usage: dict[str, Any] | None) -> tuple[int, int]:
 
 def _day(ts: datetime) -> date:
     return ts.astimezone(timezone.utc).date()
+
+
+def chat_spend(
+    principal_id: uuid.UUID, meta: dict[str, Any] | None, created: datetime
+) -> Spend | None:
+    """The cost of one assistant chat message, or None when it has none."""
+    meta = meta or {}
+    if meta.get("kind") == "notice" or not meta.get("usage"):
+        return None
+    tin, tout = _tokens(meta.get("usage"))
+    return Spend(
+        principal_id,
+        "chat",
+        meta.get("model"),
+        _day(created),
+        cost(meta.get("model"), meta.get("usage")),
+        tin,
+        tout,
+        meta.get("provider") not in NOT_ORG,
+        1 if meta.get("text") else 0,
+    )
+
+
+def meeting_spend(principal_id: uuid.UUID, digest: Any, created: datetime | None) -> Spend | None:
+    """The cost of a meeting's notes (digest), or None when it has none."""
+    if not isinstance(digest, dict) or not digest.get("usage") or created is None:
+        return None
+    tin, tout = _tokens(digest["usage"])
+    model = digest.get("model")
+    return Spend(
+        principal_id,
+        "meetings",
+        model,
+        _day(created),
+        cost(model, digest["usage"]),
+        tin,
+        tout,
+        True,
+    )
+
+
+async def keep(db: AsyncSession, rows: Iterable[Spend | None], source: str) -> float:
+    """Keep these costs (one row per person, kind, model, day and key) before what they were
+    spent on is deleted. Returns the USD kept. The caller commits."""
+    groups: dict[tuple[uuid.UUID, str, str | None, date, bool], list[Spend]] = defaultdict(list)
+    for r in rows:
+        if r is not None and (r.cost_usd or r.input_tokens or r.output_tokens):
+            groups[(r.principal_id, r.kind, r.model, r.day, r.org_key)].append(r)
+    total = 0.0
+    for (pid, kind, model, day, org_key), items in groups.items():
+        usd = sum(i.cost_usd for i in items)
+        total += usd
+        db.add(
+            UsageKept(
+                principal_id=pid,
+                kind=kind,
+                model=model,
+                day=day,
+                cost_usd=Decimal(str(round(usd, 6))),
+                input_tokens=sum(i.input_tokens for i in items),
+                output_tokens=sum(i.output_tokens for i in items),
+                org_key=org_key,
+                replies=sum(i.replies for i in items),
+                source=source,
+            )
+        )
+    return total
+
+
+async def keep_conversations(
+    db: AsyncSession, conversation_ids: list[uuid.UUID], source: str
+) -> float:
+    """Keep the chat cost of these conversations before they are deleted."""
+    if not conversation_ids:
+        return 0.0
+    rows = await db.execute(
+        select(Conversation.principal_id, ConversationMessage.meta, ConversationMessage.created_at)
+        .join(Conversation, Conversation.id == ConversationMessage.conversation_id)
+        .where(
+            ConversationMessage.conversation_id.in_(conversation_ids),
+            ConversationMessage.role == "assistant",
+        )
+    )
+    return await keep(db, (chat_spend(pid, meta, created) for pid, meta, created in rows), source)
 
 
 async def spend_rows(
@@ -68,23 +166,9 @@ async def spend_rows(
     if principal_id is not None:
         chat = chat.where(Conversation.principal_id == principal_id)
     for pid, meta, created in await db.execute(chat):
-        meta = meta or {}
-        if meta.get("kind") == "notice" or not meta.get("usage"):
-            continue
-        tin, tout = _tokens(meta.get("usage"))
-        out.append(
-            Spend(
-                pid,
-                "chat",
-                meta.get("model"),
-                _day(created),
-                cost(meta.get("model"), meta.get("usage")),
-                tin,
-                tout,
-                meta.get("provider") not in NOT_ORG,
-                bool(meta.get("text")),
-            )
-        )
+        row = chat_spend(pid, meta, created)
+        if row is not None:
+            out.append(row)
 
     reports = select(Report.principal_id, Report.model, Report.usage, Report.created_at).where(
         Report.created_at >= start, Report.created_at < end
@@ -113,13 +197,25 @@ async def spend_rows(
     if principal_id is not None:
         meetings = meetings.where(Meeting.principal_id == principal_id)
     for pid, digest, created in await db.execute(meetings):
-        if not isinstance(digest, dict) or not digest.get("usage"):
-            continue
-        tin, tout = _tokens(digest["usage"])
-        model = digest.get("model")
+        row = meeting_spend(pid, digest, created)
+        if row is not None:
+            out.append(row)
+
+    kept = select(UsageKept).where(UsageKept.day >= _day(start), UsageKept.day < _day(end))
+    if principal_id is not None:
+        kept = kept.where(UsageKept.principal_id == principal_id)
+    for k in await db.scalars(kept):
         out.append(
             Spend(
-                pid, "meetings", model, _day(created), cost(model, digest["usage"]), tin, tout, True
+                k.principal_id,
+                k.kind,
+                k.model,
+                k.day,
+                float(k.cost_usd),
+                k.input_tokens,
+                k.output_tokens,
+                k.org_key,
+                k.replies,
             )
         )
     return out

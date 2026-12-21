@@ -101,3 +101,26 @@ personal limits, top-ups, requests and console settings).
 - **Removed by the administrator with sudo (same day):** the old certificate files in `/tmp` (including
   `! PRIVATE KEY INFO !.txt` and `cos_mindteck_com.zip`, which any account could read) and
   `~/cos/shared/certs-backup-20261215-181935`. The live certificate in `~/cos/shared/certs` is unchanged.
+
+## AI usage survives deleted chats (2026-12-21)
+
+**Issue:**
+- An administrator's usage showed $0.10 for December: $0 for chat, only meeting notes and background.
+- The deploy deleted nothing (migration 0024 unchanged).
+- Cause: AI spend is calculated from the rows it was spent on. Five of the administrator's own chats were deleted on 2026-12-21: four between the 11:08 and 12:08 UTC backups, one after 13:10. They held 85 messages and $1.36 of AI cost, and that cost vanished with them.
+- The same loss happened when deleting a recording dropped its meeting notes.
+- Deleting chats also lowered the monthly-limit spend (`allowance.month_spend`), so anyone could lift themselves back under their limit.
+- Chat deletions are not in the activity log. The 5 chats were found by comparing today's backups with the live database.
+
+**Fix (migration 0025, additive: one table):**
+- `ai_usage_kept` holds totals only (person, kind, model, UTC day, cost, tokens, organisation-key flag, reply count, source) and no content.
+- Before a chat is deleted (by the person, or by retention if `CONVERSATION_RETENTION_DAYS` is set), or a recording's meeting notes are dropped, `app.agent.spend.keep` copies their cost there.
+- Usage history, the overview, the budget check and the monthly limit all count it. The limit, as before, leaves out meeting notes.
+- Deleting a person deletes their kept rows too (cascade).
+- Not covered: background thoughts older than 90 days and reflections older than 365 days are still removed with their cost. That only affects history older than the current month, never limits.
+
+**Restore:**
+- The administrator approved restoring the usage only, not the chats (2026-12-21).
+- A one-off script read today's 11:08 and 13:10 UTC backups. It counted only chats missing both from the live database and from the backup taken just before the deploy.
+- It wrote their totals as `source = 'restored'`, plus the activity-log entry `admin.usage_restored`. Running it again does nothing.
+- Satya Garbhapu's usage, deleted with their data on the same morning at the administrator's request, cannot be restored: no backup from before that deletion exists any more.

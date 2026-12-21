@@ -41,6 +41,7 @@ from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from app.agent.spend import keep, meeting_spend
 from app.audit.writer import write_audit
 from app.connectors.base import NormalizedItem
 from app.connectors.microsoft.transcripts import Turn, render_turns
@@ -1467,6 +1468,12 @@ async def delete_recording(
             # The digest may quote this recording: drop it, its notification, and (below) the
             # commitments taken from it. With other transcripts left, the digest sweep
             # (intel.digest_sweep) rebuilds the digest from them.
+            # Its AI cost stays in usage history (2026-12-21).
+            await keep(
+                db,
+                [meeting_spend(meeting.principal_id, meeting.digest, meeting.digest_generated_at)],
+                "meeting_notes_dropped",
+            )
             meeting.digest = None
             meeting.digest_generated_at = None
             if not meeting.transcript_item_ids:

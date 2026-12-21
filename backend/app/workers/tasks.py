@@ -641,12 +641,14 @@ async def _retention() -> dict[str, int]:
             )
             deleted_items = int(result.rowcount or 0)  # type: ignore[attr-defined]
         if settings.conversation_retention_days > 0:
-            result = await db.execute(
-                delete(Conversation).where(
-                    Conversation.updated_at
-                    < now - timedelta(days=settings.conversation_retention_days)
-                )
+            from app.agent.spend import keep_conversations
+
+            old = Conversation.updated_at < now - timedelta(
+                days=settings.conversation_retention_days
             )
+            ids = list((await db.scalars(select(Conversation.id).where(old))).all())
+            await keep_conversations(db, ids, "chat_retention")
+            result = await db.execute(delete(Conversation).where(Conversation.id.in_(ids)))
             deleted_convs = int(result.rowcount or 0)  # type: ignore[attr-defined]
         if deleted_items or deleted_convs:
             await write_audit(

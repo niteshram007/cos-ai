@@ -9,6 +9,9 @@ assistant's model calls pause until the 1st.
 The limit: the person's own (Admin → People: an amount, or 0 for none) or else the organisation's
 default (Admin → Settings, falling back to AI_MONTHLY_CAP_USD; 0 = no limit), plus any top-ups for
 this month. Meeting notes are not counted. A person at the limit can ask for more.
+
+The cost of deleted chats still counts (ai_usage_kept, 2026-12-21): deleting chats used to lower
+the spend and so lift a person back under their limit.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from app.db.models import (
     Reflection,
     Report,
     Thought,
+    UsageKept,
 )
 
 log = logging.getLogger(__name__)
@@ -87,6 +91,15 @@ async def month_spend(db: AsyncSession, principal_id: uuid.UUID, now: datetime) 
             )
         )
         total += float(spent or 0.0)
+    kept = await db.scalar(
+        select(func.coalesce(func.sum(UsageKept.cost_usd), 0)).where(
+            UsageKept.principal_id == principal_id,
+            UsageKept.org_key.is_(True),
+            UsageKept.kind != "meetings",
+            UsageKept.day >= start.date(),
+        )
+    )
+    total += float(kept or 0)
     return total
 
 

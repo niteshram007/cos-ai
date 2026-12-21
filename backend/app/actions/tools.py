@@ -269,7 +269,9 @@ async def _chain_people(ctx: ToolContext, item: SourceItem) -> tuple[list[str], 
         if not addr or addr in me or addr in to or addr in cc:
             continue
         (to if i == item.author_person_id else cc).append(addr)
-    return to, cc
+    # Stored participants are in no particular order (ingestion sorts them by id): sort Cc so
+    # the same email always gives the same card. Outlook's own order is used when reachable.
+    return to, sorted(cc)
 
 
 async def _email_payload(

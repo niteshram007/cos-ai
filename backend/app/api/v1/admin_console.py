@@ -390,7 +390,7 @@ async def usage_history(
                 "grant_id": str(g.id) if g else None,
                 "email": (g.email if g else None) or (p.email if p else None),
                 "name": p.display_name if p else None,
-                "replies": sum(1 for r in items if r.reply),
+                "replies": sum(r.replies for r in items),
                 "cost_usd": s["cost_usd"],
                 "org_key_cost_usd": s["org_key_cost_usd"],
                 "input_tokens": s["input_tokens"],

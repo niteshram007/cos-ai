@@ -134,6 +134,34 @@ class AllowanceTopup(Base):
     )
 
 
+class UsageKept(Base):
+    """AI usage that outlives what it was spent on (2026-12-21): when a chat is deleted, or a
+    recording's meeting notes are dropped, their cost is kept here, totals only and without any
+    content, so usage history and monthly limits don't go down. Deleting the person deletes these
+    rows too (cascade)."""
+
+    __tablename__ = "ai_usage_kept"
+    __table_args__ = (Index("ix_ai_usage_kept_principal_day", "principal_id", "day"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # chat, meetings, ...
+    model: Mapped[str | None] = mapped_column(String(128))
+    day: Mapped[date] = mapped_column(Date, nullable=False)  # UTC day it was spent
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    org_key: Mapped[bool] = mapped_column(default=True, nullable=False)
+    replies: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # What was deleted: "chat_deleted", "chat_retention", "meeting_notes_dropped", "restored".
+    source: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class AllowanceRequest(Base):
     """A person asking for more AI allowance this month; an admin approves or declines."""
 

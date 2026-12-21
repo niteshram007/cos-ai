@@ -250,7 +250,7 @@ async def test_reply_goes_to_the_whole_chain(db, principal):
     approval = await db.get(Approval, out["approval_id"])
     assert approval.payload["reply_to_id"] == str(m2.id)
     assert approval.payload["to"] == ["ravi@contoso.example"]
-    assert approval.payload["cc"] == ["meera@contoso.example", "lee@partner.example"]
+    assert approval.payload["cc"] == ["lee@partner.example", "meera@contoso.example"]
     assert "same email chain" in approval.summary
 
     only_sender = await send_email(
