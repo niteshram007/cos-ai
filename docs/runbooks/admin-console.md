@@ -98,6 +98,6 @@ personal limits, top-ups, requests and console settings).
   rollback (`20261218-110249-57c677f`) images, base images, all volumes, `.env.prod`, certificates and
   the desktop downloads. Disk went from 97% to 28% used (67 GB free). The backup service keeps writing
   hourly dumps (14-day retention). Deploys still never remove old images: clean them up now and then.
-- **Left for the administrator (root-owned, needs sudo):** certificate files in `/tmp`, including
-  `! PRIVATE KEY INFO !.txt` and `cos_mindteck_com.zip` (readable by any account on the server), and
-  `~/cos/shared/certs-backup-20261215-181935`.
+- **Removed by the administrator with sudo (same day):** the old certificate files in `/tmp` (including
+  `! PRIVATE KEY INFO !.txt` and `cos_mindteck_com.zip`, which any account could read) and
+  `~/cos/shared/certs-backup-20261215-181935`. The live certificate in `~/cos/shared/certs` is unchanged.
