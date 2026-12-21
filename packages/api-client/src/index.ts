@@ -238,7 +238,174 @@ export type AdminUsage = {
   allowance_usd?: number;
 };
 /** This month's AI allowance on the organisation's key (cap 0 = no cap). */
-export type AiAllowance = { cap_usd: number; spent_usd: number; left_usd: number | null; reached: boolean; renews_on: string };
+/** A request for more AI allowance this month, decided by an administrator. */
+export type AllowanceRequest = {
+  id: string;
+  month: string;
+  amount_usd: number;
+  reason: string | null;
+  status: "pending" | "approved" | "declined";
+  /** "topup" (this month only) or "raise" (a new monthly limit). */
+  decision: "topup" | "raise" | null;
+  granted_usd: number | null;
+  note: string | null;
+  created_at: string;
+  decided_at: string | null;
+};
+/** This month's AI allowance on the organisation's key (cap 0 = no cap). */
+export type AiAllowance = {
+  cap_usd: number;
+  spent_usd: number;
+  left_usd: number | null;
+  reached: boolean;
+  renews_on: string;
+  /** The monthly limit before top-ups, and where it comes from. */
+  base_usd?: number;
+  topup_usd?: number;
+  source?: "default" | "custom" | "none";
+  percent?: number | null;
+  /** A request for more that an administrator hasn't answered yet. */
+  request?: AllowanceRequest | null;
+};
+
+/** Admin console: one person's limit and spend this month. */
+export type AdminAllowanceRow = {
+  grant_id: string;
+  principal_id: string | null;
+  email: string;
+  name: string | null;
+  source: "default" | "custom" | "none";
+  cap_usd: number | null;
+  base_usd?: number;
+  topup_usd?: number;
+  spent_usd: number;
+  percent?: number | null;
+  reached?: boolean;
+  request?: AllowanceRequest | null;
+};
+export type AdminPersonAllowance = AiAllowance & {
+  grant_id: string;
+  topups: { amount_usd: number; reason: string | null; created_at: string }[];
+  requests: AllowanceRequest[];
+};
+export type SpendKind = "chat" | "meetings" | "reports" | "background";
+export type SpendSummary = {
+  cost_usd: number;
+  org_key_cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  parts: Record<SpendKind, number>;
+  daily: { day: string; cost_usd: number }[];
+  by_model: { model: string; cost_usd: number; input_tokens: number; output_tokens: number }[];
+};
+export type AdminUsageHistory = {
+  month: string;
+  current: boolean;
+  months: string[];
+  kinds: SpendKind[];
+  totals: SpendSummary;
+  people: {
+    principal_id: string;
+    grant_id: string | null;
+    email: string | null;
+    name: string | null;
+    replies: number;
+    cost_usd: number;
+    org_key_cost_usd: number;
+    input_tokens: number;
+    output_tokens: number;
+    parts: Record<SpendKind, number>;
+    allowance: AdminAllowanceRow | null;
+  }[];
+};
+export type AdminOverview = {
+  people: { active: number; invited: number; suspended: number; signed_in_7d: number; admins_without_2step: number };
+  spend: {
+    month: string;
+    this_month: SpendSummary;
+    last_month_usd: number;
+    last_month_to_date_usd: number;
+    last_month_daily: { day: string; cost_usd: number }[];
+    budget_usd: number;
+    budget_percent: number | null;
+  };
+  limits: { default_usd: number; near: AdminAllowanceRow[]; reached: number };
+  top_spenders: { grant_id: string; principal_id: string | null; email: string; name: string | null; cost_usd: number }[];
+  pending: {
+    allowance_requests: (AllowanceRequest & { grant_id: string; email: string; name: string | null })[];
+    model_requests: number;
+  };
+  health: {
+    transcribe_queue: number | null;
+    recordings_working: number;
+    recordings_failed_7d: number;
+    accurate_passes_waiting: number;
+    anthropic_configured: boolean;
+    teams_call_detection: string;
+  };
+  recent_activity: { id: number; ts: string; action: string; user: string | null; target: string | null }[];
+};
+export type OrgSettingInfo = {
+  key: string;
+  kind: "money" | "bool" | "int" | "words";
+  label: string;
+  help: string;
+  min: number | null;
+  max: number | null;
+  value: number | boolean | string[];
+  default: number | boolean | string[];
+  overridden: boolean;
+  updated_by: string | null;
+  updated_at: string | null;
+};
+export type AdminDevice = {
+  id: string;
+  name: string;
+  platform: string;
+  kind: string;
+  app_version: string | null;
+  status: string;
+  last_seen_at: string | null;
+  created_at: string | null;
+  revoked_at: string | null;
+};
+export type AdminSecurityRow = {
+  grant_id: string;
+  principal_id: string | null;
+  email: string;
+  name: string | null;
+  role: AccessRole;
+  status: "active" | "invited" | "suspended";
+  mfa_enabled: boolean;
+  has_password: boolean;
+  microsoft: boolean;
+  last_login_at: string | null;
+  sessions: number;
+  devices: number;
+};
+export type AdminRecording = {
+  id: string;
+  owner: string;
+  origin: string;
+  status: string;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  duration_seconds: number | null;
+  has_audio: boolean;
+  /** The accurate second transcription: "pending", "done", "failed", "skipped" or null. */
+  accurate_pass: string | null;
+  can_retry: boolean;
+};
+export type AuditFilter = {
+  scope?: "access" | "all";
+  user?: string;
+  action?: string;
+  since?: string;
+  until?: string;
+  before?: number;
+  limit?: number;
+};
 export type AdminApiToken = ApiTokenInfo & { owner_email: string; owner_name: string | null; revoked_at: string | null };
 
 export type WebhookInfo = {
@@ -1471,6 +1638,9 @@ export const api = {
   deleteMemory: (id: string) => request<{ status: string }>(`/api/v1/agent/memory/${id}`, { method: "DELETE" }),
   usage: () =>
     request<{ today: Usage; month: Usage; month_parts?: UsageParts; allowance?: AiAllowance }>("/api/v1/agent/usage"),
+  /** Ask an administrator for more AI allowance this month (409: one is already waiting, or no limit). */
+  askForMoreAllowance: (body: { amount_usd: number; reason?: string | null }) =>
+    request<AllowanceRequest>("/api/v1/agent/allowance-requests", { method: "POST", body: JSON.stringify(body) }),
 
   // Daily reports (morning and afternoon, or generated on demand; 429 within 10 minutes of the last)
   reports: (limit = 30) => request<{ reports: Report[] }>(`/api/v1/reports?limit=${limit}`),
@@ -1501,6 +1671,58 @@ export const api = {
   withdrawInvite: (id: string) => request<{ status: string }>(`/api/v1/admin/users/${id}`, { method: "DELETE" }),
   adminAudit: (scope: "access" | "all" = "access", limit = 100) =>
     request<{ events: AuditEvent[] }>(`/api/v1/admin/audit?scope=${scope}&limit=${limit}`),
+  adminActivity: (f: AuditFilter) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(f)) if (v !== undefined && v !== "") q.set(k, String(v));
+    return request<{ events: AuditEvent[] }>(`/api/v1/admin/audit?${q}`);
+  },
+  adminOverview: () => request<AdminOverview>("/api/v1/admin/overview"),
+  adminCheckAnthropic: () => request<{ ok: boolean; message: string }>("/api/v1/admin/health/anthropic", { method: "POST" }),
+  adminAllowances: () =>
+    request<{ default_usd: number; renews_on: string; people: AdminAllowanceRow[] }>("/api/v1/admin/allowances"),
+  adminPersonAllowance: (grantId: string) =>
+    request<AdminPersonAllowance>(`/api/v1/admin/users/${encodeURIComponent(grantId)}/allowance`),
+  /** mode "default": the organisation's limit; "custom": amount_usd a month; "none": no limit. */
+  adminSetLimit: (grantId: string, body: { mode: "default" | "custom" | "none"; amount_usd?: number | null; reason?: string | null }) =>
+    request<AdminPersonAllowance>(`/api/v1/admin/users/${encodeURIComponent(grantId)}/allowance`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  /** Extra allowance for this month only. */
+  adminAddTopup: (grantId: string, body: { amount_usd: number; reason?: string | null }) =>
+    request<AdminPersonAllowance>(`/api/v1/admin/users/${encodeURIComponent(grantId)}/allowance/topups`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  adminAllowanceRequests: (status: "pending" | "all" = "pending") =>
+    request<{ requests: (AllowanceRequest & { grant_id: string | null; email: string | null })[] }>(
+      `/api/v1/admin/allowance-requests?status=${status}`,
+    ),
+  adminDecideRequest: (id: string, body: { action: "topup" | "raise" | "decline"; amount_usd?: number | null; note?: string | null }) =>
+    request<AllowanceRequest>(`/api/v1/admin/allowance-requests/${encodeURIComponent(id)}/decide`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  adminUsageHistory: (month?: string) =>
+    request<AdminUsageHistory>(`/api/v1/admin/usage/history${month ? `?month=${encodeURIComponent(month)}` : ""}`),
+  adminSettings: () => request<{ settings: OrgSettingInfo[] }>("/api/v1/admin/settings"),
+  /** null puts a setting back to the server's value. */
+  adminUpdateSettings: (changes: Record<string, number | boolean | string[] | null>) =>
+    request<{ settings: OrgSettingInfo[]; changed: string[] }>("/api/v1/admin/settings", {
+      method: "PUT",
+      body: JSON.stringify({ changes }),
+    }),
+  adminPersonDevices: (grantId: string) =>
+    request<{ devices: AdminDevice[]; sessions: number }>(`/api/v1/admin/users/${encodeURIComponent(grantId)}/devices`),
+  adminRevokeDevice: (id: string) =>
+    request<AdminDevice>(`/api/v1/admin/devices/${encodeURIComponent(id)}/revoke`, { method: "POST" }),
+  adminSignOutEverywhere: (grantId: string) =>
+    request<{ sessions: number }>(`/api/v1/admin/users/${encodeURIComponent(grantId)}/sign-out`, { method: "POST" }),
+  adminSecurity: () => request<{ people: AdminSecurityRow[] }>("/api/v1/admin/security"),
+  adminRecordings: (state: "attention" | "recent" = "attention") =>
+    request<{ recordings: AdminRecording[] }>(`/api/v1/admin/recordings?state=${state}`),
+  adminRetryRecording: (id: string) =>
+    request<{ status: string }>(`/api/v1/admin/recordings/${encodeURIComponent(id)}/retry`, { method: "POST" }),
   adminUsage: (period: "today" | "month" = "month") =>
     request<AdminUsage>(`/api/v1/admin/usage?period=${period}`),
   adminApiTokens: () => request<{ tokens: AdminApiToken[] }>("/api/v1/admin/api-tokens"),

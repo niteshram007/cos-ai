@@ -116,6 +116,9 @@ runs against it unchanged (`alembic downgrade 0020` removes them and every store
 
 ## Monthly AI allowance and work-only chat (since 2026-12-18)
 
+> Since 2026-12-21 both are also set in the admin console (Settings), and each person can have their own
+> limit, top-ups and requests for more: see `docs/runbooks/admin-console.md`.
+
 - **Allowance:** each person may spend `AI_MONTHLY_CAP_USD` (default **$10**) a calendar month (UTC) on the
   organisation's Claude key: chat replies, reports and the background assistant, estimated from
   `app/agent/pricing.py` (`app/agent/allowance.py`). At the cap chat answers with a short notice instead of

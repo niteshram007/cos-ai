@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
@@ -22,6 +23,7 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -105,6 +107,76 @@ class AccessGrant(UUIDPk, Timestamps, Base):
     #  "requested_at"}. Its key is kept apart, encrypted. Until approved, the admin's choice holds.
     ai_request: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     ai_request_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # Monthly AI limit on the organisation's key (app.agent.allowance): None = the organisation's
+    # default, 0 = no limit, otherwise this person's limit in USD.
+    ai_monthly_cap_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+
+
+class AllowanceTopup(Base):
+    """Extra AI allowance for one person for one month only (granted by an admin)."""
+
+    __tablename__ = "ai_allowance_topups"
+    __table_args__ = (Index("ix_ai_allowance_topups_principal_month", "principal_id", "month"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    month: Mapped[date] = mapped_column(Date, nullable=False)  # first day of the month (UTC)
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(300))
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="SET NULL")
+    )
+    request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class AllowanceRequest(Base):
+    """A person asking for more AI allowance this month; an admin approves or declines."""
+
+    __tablename__ = "ai_allowance_requests"
+    __table_args__ = (
+        Index("ix_ai_allowance_requests_status", "status", "created_at"),
+        Index("ix_ai_allowance_requests_principal_month", "principal_id", "month"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    principal_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="CASCADE"), nullable=False
+    )
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    amount_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    decision: Mapped[str | None] = mapped_column(String(16))  # topup | raise
+    granted_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="SET NULL")
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class OrgSetting(Base):
+    """An organisation setting changed in the admin console (app.core.org_settings); it
+    overrides the server configuration value of the same name."""
+
+    __tablename__ = "org_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("principals.id", ondelete="SET NULL")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class AIEndpoint(UUIDPk, Timestamps, Base):

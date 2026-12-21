@@ -1,0 +1,75 @@
+# Admin console (since 2026-12-21)
+
+The admin sign-in (password + authenticator code) opens the console at `/app/admin`. Every change
+needs a recent sign-in check ("Confirm it's you") and is written to the activity log. Admins see
+access, spend and status, not the content of anyone's work (no meeting titles or transcripts).
+
+Plan and decisions: `docs/ADMIN_CONSOLE_PLAN.md`. Code: `backend/app/api/v1/admin_console.py`,
+`backend/app/agent/allowance.py`, `backend/app/agent/spend.py`, `backend/app/core/org_settings.py`,
+`apps/web/app/app/admin/*`, `apps/web/components/admin/console.tsx`.
+
+## Pages
+
+| Page | What it does |
+|---|---|
+| Overview | People counts, AI spend this month (by day and kind) against last month to date, the organisation budget, who is near or at their limit, requests for more, AI model requests, health (transcription queue, failed recordings, accurate passes, Teams call detection, a live check of the organisation's Claude key), recent admin activity |
+| People | As before, plus each person's limit bar, filters (invited, near the limit, asking for more), and a dialog per person: AI limit (organisation / personal / none, add for this month, answer a request) and Devices & sessions (revoke a device, sign out everywhere) |
+| Usage | Any of the last 12 months: totals, per day, by kind (chat, meeting notes, reports, background), by model, per person with this month's limit; CSV export |
+| AI models | Unchanged |
+| Recordings | Recordings needing attention (failed, waiting, being transcribed, accurate pass running) or the latest 50; owner, status, length and error only. **Retry** re-queues a failed recording whose audio still exists |
+| Activity | The audit log with filters (person, kind of action, dates), older pages, CSV export |
+| Security | Per person: how they sign in, two-step verification, last sign-in, open sessions, devices; sign out everywhere |
+| Settings | Organisation settings that used to need a server change (below) |
+| API access | Unchanged |
+
+## Monthly AI limits
+
+- **What counts:** chat, reports and background work on the organisation's Claude key, per calendar
+  month (UTC). Meeting notes, a person's own Claude key and model endpoints don't count.
+- **Limit for a person** = their personal limit if set (`access_grants.ai_monthly_cap_usd`; `0` = no
+  limit), else the organisation's (Settings → Monthly AI limit per person, falling back to
+  `AI_MONTHLY_CAP_USD` in `.env.prod`), plus this month's top-ups (`ai_allowance_topups`).
+- **Alerts** (worker job `admin.allowance_alert`, each sent once per month and limit): the person at 80%
+  and 100%; every active admin at 100% and when someone asks for more.
+- **Ask for more:** a member asks from AI spend in the side panel or Settings → AI model (one request at
+  a time, `ai_allowance_requests`). An admin adds it for this month, makes it their monthly limit, or
+  declines; the person is told either way.
+- **Organisation budget:** Settings → Organisation AI budget a month (0 = off). The beat job
+  `admin.budget_check` (every 30 minutes) tells every admin at 80% and at 100%, once each per month.
+  Nothing is stopped.
+- Spend shown to a person is cached for a minute (`allowance:{person}:{YYYYMM}`); a change in the console
+  clears it at once.
+
+## Organisation settings
+
+Stored in `org_settings` (one row per changed setting; no row = the server's value from `.env.prod`).
+Every process re-reads them at most every 30 seconds, so a change applies everywhere within a minute,
+with no restart. "Use the server's value" deletes the row.
+
+| Setting | Server variable |
+|---|---|
+| Monthly AI limit per person | `AI_MONTHLY_CAP_USD` |
+| Organisation AI budget a month | `AI_ORG_BUDGET_USD` |
+| Chat answers work questions only | `CHAT_WORK_ONLY` |
+| Auto-record: allow automatic recording | `AUTO_RECORD_ALLOW_AUTO` |
+| Auto-record: ask before recording external meetings | `AUTO_RECORD_EXTERNAL_ASK` |
+| Never auto-record meetings titled with | `AUTO_RECORD_SKIP_KEYWORDS` |
+| Keep recording audio (working days) | `RECORDING_AUDIO_RETENTION_WORKING_DAYS` |
+| Accurate second transcription of uploads | `STT_UPLOAD_REFINE` |
+
+## Database (migration 0024, additive)
+
+`access_grants.ai_monthly_cap_usd` (nullable), tables `ai_allowance_topups`, `ai_allowance_requests`,
+`org_settings`. Downgrade drops them (and any personal limits, top-ups, requests and console settings).
+
+## Activity entries
+
+`allowance.changed`, `allowance.topup`, `allowance.requested`, `allowance.request_approved`,
+`allowance.request_declined`, `admin.settings_changed`, `admin.device_revoked`, `admin.signed_out`,
+`admin.recording_retried`.
+
+## Rollback
+
+`scripts/deploy.sh rollback` returns to the previous release; the old code ignores the new columns and
+tables. To remove them as well, run the downgrade to 0023 before rolling back (only if you accept losing
+personal limits, top-ups, requests and console settings).

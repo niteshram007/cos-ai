@@ -3,7 +3,7 @@ changes per request (current time) goes into the user turn instead."""
 
 from __future__ import annotations
 
-from app.core.config import get_settings
+from app.core import org_settings
 from app.db.models import Principal
 
 PROMPT_VERSION = "agent-2026-12-18a"
@@ -106,7 +106,7 @@ def system_prompt(principal: Principal, microsoft_connected: bool = True) -> str
         sources=_MICROSOFT if microsoft_connected else _NO_MICROSOFT,
     )
     name = principal.display_name or principal.email
-    scope = f"\n\n{_WORK_ONLY.format(name=name)}" if get_settings().chat_work_only else ""
+    scope = f"\n\n{_WORK_ONLY.format(name=name)}" if org_settings.value("chat_work_only") else ""
     return f"{identity}{scope}\n\n{_SAFETY}"
 
 
@@ -123,7 +123,7 @@ def light_system_prompt(principal: Principal) -> str:
             " This assistant is for work: if a request is clearly personal or leisure, say "
             "warmly in one or two sentences that it is set up for work and that they can use "
             "the Claude app (claude.ai, or Claude on desktop or mobile) for that."
-            if get_settings().chat_work_only
+            if org_settings.value("chat_work_only")
             else ""
         )
     )

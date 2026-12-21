@@ -40,6 +40,8 @@ celery_app.conf.update(
         "intel.daily_briefs": {"queue": "agent"},
         "actions.expire_approvals": {"queue": "maintenance"},
         "maintenance.retention": {"queue": "maintenance"},
+        "admin.allowance_alert": {"queue": "maintenance"},
+        "admin.budget_check": {"queue": "maintenance"},
         "tasks.run": {"queue": "agent"},
         # Speech-to-text runs only in the transcriber service (heavy, one at a time).
         "recordings.transcribe": {"queue": "transcribe"},
@@ -83,6 +85,7 @@ celery_app.conf.update(
         "mind-reflect": {"task": "mind.reflect", "schedule": 60 * 60},
         "expire-approvals": {"task": "actions.expire_approvals", "schedule": 15 * 60},
         "retention": {"task": "maintenance.retention", "schedule": 24 * 60 * 60},
+        "ai-budget-check": {"task": "admin.budget_check", "schedule": 30 * 60},
         "recordings-sweep": {"task": "recordings.sweep", "schedule": 10 * 60},
         "recordings-purge-audio": {"task": "recordings.purge_audio", "schedule": 60 * 60},
     },

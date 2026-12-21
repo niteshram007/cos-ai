@@ -234,5 +234,54 @@ async def usage(session: CurrentSession, db: DbDep, redis: RedisDep) -> dict[str
     return {
         **out,
         "month_parts": {k: round(v, 4) for k, v in parts.items()},
-        "allowance": await allowance.status(db, redis, principal.id),
+        "allowance": await _allowance_with_request(db, redis, principal.id),
     }
+
+
+async def _allowance_with_request(
+    db: DbDep, redis: RedisDep, principal_id: uuid.UUID
+) -> dict[str, Any]:
+    state = await allowance.status(db, redis, principal_id)
+    pending = await allowance.pending_request(db, principal_id)
+    return {**state, "request": allowance.request_view(pending) if pending else None}
+
+
+class AllowanceAsk(BaseModel):
+    amount_usd: float = Field(default=5.0, gt=0, le=500)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/allowance-requests", status_code=status.HTTP_201_CREATED)
+async def ask_for_more_allowance(
+    body: AllowanceAsk, session: CurrentSession, db: DbDep
+) -> dict[str, Any]:
+    """Ask an administrator for more AI allowance this month (one request at a time)."""
+    try:
+        req = await allowance.ask_for_more(db, session.principal_uuid, body.amount_usd, body.reason)
+    except allowance.RequestError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    await write_audit(
+        db,
+        action="allowance.requested",
+        actor_type="user",
+        actor_id=str(session.principal_uuid),
+        principal_id=session.principal_uuid,
+        target=None,
+        details={"amount_usd": round(body.amount_usd, 2), "request_id": str(req.id)},
+    )
+    await db.commit()
+    allowance.announce_request(req)
+    return allowance.request_view(req)
+
+
+@router.get("/allowance-requests")
+async def my_allowance_requests(session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    from app.db.models import AllowanceRequest
+
+    rows = await db.scalars(
+        select(AllowanceRequest)
+        .where(AllowanceRequest.principal_id == session.principal_uuid)
+        .order_by(AllowanceRequest.created_at.desc())
+        .limit(5)
+    )
+    return {"requests": [allowance.request_view(r) for r in rows]}

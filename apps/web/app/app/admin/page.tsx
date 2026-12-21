@@ -1,543 +1,60 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  api,
-  errorText,
-  type AccessRole,
-  type AccessUser,
-  type AiChoice,
-  type AiEndpoint,
-  type AuditEvent,
-} from "@cos/api-client";
-import { Badge, Card, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { api, errorText, type AdminOverview } from "@cos/api-client";
+import { Badge, Card, ErrorBox, btn, fmtAgo } from "@cos/ui";
 import { useMe } from "@/components/Authed";
-import { AiCustomFields, AiKeyField, PersonAiDialog, aiLabel, requestLabel, useAiChoiceForm } from "@/components/admin/ai";
+import { ACTION_LABELS, DailyBars, KIND_LABELS, LimitBar, RequestDecision, monthLabel, usd } from "@/components/admin/console";
 
-const STATUS_TONE = { active: "good", invited: "info", suspended: "bad" } as const;
-
-const ACTION_LABELS: Record<string, string> = {
-  "admin.access_invited": "Invited",
-  "admin.access_updated": "Changed access",
-  "admin.access_suspended": "Suspended",
-  "admin.invite_withdrawn": "Withdrew invite",
-  "admin.ai_model_set": "Changed AI model",
-  "admin.ai_endpoint_created": "Added a model endpoint",
-  "admin.ai_endpoint_updated": "Changed a model endpoint",
-  "admin.ai_endpoint_deleted": "Deleted a model endpoint",
-  "admin.ai_request_approved": "Approved an AI model request",
-  "admin.ai_request_rejected": "Rejected an AI model request",
-  ai_model_set: "Changed their AI model",
-  ai_model_changed: "Changed their AI model",
-  ai_model_requested: "Asked for a different AI model",
-  ai_model_request_cancelled: "Withdrew their AI model request",
-  "auth.mfa_enabled": "Turned on two-step verification",
-  "auth.mfa_disabled": "Turned off two-step verification",
-  "auth.mfa_recovery_regenerated": "Made new recovery codes",
-  "auth.recovery_code_used": "Signed in with a recovery code",
-  "auth.sign_in": "Signed in",
-  "device.paired": "Paired a device",
-  "device.revoked": "Revoked a device",
-  "task.stop_all": "Stopped all tasks",
+const TEAMS: Record<string, [string, "good" | "warn" | "bad" | "neutral"]> = {
+  ok: ["Working", "good"],
+  permission_missing: ["Needs Presence.Read.All in Azure", "warn"],
+  unavailable: ["Not reachable", "bad"],
+  no_microsoft_account: ["No Microsoft account signed in", "neutral"],
 };
 
-const NO_AI: AiChoice = {
-  provider: "org",
-  endpoint_id: null,
-  custom: null,
-  has_key: false,
-  key_hint: null,
-  set_by: null,
-  request: null,
-};
-
-function InviteForm({ onDone }: { onDone: (u: AccessUser) => void }) {
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<AccessRole>("member");
-  const [note, setNote] = useState("");
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Their AI model from the start: organisation Claude, their own Claude key, an organisation
-  // endpoint, or their own endpoint.
-  const ai = useAiChoiceForm(NO_AI);
-  const [endpoints, setEndpoints] = useState<AiEndpoint[]>([]);
-  useEffect(() => {
-    api
-      .adminAiEndpoints()
-      .then((r) => setEndpoints(r.endpoints))
-      .catch(() => setEndpoints([]));
-  }, []);
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (ai.missing) {
-      setError(ai.missing);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const u = await api.inviteUser({
-        email,
-        role,
-        note: note.trim() || null,
-        password: password || null,
-        ai: ai.provider === "org" ? null : ai.body(),
-      });
-      setEmail("");
-      setNote("");
-      setPassword("");
-      setRole("member");
-      ai.setChoice("org");
-      onDone(u);
-    } catch (err) {
-      setError(errorText(err, "Could not add this person."));
-    } finally {
-      // Keys are never kept in the page.
-      ai.setKey("");
-      setBusy(false);
-    }
-  };
-
+function Stat({ label, value, hint }: { label: string; value: React.ReactNode; hint?: React.ReactNode }) {
   return (
-    <Card title="Give someone access">
-      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-[1fr_9rem]">
-        <label className="text-sm">
-          <span className="mb-1 block text-slate-600 dark:text-slate-300">Work email</span>
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="name@company.com"
-            className={input}
-            autoComplete="off"
-          />
-        </label>
-        <label className="text-sm">
-          <span className="mb-1 block text-slate-600 dark:text-slate-300">Role</span>
-          <select value={role} onChange={(e) => setRole(e.target.value as AccessRole)} className={input}>
-            <option value="member">Member</option>
-            <option value="admin">Admin</option>
-          </select>
-        </label>
-        <label className="text-sm sm:col-span-2">
-          <span className="mb-1 block text-slate-600 dark:text-slate-300">
-            Password (for email sign-in; at least 12 characters)
-          </span>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="new-password"
-            minLength={12}
-            maxLength={128}
-            placeholder="Share it with them privately"
-            className={input}
-          />
-        </label>
-        <div className="grid gap-3 rounded-md border border-line p-3 sm:col-span-2">
-          <label className="text-sm">
-            <span className="mb-1 block text-slate-600 dark:text-slate-300">AI model</span>
-            <select value={ai.choice} onChange={(e) => ai.setChoice(e.target.value)} className={input}>
-              <option value="org">Organisation Claude</option>
-              <option value="anthropic">Claude with their own API key</option>
-              {endpoints.map((ep) => (
-                <option key={ep.id} value={`endpoint:${ep.id}`}>
-                  {ep.name} ({ep.model})
-                </option>
-              ))}
-              <option value="custom">Their own endpoint (local LLM)</option>
-            </select>
-          </label>
-          <AiCustomFields form={ai} />
-          <AiKeyField
-            form={ai}
-            anthropicLabel="Their Claude API key"
-            anthropicHelp="Checked with Anthropic before the person is added. Stored encrypted."
-            endpointHelp="Only if they have a key of their own for this endpoint; otherwise the shared key is used."
-          />
-        </div>
-        <label className="text-sm sm:col-span-2">
-          <span className="mb-1 block text-slate-600 dark:text-slate-300">Note (optional)</span>
-          <input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            maxLength={300}
-            placeholder="e.g. Executive assistant"
-            className={input}
-          />
-        </label>
-        <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
-          <button type="submit" disabled={busy || !email.trim()} className={btnPrimary}>
-            {busy ? "Adding…" : "Add"}
-          </button>
-          <p className="text-xs text-slate-500">
-            They can sign in straight away with this email and password (or their Microsoft account, once it is
-            connected). Nobody else can.
-          </p>
-        </div>
-        {error && (
-          <div className="sm:col-span-2">
-            <ErrorBox>{error}</ErrorBox>
-          </div>
-        )}
-      </form>
-    </Card>
+    <div className="bg-white px-4 py-3">
+      <dt className="text-[12px] text-slate-500">{label}</dt>
+      <dd className="mt-0.5 text-lg font-semibold tabular-nums">{value}</dd>
+      {hint && <dd className="text-[12px] text-slate-500">{hint}</dd>}
+    </div>
   );
 }
 
-function UserRow({
-  user,
-  isMe,
-  busy,
-  onChange,
-  onWithdraw,
-  onPassword,
-  onResetMfa,
-  aiText,
-  aiRequestText,
-  onAi,
-  now,
-}: {
-  user: AccessUser;
-  isMe: boolean;
-  busy: boolean;
-  onChange: (patch: { role?: AccessRole; status?: "active" | "suspended" }) => void;
-  onWithdraw: () => void;
-  onPassword: (password: string) => Promise<boolean>;
-  onResetMfa: () => void;
-  aiText: string;
-  /** What they asked for, waiting for approval. */
-  aiRequestText: string | null;
-  onAi: () => void;
-  now: number;
-}) {
-  const [settingPw, setSettingPw] = useState(false);
-  const [pw, setPw] = useState("");
-  const locked = user.bootstrap || isMe;
-  const lockReason = user.bootstrap
-    ? "Set in ADMIN_EMAILS on the server; change it there."
-    : isMe
-      ? "You can't change your own access."
-      : undefined;
-  return (
-    <li className="flex flex-col gap-3 py-3 md:flex-row md:items-center">
-      <div className="min-w-0 flex-1 md:min-w-[13rem]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate font-medium">{user.name ?? user.email}</span>
-          <Badge tone={STATUS_TONE[user.status]}>{user.status}</Badge>
-          {user.role === "admin" && <Badge tone="warn">admin</Badge>}
-          {user.mfa_enabled && (
-            <span title="Two-step verification is on">
-              <Badge tone="good">2-step</Badge>
-            </span>
-          )}
-          {aiRequestText && (
-            <button
-              type="button"
-              onClick={onAi}
-              disabled={busy}
-              title={`Asked for: ${aiRequestText}`}
-              aria-label={`Review the pending AI model request from ${user.email}`}
-              className="disabled:opacity-40"
-            >
-              <Badge tone="warn">Pending AI request</Badge>
-            </button>
-          )}
-          {user.bootstrap && <Badge>server config</Badge>}
-          {isMe && <Badge>you</Badge>}
-        </div>
-        <div className="mt-0.5 truncate text-xs text-slate-500">
-          {user.name ? `${user.email} · ` : ""}
-          {user.last_login_at ? `last sign-in ${fmtAgo(user.last_login_at, now)}` : "never signed in"}
-          {user.active_devices > 0 && ` · ${user.active_devices} device${user.active_devices > 1 ? "s" : ""}`}
-          {user.invited_by && ` · added by ${user.invited_by}`}
-        </div>
-        {user.note && <div className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">{user.note}</div>}
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-          <span>
-            AI model: <span className="text-slate-700">{aiText}</span>
-          </span>
-          {aiRequestText && <span className="text-amber-800">· asked for {aiRequestText}</span>}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onAi}
-            aria-label={`Change AI model for ${user.email}`}
-            className="text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline disabled:opacity-40"
-          >
-            {aiRequestText ? "Review" : "Change"}
-          </button>
-        </div>
-        {settingPw && (
-          <form
-            className="mt-2 flex flex-wrap items-center gap-2"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (await onPassword(pw)) {
-                setPw("");
-                setSettingPw(false);
-              }
-            }}
-          >
-            <input
-              type="password"
-              aria-label={`New password for ${user.email}`}
-              autoComplete="new-password"
-              minLength={12}
-              maxLength={128}
-              required
-              autoFocus
-              value={pw}
-              onChange={(e) => setPw(e.target.value)}
-              placeholder="New password (12+ characters)"
-              className={`${input} w-56`}
-            />
-            <button type="submit" disabled={busy || pw.length < 12} className={btnPrimary}>
-              Save
-            </button>
-            <button type="button" onClick={() => setSettingPw(false)} className={btn}>
-              Cancel
-            </button>
-          </form>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-2 md:justify-end" title={lockReason}>
-        <select
-          aria-label={`Role for ${user.email}`}
-          value={user.role}
-          disabled={locked || busy || user.status === "suspended"}
-          onChange={(e) => onChange({ role: e.target.value as AccessRole })}
-          className={`${input} w-auto`}
-        >
-          <option value="member">Member</option>
-          <option value="admin">Admin</option>
-        </select>
-        {!isMe && !settingPw && user.status !== "suspended" && (
-          <button disabled={busy} onClick={() => setSettingPw(true)} className={btn}>
-            {user.has_password ? "Reset password" : "Set password"}
-          </button>
-        )}
-        {!isMe && user.mfa_enabled && (
-          <button
-            disabled={busy}
-            onClick={() => {
-              if (
-                window.confirm(
-                  `Reset two-step verification for ${user.email}?\n\nTheir authenticator app and recovery codes stop working. They sign in with their password and set it up again.`,
-                )
-              )
-                onResetMfa();
-            }}
-            className={btn}
-          >
-            Reset two-step verification
-          </button>
-        )}
-        {user.status === "suspended" ? (
-          <button disabled={busy} onClick={() => onChange({ status: "active" })} className={btn}>
-            Restore
-          </button>
-        ) : user.status === "invited" && !user.last_login_at ? (
-          <button disabled={busy || locked} onClick={onWithdraw} className={btn}>
-            Remove
-          </button>
-        ) : (
-          <button
-            disabled={busy || locked}
-            onClick={() => {
-              if (
-                window.confirm(
-                  `Suspend ${user.email}?\n\nThey are signed out everywhere, their paired devices are revoked and their running tasks are paused.`,
-                )
-              )
-                onChange({ status: "suspended" });
-            }}
-            className={`${btn} text-rose-700 dark:text-rose-300`}
-          >
-            Suspend
-          </button>
-        )}
-      </div>
-    </li>
-  );
-}
-
-function AuditLog() {
-  const [scope, setScope] = useState<"access" | "all">("access");
-  const [events, setEvents] = useState<AuditEvent[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api
-      .adminAudit(scope, 100)
-      .then((r) => setEvents(r.events))
-      .catch((err) => setError(errorText(err, "Could not load the audit log.")));
-  }, [scope]);
-
-  return (
-    <Card
-      title="Activity"
-      action={
-        <select
-          aria-label="Activity scope"
-          value={scope}
-          onChange={(e) => {
-            setEvents(null);
-            setScope(e.target.value as "access" | "all");
-          }}
-          className={`${input} w-auto`}
-        >
-          <option value="access">Access and devices</option>
-          <option value="all">Everything</option>
-        </select>
-      }
-    >
-      {error && <ErrorBox>{error}</ErrorBox>}
-      {!events && !error && <p className="text-sm text-slate-500">Loading…</p>}
-      {events && events.length === 0 && <p className="text-sm text-slate-500">No activity yet.</p>}
-      {events && events.length > 0 && (
-        <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
-          {events.map((e) => (
-            <li key={e.id} className="flex flex-col gap-0.5 py-2 sm:flex-row sm:gap-3">
-              <span className="w-40 shrink-0 text-xs text-slate-500">{new Date(e.ts).toLocaleString()}</span>
-              <span className="min-w-0 break-words">
-                <span className="font-medium">{e.user ?? e.actor_type}</span>{" "}
-                {ACTION_LABELS[e.action] ?? e.action}
-                {e.target && <span className="text-slate-600 dark:text-slate-300"> · {e.target}</span>}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Card>
-  );
-}
-
-export default function AdminPage() {
+export default function OverviewPage() {
   const me = useMe();
-  const [users, setUsers] = useState<AccessUser[] | null>(null);
+  const [data, setData] = useState<AdminOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [pendingOnly, setPendingOnly] = useState(false);
-  const [now] = useState(() => Date.now());
-  const [endpoints, setEndpoints] = useState<AiEndpoint[] | null>(null);
-  const [aiFor, setAiFor] = useState<AccessUser | null>(null);
-
-  useEffect(() => {
-    // Only for showing endpoint names; the AI models page reports load errors.
-    api
-      .adminAiEndpoints()
-      .then((r) => setEndpoints(r.endpoints))
-      .catch(() => undefined);
-  }, []);
+  const [check, setCheck] = useState<{ ok: boolean; message: string } | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const load = useCallback(() => {
     api
-      .adminUsers()
-      .then((r) => {
-        setUsers(r.users);
+      .adminOverview()
+      .then((d) => {
+        setData(d);
         setError(null);
       })
-      .catch((err) => setError(errorText(err, "Could not load users.")));
+      .catch((err) => setError(errorText(err, "Could not load the overview.")));
   }, []);
-
   useEffect(load, [load]);
 
-  const change = async (u: AccessUser, patch: { role?: AccessRole; status?: "active" | "suspended" }) => {
-    setBusy(u.id);
-    setNotice(null);
-    try {
-      const r = await api.updateUser(u.id, patch);
-      const fx = r.effects ?? {};
-      if (patch.status === "suspended")
-        setNotice(
-          `${u.email} is suspended: ${fx.sessions ?? 0} session(s) signed out, ${fx.devices ?? 0} device(s) revoked, ${fx.tasks_paused ?? 0} task(s) paused.`,
-        );
-      load();
-    } catch (err) {
-      setError(errorText(err, "Could not update access."));
-    } finally {
-      setBusy(null);
-    }
-  };
+  if (me.role !== "admin") return <ErrorBox>Only administrators can open this page.</ErrorBox>;
 
-  const setPassword = async (u: AccessUser, password: string): Promise<boolean> => {
-    setBusy(u.id);
-    setNotice(null);
-    try {
-      const r = await api.updateUser(u.id, { password });
-      const signedOut = r.effects?.sessions ?? 0;
-      setNotice(
-        `Password ${u.has_password ? "reset" : "set"} for ${u.email}.${signedOut ? ` ${signedOut} session(s) signed out.` : ""} Share it with them privately.`,
-      );
-      load();
-      return true;
-    } catch (err) {
-      setError(errorText(err, "Could not set the password."));
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const resetMfa = async (u: AccessUser) => {
-    setBusy(u.id);
-    setNotice(null);
-    setError(null);
-    try {
-      const r = await api.updateUser(u.id, { reset_mfa: true });
-      const signedOut = r.effects?.sessions ?? 0;
-      setNotice(
-        `Two-step verification was reset for ${u.email}.${signedOut ? ` ${signedOut} session(s) signed out.` : ""} They can sign in with their password and set it up again.`,
-      );
-      load();
-    } catch (err) {
-      setError(errorText(err, "Could not reset two-step verification."));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const withdraw = async (u: AccessUser) => {
-    if (!window.confirm(`Remove access for ${u.email}?`)) return;
-    setBusy(u.id);
-    try {
-      await api.withdrawInvite(u.id);
-      load();
-    } catch (err) {
-      setError(errorText(err, "Could not remove this person."));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (users ?? []).filter(
-      (u) =>
-        (!pendingOnly || u.ai?.request) &&
-        (!q || u.email.includes(q) || (u.name ?? "").toLowerCase().includes(q) || (u.note ?? "").toLowerCase().includes(q)),
-    );
-  }, [users, query, pendingOnly]);
-
-  if (me.role !== "admin")
-    return <ErrorBox>Only administrators can open this page.</ErrorBox>;
-
-  const counts = (users ?? []).reduce<Record<string, number>>((acc, u) => ({ ...acc, [u.status]: (acc[u.status] ?? 0) + 1 }), {});
-  const pending = (users ?? []).filter((u) => u.ai?.request).length;
+  const s = data?.spend;
+  const change = s && s.last_month_to_date_usd > 0 ? (100 * (s.this_month.cost_usd - s.last_month_to_date_usd)) / s.last_month_to_date_usd : null;
+  const teams = data ? (TEAMS[data.health.teams_call_detection] ?? [data.health.teams_call_detection, "neutral"]) : null;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">People</h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-          Only the people listed here can sign in. Administrators manage this console in a browser; everyone uses the
-          assistant in the desktop app.
+        <h1 className="text-2xl font-semibold">Overview</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          People, AI spend and limits, and what needs your attention. Figures are this month (UTC).
         </p>
       </div>
       {error && <ErrorBox>{error}</ErrorBox>}
@@ -546,84 +63,214 @@ export default function AdminPage() {
           {notice}
         </div>
       )}
-      <InviteForm
-        onDone={(u) => {
-          setNotice(`${u.email} can now sign in.`);
-          load();
-        }}
-      />
-      <Card
-        title={`People${users ? ` (${counts.active ?? 0} active, ${counts.invited ?? 0} invited, ${counts.suspended ?? 0} suspended)` : ""}`}
-        action={
-          <div className="flex items-center gap-2">
-            {(pending > 0 || pendingOnly) && (
-              <button
-                type="button"
-                onClick={() => setPendingOnly((p) => !p)}
-                aria-pressed={pendingOnly}
-                title={pendingOnly ? "Show everyone" : "Show only people waiting for approval"}
-                className={`rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition ${
-                  pendingOnly
-                    ? "border-amber-300 bg-amber-100 text-amber-900"
-                    : "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                }`}
-              >
-                {pending} pending AI request{pending === 1 ? "" : "s"}
-              </button>
-            )}
-            <input
-              type="search"
-              aria-label="Filter people"
-              placeholder="Filter"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className={`${input} w-40`}
+      {!data && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {data && s && (
+        <>
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line lg:grid-cols-4">
+            <Stat
+              label="People"
+              value={data.people.active}
+              hint={`${data.people.invited} invited · ${data.people.suspended} suspended`}
             />
+            <Stat label="Signed in this week" value={data.people.signed_in_7d} />
+            <Stat
+              label={`AI spend, ${monthLabel(s.month)}`}
+              value={usd.format(s.this_month.cost_usd)}
+              hint={
+                change === null
+                  ? `Last month ${usd.format(s.last_month_usd)}`
+                  : `${change >= 0 ? "+" : ""}${change.toFixed(0)}% on last month to date`
+              }
+            />
+            <Stat
+              label="Organisation budget"
+              value={s.budget_usd > 0 ? `${s.budget_percent ?? 0}%` : "Not set"}
+              hint={
+                s.budget_usd > 0 ? (
+                  `${usd.format(s.this_month.org_key_cost_usd)} of ${usd.format(s.budget_usd)}`
+                ) : (
+                  <Link href="/app/admin/settings" className="underline-offset-2 hover:underline">
+                    Set one in Settings
+                  </Link>
+                )
+              }
+            />
+          </dl>
+
+          {(data.pending.allowance_requests.length > 0 || data.pending.model_requests > 0 || data.people.admins_without_2step > 0) && (
+            <Card title="Needs your attention">
+              <div className="grid gap-3">
+                {data.pending.allowance_requests.map((r) => (
+                  <RequestDecision
+                    key={r.id}
+                    request={r}
+                    who={r.name ?? r.email}
+                    onDone={(m) => {
+                      setNotice(m);
+                      load();
+                    }}
+                  />
+                ))}
+                {data.pending.model_requests > 0 && (
+                  <p className="text-sm">
+                    {data.pending.model_requests} AI model request{data.pending.model_requests === 1 ? "" : "s"} waiting ·{" "}
+                    <Link href="/app/admin/people" className="font-medium underline-offset-2 hover:underline">
+                      Review in People
+                    </Link>
+                  </p>
+                )}
+                {data.people.admins_without_2step > 0 && (
+                  <p className="text-sm">
+                    {data.people.admins_without_2step} administrator{data.people.admins_without_2step === 1 ? " has" : "s have"} no
+                    two-step verification ·{" "}
+                    <Link href="/app/admin/security" className="font-medium underline-offset-2 hover:underline">
+                      See Security
+                    </Link>
+                  </p>
+                )}
+              </div>
+            </Card>
+          )}
+
+          <div className="grid gap-6 lg:grid-cols-[3fr_2fr]">
+            <Card
+              title="AI spend this month"
+              action={
+                <Link href="/app/admin/usage" className="text-sm text-slate-600 hover:text-slate-900">
+                  Usage →
+                </Link>
+              }
+            >
+              <DailyBars month={s.month} daily={s.this_month.daily} />
+              <dl className="mt-4 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+                {(Object.keys(KIND_LABELS) as (keyof typeof KIND_LABELS)[]).map((k) => (
+                  <div key={k}>
+                    <dt className="text-[12px] text-slate-500">{KIND_LABELS[k]}</dt>
+                    <dd className="tabular-nums">{usd.format(s.this_month.parts[k] ?? 0)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </Card>
+            <Card title="Top spenders">
+              {data.top_spenders.length === 0 && <p className="text-sm text-slate-500">No AI spend yet this month.</p>}
+              <ol className="space-y-2 text-sm">
+                {data.top_spenders.map((p) => (
+                  <li key={p.grant_id} className="flex justify-between gap-2">
+                    <span className="truncate">{p.name ?? p.email}</span>
+                    <span className="tabular-nums">{usd.format(p.cost_usd)}</span>
+                  </li>
+                ))}
+              </ol>
+            </Card>
           </div>
-        }
-      >
-        {!users && !error && <p className="text-sm text-slate-500">Loading…</p>}
-        {users && shown.length === 0 && (
-          <p className="text-sm text-slate-500">{pendingOnly && !query.trim() ? "No AI model requests are waiting." : "Nobody matches."}</p>
-        )}
-        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-          {shown.map((u) => (
-            <UserRow
-              key={u.id}
-              user={u}
-              isMe={u.principal_id === me.id}
-              busy={busy === u.id}
-              now={now}
-              onChange={(patch) => change(u, patch)}
-              onWithdraw={() => withdraw(u)}
-              onPassword={(pw) => setPassword(u, pw)}
-              onResetMfa={() => resetMfa(u)}
-              aiText={aiLabel(u.ai, endpoints)}
-              aiRequestText={u.ai?.request ? requestLabel(u.ai.request, endpoints) : null}
-              onAi={() => {
-                setNotice(null);
-                setAiFor(u);
-              }}
-            />
-          ))}
-        </ul>
-      </Card>
-      <AuditLog />
-      {aiFor && (
-        <PersonAiDialog
-          user={aiFor}
-          endpoints={endpoints}
-          onClose={() => setAiFor(null)}
-          onSaved={(ai, how) => {
-            setNotice(
-              how === "rejected"
-                ? `Rejected ${aiFor.email}'s AI model request. They still use ${aiLabel(ai, endpoints)}.`
-                : `${aiFor.email} now uses ${aiLabel(ai, endpoints)}.`,
-            );
-            setAiFor(null);
-            load();
-          }}
-        />
+
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card title={`Near or at their limit${data.limits.reached ? ` (${data.limits.reached} at it)` : ""}`}>
+              {data.limits.near.length === 0 && (
+                <p className="text-sm text-slate-500">
+                  Nobody is above 80% of their limit. The organisation&apos;s limit is{" "}
+                  {data.limits.default_usd > 0 ? `${usd.format(data.limits.default_usd)} a month` : "off"}.
+                </p>
+              )}
+              <ul className="space-y-3">
+                {data.limits.near.map((p) => (
+                  <li key={p.grant_id} className="text-sm">
+                    <div className="mb-1 flex justify-between gap-2">
+                      <span className="truncate font-medium">{p.name ?? p.email}</span>
+                      {p.request && <Badge tone="warn">asks for more</Badge>}
+                    </div>
+                    <LimitBar spent={p.spent_usd} cap={p.cap_usd} />
+                  </li>
+                ))}
+              </ul>
+              {data.limits.near.length > 0 && (
+                <Link href="/app/admin/people" className="mt-3 inline-block text-sm text-slate-600 hover:text-slate-900">
+                  Change limits in People →
+                </Link>
+              )}
+            </Card>
+            <Card title="Health">
+              <dl className="grid gap-2 text-sm">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-600">Recordings waiting to transcribe</dt>
+                  <dd className="tabular-nums">
+                    {data.health.transcribe_queue ?? "unknown"} queued · {data.health.recordings_working} in progress
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-600">Recordings failed this week</dt>
+                  <dd className="tabular-nums">
+                    {data.health.recordings_failed_7d > 0 ? (
+                      <Link href="/app/admin/recordings" className="font-medium text-rose-700 hover:underline">
+                        {data.health.recordings_failed_7d}
+                      </Link>
+                    ) : (
+                      0
+                    )}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-600">Accurate transcripts in progress</dt>
+                  <dd className="tabular-nums">{data.health.accurate_passes_waiting}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-600">Teams call detection</dt>
+                  <dd>{teams && <Badge tone={teams[1]}>{teams[0]}</Badge>}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-slate-600">Organisation Claude key</dt>
+                  <dd className="flex items-center gap-2">
+                    {check ? (
+                      <Badge tone={check.ok ? "good" : "bad"}>{check.message}</Badge>
+                    ) : (
+                      <Badge tone={data.health.anthropic_configured ? "neutral" : "bad"}>
+                        {data.health.anthropic_configured ? "Set" : "Not set"}
+                      </Badge>
+                    )}
+                    <button
+                      disabled={checking}
+                      onClick={async () => {
+                        setChecking(true);
+                        try {
+                          setCheck(await api.adminCheckAnthropic());
+                        } catch (err) {
+                          setCheck({ ok: false, message: errorText(err, "Check failed.") });
+                        } finally {
+                          setChecking(false);
+                        }
+                      }}
+                      className={`${btn} px-2 py-0.5 text-xs`}
+                    >
+                      {checking ? "Checking…" : "Check"}
+                    </button>
+                  </dd>
+                </div>
+              </dl>
+            </Card>
+          </div>
+
+          <Card
+            title="Recent admin activity"
+            action={
+              <Link href="/app/admin/activity" className="text-sm text-slate-600 hover:text-slate-900">
+                All activity →
+              </Link>
+            }
+          >
+            {data.recent_activity.length === 0 && <p className="text-sm text-slate-500">Nothing yet.</p>}
+            <ul className="divide-y divide-line text-sm">
+              {data.recent_activity.map((e) => (
+                <li key={e.id} className="flex gap-3 py-2">
+                  <span className="w-24 shrink-0 text-xs text-slate-500">{fmtAgo(e.ts)}</span>
+                  <span className="min-w-0 break-words">
+                    <span className="font-medium">{e.user ?? "system"}</span> {ACTION_LABELS[e.action] ?? e.action}
+                    {e.target && <span className="text-slate-600"> · {e.target}</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </>
       )}
     </div>
   );

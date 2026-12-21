@@ -242,6 +242,8 @@ class Settings(BaseSettings):
     # Each person's monthly AI allowance on the organisation's key (USD, estimated from
     # agent/pricing.py; chat, reports and the background assistant). 0 = no cap. app.agent.allowance
     ai_monthly_cap_usd: float = 10.0
+    # Organisation's monthly AI budget: admins are told at 80% and 100%; 0 = none.
+    ai_org_budget_usd: float = 0.0
     # Chat is for work: clearly personal or leisure requests are pointed to the Claude app.
     chat_work_only: bool = True
     # Awareness core (app.mind): background senses, attention and thoughts.

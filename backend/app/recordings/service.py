@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.audit.writer import write_audit
 from app.connectors.base import NormalizedItem
 from app.connectors.microsoft.transcripts import Turn, render_turns
+from app.core import org_settings
 from app.core.config import get_settings
 from app.db.models import (
     Commitment,
@@ -1258,7 +1259,11 @@ REFINE_WITHIN = timedelta(days=7)  # older pending passes are not restarted
 
 def refine_wanted(rec: Recording) -> bool:
     s = get_settings()
-    return rec.origin == "upload" and s.stt_upload_refine and upload_model() != s.stt_model
+    return (
+        rec.origin == "upload"
+        and bool(org_settings.value("stt_upload_refine"))
+        and upload_model() != s.stt_model
+    )
 
 
 def _refine_piece(
@@ -1543,8 +1548,13 @@ async def purge_old_audio(db: AsyncSession, now: datetime | None = None) -> int:
     ended (once it is no longer being transcribed), and any audio older than
     RECORDING_AUDIO_RETENTION_DAYS whatever its state. Transcripts and notes stay."""
     settings = get_settings()
-    working_days = settings.recording_audio_retention_working_days
+    working_days = int(org_settings.value("recording_audio_retention_working_days"))
     backstop = settings.recording_audio_retention_days
+    if backstop > 0:
+        # A longer retention set in the admin console must not be cut short by the backstop:
+        # working days plus the weekends they can span, plus two days' margin (3 working days
+        # gives 7, the default backstop, so nothing changes unless an admin keeps audio longer).
+        backstop = max(backstop, working_days + 2 * ((working_days + 4) // 5) + 2)
     if working_days <= 0 and backstop <= 0:
         return 0
     now = now or datetime.now(timezone.utc)

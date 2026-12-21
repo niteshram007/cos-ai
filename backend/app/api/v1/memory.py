@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import CurrentSession, DbDep
 from app.audit.writer import write_audit
-from app.core.config import get_settings
+from app.core import org_settings
 from app.db.models import GraphSubscription, Principal, SourceItem, SyncState
 from app.ingestion.embeddings import get_embedder
 from app.memory.queries import (
@@ -303,7 +303,7 @@ async def update_preferences(
     if body.meeting_hourly_cost is not None:
         prefs["meeting_hourly_cost"] = body.meeting_hourly_cost
     if body.auto_record is not None:
-        if body.auto_record == "auto" and not get_settings().auto_record_allow_auto:
+        if body.auto_record == "auto" and not org_settings.value("auto_record_allow_auto"):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Your organisation doesn't allow recording automatically; choose Ask instead.",

@@ -32,7 +32,17 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 async def get_db() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency: one session per request; commit is explicit in the handler."""
     async with get_sessionmaker()() as session:
+        await _org_settings(session)
         yield session
+
+
+async def _org_settings(session: AsyncSession) -> None:
+    """Keep this process's copy of the admin console's settings fresh (app.core.org_settings);
+    the read transaction is closed before the caller uses the session."""
+    from app.core import org_settings
+
+    if await org_settings.refresh(session):
+        await session.rollback()
 
 
 @asynccontextmanager
@@ -42,6 +52,7 @@ async def worker_session() -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
     try:
         async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            await _org_settings(session)
             yield session
     finally:
         await engine.dispose()

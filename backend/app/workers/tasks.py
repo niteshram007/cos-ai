@@ -1191,3 +1191,114 @@ async def _purge_recording_audio() -> int:
 @celery_app.task(name="recordings.purge_audio")
 def purge_recording_audio() -> int:
     return run_async(_purge_recording_audio())
+
+
+# --- admin console: AI limit alerts and the organisation budget --------------------------------
+
+
+async def _admin_ids(db: Any) -> list[uuid.UUID]:
+    from app.db.models import AccessGrant
+
+    return list(
+        await db.scalars(
+            select(AccessGrant.principal_id).where(
+                AccessGrant.role == "admin",
+                AccessGrant.status == "active",
+                AccessGrant.principal_id.is_not(None),
+            )
+        )
+    )
+
+
+async def _allowance_alert(
+    principal_id: str, level: int, cap_usd: float, request_id: str | None
+) -> int:
+    from app.agent.allowance import month_start
+    from app.intelligence.notify import notify
+
+    pid = uuid.UUID(principal_id)
+    month = f"{month_start(datetime.now(timezone.utc)):%Y%m}"
+    sent = 0
+    async with worker_session() as db:
+        person = await db.get(Principal, pid)
+        if person is None:
+            return 0
+        who = person.display_name or person.email
+        if level in (80, 100):
+            await notify(
+                db,
+                pid,
+                kind="allowance",
+                title=(
+                    f"You've used this month's AI allowance (${cap_usd:g})"
+                    if level == 100
+                    else f"You've used 80% of this month's AI allowance (${cap_usd:g})"
+                ),
+                body="Chat pauses at the limit until the 1st; you can ask your administrator "
+                "for more under AI spend in the side panel."
+                if level == 100
+                else None,
+                link="/app/settings",
+                dedupe_key=f"allowance{level}:{month}:{cap_usd:.2f}",
+            )
+            sent += 1
+        if level in (0, 100):
+            for admin_id in await _admin_ids(db):
+                await notify(
+                    db,
+                    admin_id,
+                    kind="allowance_admin",
+                    title=(
+                        f"{who} asks for ${cap_usd:g} more AI allowance"
+                        if level == 0
+                        else f"{who} reached their AI limit (${cap_usd:g})"
+                    ),
+                    body="Open the admin console to approve, raise the limit or decline."
+                    if level == 0
+                    else "Raise their limit or add a top-up in the admin console.",
+                    link="/app/admin",
+                    dedupe_key=f"allowance-admin:{request_id or f'{pid}:{month}:{cap_usd:.2f}'}",
+                )
+                sent += 1
+        await db.commit()
+    return sent
+
+
+@celery_app.task(name="admin.allowance_alert")
+def allowance_alert(
+    principal_id: str, level: int, cap_usd: float, request_id: str | None = None
+) -> int:
+    return run_async(_allowance_alert(principal_id, level, cap_usd, request_id))
+
+
+async def _budget_check() -> dict[str, Any]:
+    from app.agent.spend import month_bounds, spend_rows, summarise
+    from app.core import org_settings
+    from app.intelligence.notify import notify
+
+    async with worker_session() as db:
+        budget = float(org_settings.value("ai_org_budget_usd"))
+        if budget <= 0:
+            return {"budget": 0}
+        now = datetime.now(timezone.utc)
+        start, end = month_bounds(None, now)
+        spent = summarise(await spend_rows(db, start, end))["org_key_cost_usd"]
+        level = 100 if spent >= budget else 80 if spent >= 0.8 * budget else 0
+        if level:
+            for admin_id in await _admin_ids(db):
+                await notify(
+                    db,
+                    admin_id,
+                    kind="budget",
+                    title=f"AI spend this month: ${spent:.2f}, {level}% of the ${budget:g} budget",
+                    body="See Overview in the admin console.",
+                    link="/app/admin",
+                    dedupe_key=f"budget{level}:{start:%Y%m}:{budget:.2f}",
+                )
+            await db.commit()
+        return {"budget": budget, "spent": round(spent, 2), "level": level}
+
+
+@celery_app.task(name="admin.budget_check")
+def budget_check() -> dict[str, Any]:
+    return run_async(_budget_check())

@@ -30,7 +30,7 @@ from app.auth.access import (
 from app.auth.mfa import disable_mfa, mfa_enabled
 from app.auth.passwords import WeakPassword, clear_failures, hash_password
 from app.auth.sessions import revoke_all_sessions
-from app.core.config import get_settings
+from app.core import org_settings
 from app.db.models import (
     AccessGrant,
     ApiToken,
@@ -417,13 +417,34 @@ async def audit(
     db: DbDep,
     limit: int = Query(default=100, ge=1, le=500),
     scope: Literal["access", "all"] = "access",
+    user: str | None = Query(default=None, max_length=320),
+    action: str | None = Query(default=None, max_length=64),
+    since: datetime | None = None,
+    until: datetime | None = None,
+    before: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
+    """Activity, newest first. Filters: `user` (email contains, or the target), `action`
+    (prefix, e.g. "admin." or "allowance."), `since`/`until`, and `before` (an id, to page)."""
     stmt = select(AuditLog, Principal.email).outerjoin(
         Principal, Principal.id == AuditLog.principal_id
     )
+    if user:
+        like = f"%{user.strip().lower()}%"
+        stmt = stmt.where(
+            func.lower(Principal.email).like(like) | func.lower(AuditLog.target).like(like)
+        )
+    if action:
+        stmt = stmt.where(AuditLog.action.like(f"{action.strip()}%"))
+    if since:
+        stmt = stmt.where(AuditLog.ts >= since)
+    if until:
+        stmt = stmt.where(AuditLog.ts < until)
+    if before:
+        stmt = stmt.where(AuditLog.id < before)
     if scope == "access":
         stmt = stmt.where(
             AuditLog.action.like("admin.%")
+            | AuditLog.action.like("allowance.%")
             | AuditLog.action.in_(
                 ["auth.sign_in", "device.paired", "device.revoked", "task.stop_all"]
             )
@@ -529,7 +550,7 @@ async def usage(
         "since": start.isoformat(),
         "people": out,
         "totals": totals,
-        "allowance_usd": get_settings().ai_monthly_cap_usd,
+        "allowance_usd": org_settings.value("ai_monthly_cap_usd"),
     }
 
 

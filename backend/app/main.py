@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from app.api.v1 import (
     admin,
+    admin_console,
     agent,
     ai_settings,
     approvals,
@@ -108,6 +109,7 @@ def create_app() -> FastAPI:
 
     routers = (
         admin.router,
+        admin_console.router,
         ai_settings.admin_router,
         ai_settings.me_router,
         agent.router,

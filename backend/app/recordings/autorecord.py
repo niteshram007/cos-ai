@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.actions.policy import internal_domains
-from app.core.config import get_settings
+from app.core import org_settings
 from app.db.models import Person, Principal, SourceItem
 from app.recordings.service import _skip_event
 
@@ -42,11 +42,10 @@ MAX_PERSONAL_KEYWORDS = 50
 
 
 def policy() -> dict[str, Any]:
-    s = get_settings()
     return {
-        "allow_auto": s.auto_record_allow_auto,
-        "external_ask": s.auto_record_external_ask,
-        "skip_keywords": list(s.auto_record_skip_keywords),
+        "allow_auto": bool(org_settings.value("auto_record_allow_auto")),
+        "external_ask": bool(org_settings.value("auto_record_external_ask")),
+        "skip_keywords": list(org_settings.value("auto_record_skip_keywords")),
     }
 
 
@@ -55,7 +54,7 @@ def mode_for(principal: Principal) -> str:
     mode = (principal.preferences or {}).get("auto_record", DEFAULT_MODE)
     if mode not in MODES:
         mode = DEFAULT_MODE
-    if mode == "auto" and not get_settings().auto_record_allow_auto:
+    if mode == "auto" and not org_settings.value("auto_record_allow_auto"):
         return "ask"
     return mode
 
@@ -63,7 +62,7 @@ def mode_for(principal: Principal) -> str:
 def _keywords(principal: Principal) -> list[re.Pattern[str]]:
     """Skip words as whole-word patterns ("HR" matches "HR sync", not "three")."""
     personal = (principal.preferences or {}).get("auto_record_skip") or []
-    words = list(get_settings().auto_record_skip_keywords) + [str(w) for w in personal]
+    words = list(org_settings.value("auto_record_skip_keywords")) + [str(w) for w in personal]
     return [
         re.compile(rf"(?<!\w){re.escape(w.strip().lower())}(?!\w)") for w in words if str(w).strip()
     ]

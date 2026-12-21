@@ -21,6 +21,7 @@ import {
   type TeamsListing,
 } from "@cos/api-client";
 import { Badge as Pill, ErrorBox, btn, btnPrimary, fmtAgo, input } from "@cos/ui";
+import { AskForMore } from "@/components/AskForMore";
 
 type Check = { status: "idle" | "running" | "ok" | "error"; detail?: string };
 
@@ -462,21 +463,26 @@ function CallDetectionNote() {
 
 function AllowanceLine() {
   const [a, setA] = useState<AiAllowance | null>(null);
-  useEffect(() => {
+  const load = useCallback(() => {
     api
       .usage()
       .then((u) => setA(u.allowance ?? null))
       .catch(() => undefined);
   }, []);
+  useEffect(load, [load]);
   if (!a || a.cap_usd <= 0) return null;
   const money = (n: number) => `$${n.toFixed(2)}`;
   const renews = new Date(`${a.renews_on}T00:00:00`).toLocaleDateString([], { day: "numeric", month: "short" });
   return (
-    <p className={`text-xs ${a.reached ? "rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800" : "text-slate-500"}`}>
+    <div className={`text-xs ${a.reached ? "rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-800" : "text-slate-500"}`}>
       {a.reached
         ? `You've used this month's AI allowance (${money(a.cap_usd)}). Chat answers again on ${renews}; your own Claude key (below) isn't limited.`
         : `AI allowance this month: ${money(a.spent_usd)} of ${money(a.cap_usd)} used. Renews ${renews}.`}
-    </p>
+      {a.topup_usd ? ` Includes ${money(a.topup_usd)} added this month.` : ""}
+      <span className="mt-1 block">
+        <AskForMore allowance={a} onAsked={load} />
+      </span>
+    </div>
   );
 }
 

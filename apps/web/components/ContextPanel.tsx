@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { RouteTier } from "@cos/api-client";
 import { useWorkspace } from "@/components/Workspace";
 import { IconChevronRight, IconX } from "@/components/icons";
+import { AskForMore } from "@/components/AskForMore";
 
 export const TIER_LABEL: Record<RouteTier, string> = {
   local: "Instant",
@@ -110,6 +111,11 @@ function AiSpend() {
             />
           </div>
           {a.reached && <p className="mt-1 text-[12px] text-amber-700">Allowance used: chat pauses until it renews.</p>}
+          {(a.reached || (a.percent ?? 0) >= 50 || a.request) && (
+            <div className="mt-1.5">
+              <AskForMore allowance={a} onAsked={reloadUsage} compact />
+            </div>
+          )}
         </div>
       )}
       <p className="text-[11px] leading-snug text-slate-400">Estimated from Anthropic&apos;s prices. Meeting notes don&apos;t count toward the allowance.</p>

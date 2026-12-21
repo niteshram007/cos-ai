@@ -6,14 +6,20 @@ import { useEffect } from "react";
 import type { Me } from "@cos/api-client";
 
 /**
- * The admin console: people, AI models, AI usage and API access. It is what the admin sign-in
+ * The admin console: overview, people and their AI limits, usage, AI models, recordings, activity,
+ * security, organisation settings and API access. It is what the admin sign-in
  * (password + authenticator code) opens, and only that; the workspace (chat, meetings,
  * commitments) is a Microsoft sign-in, for admins too. Every other page leads here.
  */
 const SECTIONS = [
-  { href: "/app/admin", label: "People" },
-  { href: "/app/admin/ai", label: "AI models" },
+  { href: "/app/admin", label: "Overview" },
+  { href: "/app/admin/people", label: "People" },
   { href: "/app/admin/usage", label: "Usage" },
+  { href: "/app/admin/ai", label: "AI models" },
+  { href: "/app/admin/recordings", label: "Recordings" },
+  { href: "/app/admin/activity", label: "Activity" },
+  { href: "/app/admin/security", label: "Security" },
+  { href: "/app/admin/settings", label: "Settings" },
   { href: "/app/admin/api", label: "API access" },
 ] as const;
 
