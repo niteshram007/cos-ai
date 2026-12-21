@@ -55,3 +55,14 @@ No database migration and no configuration change.
 ## Rollback
 
 Run `scripts/deploy.sh rollback`, which restores the previous release from `~/cos/app.prev`. Nothing in the database depends on this release.
+
+## Deploy record: 2026-12-21
+
+- **Release:** `20261221-130748-0a757fd`. The previous release, `20261221-100525-7aecece`, is kept in `~/cos/app.prev` for rollback.
+- **Backup:** `cos-20261221T130735Z.dump` (3.1 MB, sha256 checked) taken before the deploy; it stays in the backups volume. The predeploy folder was removed after verification.
+- **Checks after the deploy:**
+  - All containers healthy, `/healthz` ok, migration still `0024`, and no errors in the logs.
+  - `/`, `/app`, `/app/chat`, `/login` and `/app/admin` return 200.
+  - `/auth/methods` refuses origin `https://172.16.5.123` and points to `https://cos.mindteck.com`; it allows the app's own address.
+- **Permissions read in production:** no application permissions. Delegated: everything in use, plus `OnlineMeetings.ReadWrite`. Not granted yet: `Presence.Read.All` (both kinds) and the other planned permissions.
+- **Disk:** 35% used.
