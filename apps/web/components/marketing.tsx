@@ -1,10 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { api } from "@cos/api-client";
 import { Orb } from "@/components/Orb";
-import { detectOs, fetchManifest, OS_LABELS, type OsKey, type ReleaseManifest } from "@/lib/releases";
+
+// Downloads are hidden for now (2026-12-21): the app is used on the web. The download page and
+// desktop release files are kept; restore the links here to show them again.
+const SECTIONS = [
+  ["What it does", "/#capabilities"],
+  ["How it helps", "/#benefits"],
+  ["Security", "/#security"],
+  ["FAQ", "/#faq"],
+] as const;
 
 /** Top bar for public pages; shows "Open Chief of Staff" when a session already exists. */
 export function PublicHeader() {
@@ -16,85 +24,76 @@ export function PublicHeader() {
       .catch(() => setSignedIn(false));
   }, []);
   return (
-    <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-4 md:px-8">
-      <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight text-slate-900">
-        <Orb size={22} />
-        <span>Chief of Staff</span>
-      </Link>
-      <nav className="flex items-center gap-1 text-sm sm:gap-3">
-        <Link href="/download" className="rounded-lg px-2 py-1.5 text-slate-600 hover:bg-black/[0.04] hover:text-slate-900">
-          Download
+    <header className="sticky top-0 z-30 border-b border-line bg-white/90 backdrop-blur">
+      <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-3.5 md:px-8">
+        <Link href="/" className="flex items-center gap-2.5 font-semibold tracking-tight text-slate-900">
+          <Orb size={24} />
+          <span className="flex flex-col leading-tight">
+            <span>Chief of Staff</span>
+            <span className="text-[11px] font-medium text-slate-500">by Mindteck</span>
+          </span>
         </Link>
-        {signedIn ? (
-          <Link href="/app" className="rounded-lg bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-700">
-            Open Chief of Staff
-          </Link>
-        ) : (
-          <Link
-            href="/login"
-            className="rounded-lg border border-line-strong bg-white px-3 py-1.5 hover:bg-slate-50"
-          >
-            Sign in
-          </Link>
-        )}
-      </nav>
+        <nav className="flex items-center gap-1 text-[14px] sm:gap-2">
+          {SECTIONS.map(([label, href]) => (
+            <a key={href} href={href} className="hidden rounded-md px-2.5 py-1.5 text-slate-600 hover:bg-black/[0.04] hover:text-slate-900 md:inline-block">
+              {label}
+            </a>
+          ))}
+          {signedIn ? (
+            <Link href="/app" className="ml-1 rounded-md bg-brand-700 px-3.5 py-1.5 font-medium text-white hover:bg-brand-800">
+              Open Chief of Staff
+            </Link>
+          ) : (
+            <Link href="/login" className="ml-1 rounded-md bg-brand-700 px-3.5 py-1.5 font-medium text-white hover:bg-brand-800">
+              Sign in
+            </Link>
+          )}
+        </nav>
+      </div>
     </header>
   );
 }
 
 export function PublicFooter() {
   return (
-    <footer className="mx-auto w-full max-w-6xl border-t border-line px-4 py-8 text-xs text-slate-500 md:px-8">
-      <div className="flex flex-col justify-between gap-2 sm:flex-row">
-        <span>Chief of Staff · Mindteck · for authorised employees</span>
-        <span className="flex gap-4">
-          <Link href="/download" className="hover:underline">
-            Download
-          </Link>
-          <Link href="/login" className="hover:underline">
-            Sign in
-          </Link>
-        </span>
+    <footer className="border-t border-line bg-white">
+      <div className="mx-auto grid w-full max-w-6xl gap-8 px-4 py-10 text-[13.5px] md:grid-cols-[1.4fr_1fr_1fr] md:px-8">
+        <div>
+          <div className="flex items-center gap-2 font-semibold text-slate-900">
+            <Orb size={20} />
+            Chief of Staff
+          </div>
+          <p className="mt-2 max-w-sm text-slate-500">
+            Mindteck&rsquo;s AI assistant for mail, meetings and commitments. For authorised Mindteck employees; access is managed by your
+            administrator.
+          </p>
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900">Product</p>
+          <ul className="mt-2 space-y-1.5 text-slate-600">
+            {SECTIONS.map(([label, href]) => (
+              <li key={href}>
+                <a href={href} className="hover:text-slate-900 hover:underline">
+                  {label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <p className="font-semibold text-slate-900">Access</p>
+          <ul className="mt-2 space-y-1.5 text-slate-600">
+            <li>
+              <Link href="/login" className="hover:text-slate-900 hover:underline">
+                Sign in
+              </Link>
+            </li>
+          </ul>
+        </div>
+      </div>
+      <div className="border-t border-line">
+        <p className="mx-auto max-w-6xl px-4 py-4 text-[12px] text-slate-400 md:px-8">© {new Date().getFullYear()} Mindteck. Internal use only.</p>
       </div>
     </footer>
-  );
-}
-
-const noopSubscribe = () => () => undefined;
-
-/** The visitor's OS (null on the server, on iOS, or when unknown). */
-export function useDetectedOs(): OsKey | null {
-  return useSyncExternalStore(noopSubscribe, detectOs, () => null);
-}
-
-/** OS-detecting primary download button; falls back to the downloads page. */
-export function DownloadButton({ className = "" }: { className?: string }) {
-  const os = useDetectedOs();
-  const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
-  useEffect(() => {
-    fetchManifest().then(setManifest);
-  }, []);
-  const release = os ? manifest?.platforms?.[os] : null;
-  const base =
-    "inline-flex items-center justify-center gap-2 rounded-md bg-slate-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-slate-700";
-  if (os && release?.url) {
-    return (
-      <a href={release.url} className={`${base} ${className}`}>
-        <DownloadIcon /> Download for {OS_LABELS[os]}
-      </a>
-    );
-  }
-  return (
-    <Link href="/download" className={`${base} ${className}`}>
-      <DownloadIcon /> {os ? `${OS_LABELS[os]} app — coming soon` : "Get the desktop app"}
-    </Link>
-  );
-}
-
-export function DownloadIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="M12 3v12m0 0-4-4m4 4 4-4M4 19h16" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }

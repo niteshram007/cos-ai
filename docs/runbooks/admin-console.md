@@ -82,16 +82,16 @@ personal limits, top-ups, requests and console settings).
   `env.prod.bak` and `previous-version.txt`; folder mode 700, files 600. Deleted later the same day
   (cleanup below).
 - **Approved data deletion** (by the administrator, 2026-12-21):
-  - Satya Garbhapu (suspended): the person and all their stored data deleted (676 rows in 15 tables,
+  - A former user (suspended): the person and all their stored data deleted (676 rows in 15 tables,
     including the Microsoft token cache; no subscriptions, recordings or documents existed). The access
     entry is kept, suspended, so they stay blocked.
   - The whole activity log (412 entries, 2026-11-29 to 2026-12-21): the update/delete trigger was switched
     off for that one transaction and back on before commit (checked: deleting is refused again). The
     first new entry, `admin.audit_log_cleared`, records it; `verify-audit-chain` passes.
-- **Found:** suspending someone doesn't stop the background Microsoft sync (Satya's mail kept syncing);
+- **Found:** suspending someone doesn't stop the background Microsoft sync (the suspended user's mail kept syncing);
   the server disk was 97% full after the deploy because old release images are never removed.
 - **Cleanup (approved by the administrator, 2026-12-21, after the deletions):** a fresh dump was taken
-  and checked first (`cos-20261221T084651Z.dump` in the `backups` volume; it holds neither Satya's data
+  and checked first (`cos-20261221T084651Z.dump` in the `backups` volume; it holds neither the former user's data
   nor the old activity log). Then deleted: the other 402 hourly dumps, all 12 `predeploy-*` folders, 5
   old `.env.prod.bak-*` copies, `releases-backup-20261216`, `~/cos-ci` (old build caches), 104 old
   release images and the whole Docker build cache. Kept: the current (`20261221-080440-248d5d2`) and
@@ -123,7 +123,7 @@ personal limits, top-ups, requests and console settings).
 - The administrator approved restoring the usage only, not the chats (2026-12-21).
 - A one-off script read today's 11:08 and 13:10 UTC backups. It counted only chats missing both from the live database and from the backup taken just before the deploy.
 - It wrote their totals as `source = 'restored'`, plus the activity-log entry `admin.usage_restored`. Running it again does nothing.
-- Satya Garbhapu's usage, deleted with their data on the same morning at the administrator's request, cannot be restored: no backup from before that deletion exists any more.
+- The former user's usage, deleted with their data on the same morning at the administrator's request, cannot be restored: no backup from before that deletion exists any more.
 
 **Deployed 2026-12-21 14:01 UTC:**
 - **Release:** `20261221-140120-4a614be`; the previous release, `20261221-130748-0a757fd`, is kept for rollback.
@@ -135,3 +135,10 @@ personal limits, top-ups, requests and console settings).
   - The administrator's December usage went from $0.10 to $1.46; the organisation total is $12.23.
   - `verify-audit-chain`: intact.
   - Rollback of the restore, if ever needed: `DELETE FROM ai_usage_kept WHERE source = 'restored'`.
+
+**Former user's access entry removed (approved by the administrator, 2026-12-21):** the last
+record naming them, their suspended entry in Admin → People, was deleted, and the name was
+removed from this runbook. They stay blocked: production admits only people with an access entry
+(`check_sign_in`; the allow-lists are empty and they are not a bootstrap admin). Mentions in
+other people's synced mail, chats and meetings, and their contact record, were kept as the
+administrator chose. Hourly backups keep the entry for 14 days; git history still has the name.

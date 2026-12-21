@@ -7,7 +7,7 @@ const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "sw
 
 export const metadata: Metadata = {
   title: { default: "Chief of Staff", template: "%s · Chief of Staff" },
-  description: "Chief of Staff: meetings, commitments and your assistant, in one place.",
+  description: "Chief of Staff, Mindteck's AI assistant for mail, meetings and commitments.",
   applicationName: "Chief of Staff",
   robots: { index: false, follow: false },
 };
