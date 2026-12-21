@@ -392,7 +392,9 @@ async def _execute(
             kind="approval",
             title=f"Needs your OK: {task.title}"[:300],
             body="A step of this task is waiting for your approval.",
-            link=f"/app?c={task.origin_conversation_id}" if task.origin_conversation_id else "/app",
+            link=f"/app/chat?c={task.origin_conversation_id}"
+            if task.origin_conversation_id
+            else "/app/chat",
             dedupe_key=f"taskapproval:{task.id}:{len(awaiting)}:{task.attempts}",
         )
     elif stop_reason:

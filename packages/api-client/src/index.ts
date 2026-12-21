@@ -345,6 +345,12 @@ export type AdminOverview = {
   };
   recent_activity: { id: number; ts: string; action: string; user: string | null; target: string | null }[];
 };
+/** GET /admin/graph-permissions: Microsoft Graph permissions granted now, read from tokens. */
+export type GraphPermissions = {
+  delegated: string[];
+  application: string[];
+  catalog: { permission: string; kind: "delegated" | "application"; enables: string; in_use: boolean; granted: boolean }[];
+};
 export type OrgSettingInfo = {
   key: string;
   kind: "money" | "bool" | "int" | "words";
@@ -458,11 +464,10 @@ export type ChatMessage = {
   kind?: "notice";
   task_id?: string | null;
   attachments?: { id: string; filename: string }[];
-  /** Home cards the person selected with this message. */
-  cards?: HomeCardKey[];
 };
 
-/** The chat home's cards (GET /chat/home), built from the person's data with no AI call. */
+/** The day's summary cards (GET /chat/home), built from the person's data with no AI call;
+ *  the Today page uses the headline. */
 export type HomeCardKey = "brief" | "commitments" | "todo" | "planner";
 
 export type HomeCard = {
@@ -1151,6 +1156,8 @@ export type LiveEvent =
   | { type: "notification"; data: NotificationEvent }
   | { type: "device.status"; data: { device_id: string; online: boolean } }
   | { type: "microsoft.connected"; data: { email: string } }
+  /** New mail, meetings or chats were synced: the Today page refreshes. */
+  | { type: "today.changed"; data: { items: number } }
   | { type: "report.created"; data: { id: string; title: string } }
   | {
       type: "conversation.notice";
@@ -1365,7 +1372,11 @@ export const api = {
     return me;
   },
   logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
-  signInMethods: () => request<{ microsoft: boolean; password: boolean }>("/api/v1/auth/methods"),
+  /** With `origin`: also whether sign-in is allowed from that address, and the app's address. */
+  signInMethods: (origin?: string) =>
+    request<{ microsoft: boolean; password: boolean; origin_ok?: boolean; public_url?: string }>(
+      `/api/v1/auth/methods${origin ? `?origin=${encodeURIComponent(origin)}` : ""}`,
+    ),
   /** First sign-in step; `mfa_required` means a second step with `passwordVerify` follows. */
   passwordLogin: (email: string, password: string) =>
     request<PasswordLoginResult>("/api/v1/auth/password", {
@@ -1441,7 +1452,6 @@ export const api = {
     documentIds: string[] = [],
     clientId?: string,
     model: string = "auto",
-    cards: HomeCardKey[] = [],
   ) =>
     streamEvents(
       "/api/v1/chat",
@@ -1451,11 +1461,10 @@ export const api = {
         document_ids: documentIds,
         client_id: clientId ?? null,
         model,
-        cards,
       },
       onEvent,
     ),
-  /** The chat home's cards: daily brief, commitments, to-do and planner. */
+  /** The day's summary (brief, commitments, to-do, planner) and a one-line headline. */
   chatHome: () => request<ChatHome>("/api/v1/chat/home"),
   /** With a model endpoint (`provider.kind` "endpoint") `models` is empty: nothing to choose. */
   chatModels: () =>
@@ -1708,6 +1717,7 @@ export const api = {
   },
   adminOverview: () => request<AdminOverview>("/api/v1/admin/overview"),
   adminCheckAnthropic: () => request<{ ok: boolean; message: string }>("/api/v1/admin/health/anthropic", { method: "POST" }),
+  adminGraphPermissions: (refresh = false) => request<GraphPermissions>(`/api/v1/admin/graph-permissions${refresh ? "?refresh=true" : ""}`),
   adminAllowances: () =>
     request<{ default_usd: number; renews_on: string; people: AdminAllowanceRow[] }>("/api/v1/admin/allowances"),
   adminPersonAllowance: (grantId: string) =>

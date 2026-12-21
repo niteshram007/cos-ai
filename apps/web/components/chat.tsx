@@ -6,7 +6,7 @@ import { api, errorText, type ApprovalCard, type LibraryDocument, type Task } fr
 import { Markdown } from "@cos/ui";
 import { DocIcon, KIND_LABEL, fmtSize } from "@/components/docs";
 import { StateBadge } from "@/components/tasks";
-import { IconChevronRight, IconDownload, IconShield } from "@/components/icons";
+import { IconCheck, IconChevronRight, IconDownload, IconShield } from "@/components/icons";
 import { Orb } from "@/components/Orb";
 
 // --- Activity model -------------------------------------------------------------------------
@@ -48,6 +48,7 @@ const TOOLS: Record<string, [running: string, done: string]> = {
   get_meeting: ["Reading the meeting", "Read the meeting"],
   draft_email: ["Drafting an email", "Drafted an email"],
   get_overview: ["Looking over your day", "Looked over your day"],
+  check_availability: ["Checking Teams availability", "Checked Teams availability"],
   update_todo: ["Updating your to-do", "Updated your to-do"],
   send_email: ["Preparing an email", "Prepared an email"],
   respond_to_invite: ["Preparing a response", "Prepared a response"],
@@ -274,7 +275,7 @@ function ActionPreview({ tool, payload }: { tool: string; payload: Record<string
     const cc = list(payload.cc);
     return (
       <dl className="mt-2 space-y-0.5 rounded-md border border-amber-200/70 bg-white/70 p-2.5 text-[13px] text-slate-800">
-        {payload.reply_to_id ? <div className="text-[12px] font-medium text-amber-800">↩ Reply in the same email chain</div> : null}
+        {payload.reply_to_id ? <div className="text-[12px] font-medium text-slate-600">Reply in the same email thread</div> : null}
         <div className="flex gap-2">
           <dt className="w-12 shrink-0 text-slate-500">To</dt>
           <dd className="min-w-0 break-words">{to.join(", ") || "—"}</dd>
@@ -367,22 +368,29 @@ export function ApprovalNotice({ a, decided, onDecide, editable = false }: {
       <div className="flex items-start gap-2.5">
         <IconShield className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
         <div className="min-w-0 flex-1">
-          <div className="font-medium">{decided ? a.summary : `Needs your OK: ${a.summary}`}</div>
-          {a.warnings.map((w) => (
-            <div key={w} className="mt-0.5 text-[13px] text-amber-800">
-              ⚠ {w}
-            </div>
-          ))}
+          {!decided && <div className="text-[11.5px] font-semibold tracking-wide text-amber-800 uppercase">Waiting for your approval</div>}
+          <div className="font-medium">{a.summary}</div>
+          {a.warnings.length > 0 && (
+            <ul className="mt-1 space-y-0.5">
+              {a.warnings.map((w) => (
+                <li key={w} className="flex gap-2 text-[13px] text-amber-900">
+                  <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-amber-600" aria-hidden="true" />
+                  <span>{w}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {a.payload && !draft && <ActionPreview tool={tool} payload={a.payload} />}
           {draft && !decided && <ActionEditor tool={tool} payload={draft} onChange={setDraft} />}
         </div>
       </div>
       {decided ? (
-        <div className={`mt-2 pl-[26px] text-[13px] font-medium ${decided === "approved" ? "text-emerald-700" : decided === "rejected" ? "text-slate-500" : "text-rose-700"}`}>
+        <div className={`mt-2 flex items-center gap-1.5 pl-[26px] text-[13px] font-medium ${decided === "approved" ? "text-emerald-700" : decided === "rejected" ? "text-slate-500" : "text-rose-700"}`}>
+          {decided === "approved" && <IconCheck className="h-3.5 w-3.5" />}
           {decided === "approved"
             ? tool === "send_email" || tool === "post_teams_message"
-              ? "✓ Sent"
-              : "✓ Approved"
+              ? "Sent"
+              : "Approved"
             : decided === "rejected"
               ? "Declined"
               : "Couldn't do that. Check the details, or try in Approvals."}

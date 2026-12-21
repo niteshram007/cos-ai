@@ -14,10 +14,15 @@ APP_NAME="AI Chief of Staff (dev)"
 GRAPH="00000003-0000-0000-c000-000000000000"   # Microsoft Graph's well-known app id
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
+# In use today, then the planned set (docs/graph-permissions.md section 7, 2026-12-21). Granting
+# them is safe before the features ship: the app never asks for a permission it lacks; features
+# read the grant from the token and switch on by themselves (app/connectors/microsoft/permissions.py).
 DELEGATED=(User.Read User.ReadBasic.All People.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite
   Calendars.Read.Shared Chat.ReadWrite ChatMessage.Send Team.ReadBasic.All Channel.ReadBasic.All
-  ChannelMessage.Read.All OnlineMeetings.Read OnlineMeetingTranscript.Read.All)
-APPLICATION=(User.Read.All)
+  ChannelMessage.Read.All OnlineMeetings.Read OnlineMeetingTranscript.Read.All
+  Presence.Read.All Tasks.ReadWrite MailboxSettings.ReadWrite Contacts.ReadWrite Chat.Create
+  ChannelMessage.Send OnlineMeetings.ReadWrite Files.Read.All Sites.Read.All)
+APPLICATION=(User.Read.All Presence.Read.All)
 
 command -v az >/dev/null || { echo "Azure CLI not found. Install: curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash"; exit 1; }
 TENANT_ID="$(az account show --query tenantId -o tsv)" || { echo "Run: az login --tenant <test-tenant>"; exit 1; }

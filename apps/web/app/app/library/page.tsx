@@ -147,7 +147,7 @@ export default function LibraryPage() {
             </div>
             <div className="mt-4 flex items-center gap-2">
               <Link
-                href={`/app?doc=${d.id}`}
+                href={`/app/chat?doc=${d.id}`}
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-line bg-slate-50 px-3 py-1.5 text-[13px] font-medium text-slate-700 transition hover:border-line-strong hover:bg-slate-100 hover:text-slate-900"
               >
                 <IconSpark className="h-3.5 w-3.5" /> Ask about this

@@ -61,6 +61,15 @@ async def on_items_changed(principal_id: uuid.UUID, item_ids: list[uuid.UUID]) -
         celery_app.send_task(TASK_EMBED, kwargs=kwargs)
     if get_settings().anthropic_api_key:
         celery_app.send_task(TASK_INTEL_ITEMS, kwargs=kwargs)
+    if item_ids:
+        # The Today page refreshes when new mail, meetings or chats arrive (2026-12-21).
+        from app.realtime.bus import publish_user
+
+        try:
+            async with worker_redis() as redis:
+                await publish_user(redis, principal_id, "today.changed", {"items": len(item_ids)})
+        except Exception:  # noqa: BLE001 - live refresh is best effort
+            log.warning("today.changed not published", exc_info=True)
 
 
 async def request_sync(redis: Redis, principal_id: uuid.UUID | str, source: str) -> bool:
@@ -494,10 +503,13 @@ def digest_sweep() -> int:
 
 
 async def _daily_briefs() -> int:
-    from sqlalchemy import func
-
     from app.db.models import Brief
-    from app.intelligence.brief import generate_brief, is_brief_due
+    from app.intelligence.brief import (
+        REFRESH_EVERY,
+        generate_brief,
+        is_brief_due,
+        is_brief_refresh_due,
+    )
     from app.intelligence.llm import worker_llm
 
     now = datetime.now(timezone.utc)
@@ -510,17 +522,31 @@ async def _daily_briefs() -> int:
         )
         for principal in principals:
             last = await db.scalar(
-                select(func.max(Brief.brief_date)).where(Brief.principal_id == principal.id)
+                select(Brief)
+                .where(Brief.principal_id == principal.id, Brief.kind == "daily")
+                .order_by(Brief.brief_date.desc())
+                .limit(1)
             )
-            if not is_brief_due(principal, now, last):
-                continue
+            morning = is_brief_due(principal, now, last.brief_date if last else None)
+            if not morning:
+                # The 4-hourly refresh: at most one attempt per 4 hours; an unchanged day
+                # reuses the brief with no AI call (generate_brief with redis).
+                if not is_brief_refresh_due(principal, now, last):
+                    continue
+                if not await redis.set(
+                    f"briefrefresh:{principal.id}",
+                    "1",
+                    nx=True,
+                    ex=int(REFRESH_EVERY.total_seconds()),
+                ):
+                    continue
             if not await redis.set(f"brieflock:{principal.id}", "1", nx=True, ex=15 * 60):
                 continue
             async with worker_llm() as llm:
-                brief = await generate_brief(db, llm, principal, now)
+                brief = await generate_brief(db, llm, principal, now, redis=redis)
             await db.commit()
             generated += 1
-            if (principal.preferences or {}).get("brief_email"):
+            if morning and (principal.preferences or {}).get("brief_email"):
                 await _email_brief(db, principal, brief.content, brief.brief_date)
     return generated
 

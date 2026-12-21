@@ -74,7 +74,7 @@ async def test_reminder_is_kept_once_in_its_conversation(db, fake_redis, princip
     assert stats["kept"] == 1
     assert await notices(db, conv) == ["**Reminder:** Call Ravi about the Q3 budget"]
     note = await db.scalar(select(Notification).where(Notification.kind == "promise"))
-    assert note.title.startswith("Reminder: Call Ravi") and note.link == f"/app?c={conv.id}"
+    assert note.title.startswith("Reminder: Call Ravi") and note.link == f"/app/chat?c={conv.id}"
     i = await db.scalar(select(Intention))
     assert i.status == "done" and i.fired_at is not None
     # Never twice; and a kept notice is not replayed to the model.

@@ -94,8 +94,8 @@ export default function TaskDetailPage() {
   if (!task) {
     return (
       <div className="space-y-3">
-        <Link href="/app" className="text-xs text-brand-700 hover:underline">
-          ← Back to chat
+        <Link href="/app/chat" className="text-xs text-brand-700 hover:underline">
+          Back to chat
         </Link>
         {error ? <ErrorBox>{error}</ErrorBox> : <p className="text-sm text-slate-500">Loading…</p>}
       </div>
@@ -106,8 +106,8 @@ export default function TaskDetailPage() {
   return (
     <div className="space-y-6">
       <div>
-        <Link href="/app" className="text-xs text-brand-700 hover:underline">
-          ← Back to chat
+        <Link href="/app/chat" className="text-xs text-brand-700 hover:underline">
+          Back to chat
         </Link>
         <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">

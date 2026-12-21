@@ -152,7 +152,7 @@ export function TaskBar() {
         .slice(0, MAX_FINISHED),
     [finished, now],
   );
-  const openChat = pathname === "/app" ? ws.selection.id : null;
+  const openChat = pathname === "/app/chat" ? ws.selection.id : null;
   const needsYou = ws.approvals.filter((a) => !(openChat && a.conversation_id === openChat));
   const tasks = [...active, ...recent];
 

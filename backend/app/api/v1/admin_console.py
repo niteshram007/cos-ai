@@ -442,7 +442,7 @@ async def _graph_presence(db: DbDep, redis: Redis) -> str:
     )
     if principal is None:
         return "no_microsoft_account"
-    result = await call_status(redis, principal)
+    result = await call_status(redis, principal, db=db)
     return "ok" if result.get("available") else str(result.get("reason") or "unavailable")
 
 
@@ -580,6 +580,20 @@ async def overview(
             for e, email in recent
         ],
     }
+
+
+@router.get("/graph-permissions")
+async def graph_permissions(
+    admin: AdminDep, redis: RedisDep, refresh: bool = False
+) -> dict[str, Any]:
+    """Which Microsoft Graph permissions are granted now (read from the tokens) and what each
+    one enables. Grants in Entra show up here within 15 minutes, or at once with refresh."""
+    from app.connectors.microsoft import permissions
+
+    if refresh:
+        await redis.delete(permissions.CACHE_KEY)
+    grants = await permissions.granted(redis)
+    return {**grants, "catalog": permissions.catalog_report(grants)}
 
 
 @router.post("/health/anthropic")

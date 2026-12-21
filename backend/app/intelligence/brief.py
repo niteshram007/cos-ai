@@ -66,6 +66,22 @@ def is_brief_due(principal: Principal, now: datetime, last_brief_date: date | No
     return local.time() >= brief_time(principal) and last_brief_date != local.date()
 
 
+REFRESH_EVERY = timedelta(hours=4)
+REFRESH_UNTIL = time(20, 0)
+
+
+def is_brief_refresh_due(principal: Principal, now: datetime, last: Brief | None) -> bool:
+    """Today's brief is rewritten every 4 hours through the working day (2026-12-21), so the
+    Today page stays current: from the morning brief until 20:00 local time."""
+    local = now.astimezone(_zone(principal.timezone))
+    return (
+        last is not None
+        and last.brief_date == local.date()
+        and brief_time(principal) <= local.time() < REFRESH_UNTIL
+        and now - last.created_at >= REFRESH_EVERY
+    )
+
+
 def _meta(item: SourceItem) -> dict[str, Any]:
     return {
         "id": str(item.id),

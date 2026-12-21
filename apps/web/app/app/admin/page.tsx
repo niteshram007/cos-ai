@@ -2,17 +2,93 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, type AdminOverview } from "@cos/api-client";
+import { api, errorText, type AdminOverview, type GraphPermissions } from "@cos/api-client";
 import { Badge, Card, ErrorBox, btn, fmtAgo } from "@cos/ui";
 import { useMe } from "@/components/Authed";
 import { ACTION_LABELS, DailyBars, KIND_LABELS, LimitBar, RequestDecision, monthLabel, usd } from "@/components/admin/console";
 
 const TEAMS: Record<string, [string, "good" | "warn" | "bad" | "neutral"]> = {
   ok: ["Working", "good"],
-  permission_missing: ["Needs Presence.Read.All in Azure", "warn"],
+  permission_missing: ["Needs Presence.Read.All in Entra", "warn"],
   unavailable: ["Not reachable", "bad"],
   no_microsoft_account: ["No Microsoft account signed in", "neutral"],
 };
+
+/** Microsoft 365 permissions granted to the app, read from its tokens (2026-12-21). */
+function Permissions() {
+  const [data, setData] = useState<GraphPermissions | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async (refresh: boolean) => {
+    setBusy(true);
+    try {
+      setData(await api.adminGraphPermissions(refresh));
+      setError(null);
+    } catch (err) {
+      setError(errorText(err, "Couldn't read the permissions."));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  useEffect(() => {
+    api
+      .adminGraphPermissions()
+      .then(setData)
+      .catch((err) => setError(errorText(err, "Couldn't read the permissions.")));
+  }, []);
+  const rows = data?.catalog ?? [];
+  const extra = data ? data.delegated.filter((p) => !rows.some((r) => r.kind === "delegated" && r.permission === p)) : [];
+  return (
+    <Card
+      title="Microsoft 365 permissions"
+      action={
+        <button onClick={() => load(true)} disabled={busy} className={`${btn} px-2 py-0.5 text-xs`}>
+          {busy ? "Checking…" : "Check again"}
+        </button>
+      }
+    >
+      <p className="mb-3 text-[13px] text-slate-600">
+        Read from the app&rsquo;s Microsoft tokens. A permission granted with admin consent in Microsoft Entra appears here within 15 minutes, and the feature
+        that uses it switches on by itself.
+      </p>
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {data && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-[12px] text-slate-500">
+                <th className="py-1.5 pr-3 font-medium">Permission</th>
+                <th className="py-1.5 pr-3 font-medium">Type</th>
+                <th className="py-1.5 pr-3 font-medium">Enables</th>
+                <th className="py-1.5 font-medium">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {rows.map((r) => (
+                <tr key={`${r.kind}:${r.permission}`}>
+                  <td className="py-1.5 pr-3 font-mono text-[12.5px]">{r.permission}</td>
+                  <td className="py-1.5 pr-3 text-slate-600">{r.kind === "delegated" ? "Delegated" : "Application"}</td>
+                  <td className="py-1.5 pr-3 text-slate-700">{r.enables}</td>
+                  <td className="py-1.5 whitespace-nowrap">
+                    {r.granted ? (
+                      <Badge tone="good">{r.in_use ? "Granted, in use" : "Granted"}</Badge>
+                    ) : (
+                      <Badge tone={r.in_use ? "warn" : "neutral"}>Not granted</Badge>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {extra.length > 0 && <p className="mt-3 text-[12.5px] text-slate-500">Also granted: {extra.join(", ")}</p>}
+          <p className="mt-1 text-[12.5px] text-slate-500">
+            Application permissions: {data.application.length ? data.application.join(", ") : "none granted"}
+          </p>
+        </div>
+      )}
+    </Card>
+  );
+}
 
 function Stat({ label, value, hint }: { label: string; value: React.ReactNode; hint?: React.ReactNode }) {
   return (
@@ -248,6 +324,8 @@ export default function OverviewPage() {
               </dl>
             </Card>
           </div>
+
+          <Permissions />
 
           <Card
             title="Recent admin activity"

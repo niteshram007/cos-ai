@@ -307,15 +307,5 @@ def attention_items(sit: dict[str, Any]) -> list[dict[str, Any]]:
                 "link": f"/app/tasks/{t['id']}",
             }
         )
-    offline = [d for d in sit["devices"] if not d["online"]]
-    if sit["devices"] and len(offline) == len(sit["devices"]):
-        items.append(
-            {
-                "kind": "device",
-                "tone": "muted",
-                "title": "No device is online",
-                "detail": "Open the desktop app so I can work on your computer.",
-                "link": "/app/devices",
-            }
-        )
+    # No "no device is online" item since 2026-12-21: the app is used on the web.
     return items

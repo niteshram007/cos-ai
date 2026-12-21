@@ -131,7 +131,8 @@ function Bell({ notifications, onOpen, onMarkAll }: { notifications: Notificatio
 }
 
 function pageLabel(pathname: string): string {
-  if (pathname === "/app") return "Chat";
+  if (pathname === "/app/chat") return "Chat";
+  if (pathname === "/app") return "Today";
   if (pathname.startsWith("/app/tasks/")) return "Task";
   const all = [...NAV, ...MICROSOFT];
   return all.find((n) => pathname === n.href || pathname.startsWith(`${n.href}/`))?.label ?? "Chief of Staff";
@@ -209,7 +210,7 @@ function ChatTitle() {
 function Shell({ me, onLogout, children }: { me: Me; onLogout: () => void; children: React.ReactNode }) {
   const pathname = usePathname();
   const ws = useWorkspace();
-  const chat = pathname === "/app";
+  const chat = pathname === "/app/chat";
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [panel, setPanel] = useState(false);

@@ -301,7 +301,8 @@ async def test_situation_and_attention(db, fake_redis, principal):
     assert (
         kinds[0] == ("approval", "warn")
         and ("task", "good") in kinds
-        and ("device", "muted") in kinds
+        # No "no device is online" item since 2026-12-21: the app is used on the web.
+        and not any(k == "device" for k, _ in kinds)
     )
 
 

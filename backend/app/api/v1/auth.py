@@ -438,9 +438,18 @@ async def desktop_sign_in(
 
 
 @router.get("/methods")
-async def sign_in_methods(settings: SettingsDep) -> dict[str, bool]:
-    """Which sign-in options the login page should show."""
-    return {"microsoft": settings.entra_configured, "password": settings.password_login_enabled}
+async def sign_in_methods(settings: SettingsDep, origin: str | None = None) -> dict[str, Any]:
+    """Which sign-in options the login page should show. With `origin` (the page's own address)
+    it also says whether sign-in is allowed from there and the app's address, so a page opened
+    by another address (e.g. the server's IP) can send people to the right one (2026-12-21)."""
+    out: dict[str, Any] = {
+        "microsoft": settings.entra_configured,
+        "password": settings.password_login_enabled,
+    }
+    if origin is not None:
+        out["origin_ok"] = settings.origin_allowed(origin[:200])
+        out["public_url"] = settings.public_base_url.rstrip("/")
+    return out
 
 
 class PasswordLogin(BaseModel):
@@ -537,7 +546,11 @@ def client_ip(request: Request) -> str:
 def _same_origin(request: Request, settings: SettingsDep) -> None:
     origin = request.headers.get("origin")
     if origin and not settings.origin_allowed(origin):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-site sign-in refused")
+        # Names the app's address so the sign-in page can point people to it (2026-12-21).
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"cross-site sign-in refused; sign in at {settings.public_base_url.rstrip('/')}",
+        )
 
 
 _IP_ATTEMPTS_PER_MINUTE = 20

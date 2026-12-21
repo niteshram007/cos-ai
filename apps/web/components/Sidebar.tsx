@@ -10,7 +10,6 @@ import { useWorkspace } from "@/components/Workspace";
 import {
   IconChevronDown,
   IconCommitments,
-  IconDevices,
   IconDots,
   IconEdit,
   IconLaptop,
@@ -31,18 +30,16 @@ import {
 type NavItem = { href: string; label: string; icon: (p: { className?: string }) => React.ReactNode };
 
 export const NAV: NavItem[] = [
-  // Meetings works without Microsoft 365 too: desktop recordings and uploads land there.
+  // Today is the start page (2026-12-21); chat is at /app/chat ("New chat" and the list below).
+  { href: "/app", label: "Today", icon: IconToday },
+  // Meetings works without Microsoft 365 too: recordings and uploads land there.
   { href: "/app/meetings", label: "Meetings", icon: IconMeetings },
   { href: "/app/library", label: "Library", icon: IconLibrary },
   { href: "/app/mind", label: "Mind", icon: IconMind },
   { href: "/app/memory", label: "Memory", icon: IconMemory },
-  { href: "/app/devices", label: "Devices", icon: IconDevices },
   { href: "/app/settings", label: "Settings", icon: IconSettings },
 ];
-export const MICROSOFT: NavItem[] = [
-  { href: "/app/today", label: "Today", icon: IconToday },
-  { href: "/app/commitments", label: "Commitments", icon: IconCommitments },
-];
+export const MICROSOFT: NavItem[] = [{ href: "/app/commitments", label: "Commitments", icon: IconCommitments }];
 
 const AGENT_OPEN_KEY = "cos.agentOpen";
 
@@ -186,8 +183,8 @@ export function Sidebar({
   const navigate = () => {
     if (mobile) onClose();
   };
-  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
-  const onChat = pathname === "/app";
+  const isActive = (href: string) => (href === "/app" ? pathname === "/app" : pathname === href || pathname.startsWith(`${href}/`));
+  const onChat = pathname === "/app/chat";
   const name = me.display_name ?? me.email;
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -195,7 +192,8 @@ export function Sidebar({
     return q ? list.filter((c) => (c.title ?? "untitled").toLowerCase().includes(q)) : list;
   }, [ws.conversations, query]);
   // Administration is a separate sign-in (password + authenticator code), not part of the workspace.
-  const nav = NAV;
+  // Commitments sits after Meetings when Microsoft 365 is connected.
+  const nav = me.microsoft_connected ? [...NAV.slice(0, 2), ...MICROSOFT, ...NAV.slice(2)] : NAV;
 
   const closeSearch = () => {
     setSearching(false);
@@ -277,17 +275,6 @@ export function Sidebar({
             ))}
           </nav>
         </div>
-
-        {me.microsoft_connected && (
-          <div className="mt-5">
-            <div className="px-2.5 pb-1 text-[12px] font-medium text-slate-500">Microsoft 365</div>
-            <nav aria-label="Microsoft 365" className="space-y-px">
-              {MICROSOFT.map((item) => (
-                <NavLink key={item.href} item={item} active={isActive(item.href)} onNavigate={navigate} />
-              ))}
-            </nav>
-          </div>
-        )}
 
         {/* Conversations live under the agent. */}
         <div className="mt-5">

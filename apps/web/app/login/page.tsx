@@ -72,7 +72,7 @@ function PasswordForm() {
     } catch (err) {
       setPassword("");
       if (err instanceof ApiError && err.status === 429) setError(sentence(err.detail, "Too many failed attempts. Try again in 15 minutes."));
-      else if (err instanceof ApiError && err.status === 403) setError("This account is suspended. Contact your administrator.");
+      else if (err instanceof ApiError && err.status === 403) setError(refusal(err.detail));
       else if (err instanceof ApiError && err.status === 401) setError("Wrong email or password.");
       else setError("Sign-in failed. Please try again.");
       setBusy(false);
@@ -109,7 +109,7 @@ function PasswordForm() {
             : "That code didn't work. Check your authenticator app and try again.",
         );
       else if (err instanceof ApiError && err.status === 429) setError(sentence(detail, "Too many failed attempts. Try again in 15 minutes."));
-      else if (err instanceof ApiError && err.status === 403) setError("This account is suspended. Contact your administrator.");
+      else if (err instanceof ApiError && err.status === 403) setError(refusal(err.detail));
       else setError("Sign-in failed. Please try again.");
       requestAnimationFrame(() => codeRef.current?.focus());
     }
@@ -214,6 +214,7 @@ function LoginCard() {
   const error = params.get("error");
   // Until /methods answers, assume Microsoft (the original behaviour) so the page is never empty.
   const [methods, setMethods] = useState<{ microsoft: boolean; password: boolean } | null>(null);
+  const [moving, setMoving] = useState<string | null>(null);
 
   useEffect(() => {
     // Inside the desktop app, sign-in happens in the app itself: ask the shell to reconnect.
@@ -221,7 +222,18 @@ function LoginCard() {
       desktopAction("reauth");
       return;
     }
-    api.signInMethods().then(setMethods).catch(() => setMethods({ microsoft: true, password: false }));
+    api
+      .signInMethods(window.location.origin)
+      .then((m) => {
+        // Opened from an address sign-in refuses (e.g. the server's IP): go to the app's own.
+        if (m.origin_ok === false && m.public_url && /^https?:\/\//.test(m.public_url)) {
+          setMoving(m.public_url);
+          window.location.replace(`${m.public_url}/login${window.location.search}`);
+          return;
+        }
+        setMethods(m);
+      })
+      .catch(() => setMethods({ microsoft: true, password: false }));
   }, [error]);
 
   return (
@@ -240,7 +252,7 @@ function LoginCard() {
           {ERRORS[error] ?? "Sign-in failed."}
         </div>
       ) : null}
-      {!methods && <p className="mt-6 text-sm text-slate-500">Loading…</p>}
+      {!methods && <p className="mt-6 text-sm text-slate-500">{moving ? `Taking you to ${moving}…` : "Loading…"}</p>}
       {/* Two ways in: Microsoft opens the workspace (everyone, admins too); the password +
           authenticator code is the admin sign-in and opens the admin console. */}
       {methods?.microsoft && (
@@ -267,6 +279,18 @@ function LoginCard() {
       )}
     </div>
   );
+}
+
+/** A 403 from sign-in: say which check refused it (2026-12-21: every 403 used to read as
+ *  "suspended", including a sign-in opened from an address other than the app's own). */
+function refusal(detail: unknown): string {
+  const d = typeof detail === "string" ? detail : "";
+  if (d.startsWith("cross-site")) {
+    const at = d.match(/sign in at (https?:\/\/\S+)/)?.[1];
+    return `This page was opened from a different address than the app's, so sign-in was refused. ${at ? `Open ${at} and sign in there.` : "Open the app's usual address and sign in there."}`;
+  }
+  if (d.includes("suspended")) return "This account is suspended. Contact your administrator.";
+  return "Sign-in was refused. Contact your administrator.";
 }
 
 export default function LoginPage() {

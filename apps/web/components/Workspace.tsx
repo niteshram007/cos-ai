@@ -54,7 +54,7 @@ export function useWorkspace(): WorkspaceValue {
 const POLL_MS = 60_000;
 
 function initialConversation(): string | null {
-  if (typeof window === "undefined" || window.location.pathname !== "/app") return null;
+  if (typeof window === "undefined" || window.location.pathname !== "/app/chat") return null;
   return new URLSearchParams(window.location.search).get("c");
 }
 
@@ -124,7 +124,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     (id: string | null) => {
       if (chatBusy) return;
       setSelection((s) => ({ id, nonce: s.nonce + 1 }));
-      if (pathname !== "/app") router.push(id ? `/app?c=${encodeURIComponent(id)}` : "/app");
+      if (pathname !== "/app/chat") router.push(id ? `/app/chat?c=${encodeURIComponent(id)}` : "/app/chat");
     },
     [chatBusy, pathname, router],
   );

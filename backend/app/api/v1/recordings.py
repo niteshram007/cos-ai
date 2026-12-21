@@ -351,7 +351,7 @@ async def live_call_status(session: CurrentSession, db: DbDep, redis: RedisDep) 
     mode = autorecord.mode_for(principal)
     if mode == "off":
         return {"mode": mode, "available": False, "reason": "off"}
-    return {"mode": mode, **await presence.call_status(redis, principal)}
+    return {"mode": mode, **await presence.call_status(redis, principal, db=db)}
 
 
 @router.post("/live", status_code=status.HTTP_201_CREATED)

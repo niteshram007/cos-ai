@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 export default function ApprovalsRedirect() {
   const router = useRouter();
   useEffect(() => {
-    router.replace("/app");
+    router.replace("/app/chat");
   }, [router]);
   return null;
 }

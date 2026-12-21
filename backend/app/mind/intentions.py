@@ -249,7 +249,7 @@ async def fire(
         kind="promise",
         title=title[:120],
         body=matched,
-        link=f"/app?c={conv.id}" if conv else "/app/mind",
+        link=f"/app/chat?c={conv.id}" if conv else "/app/mind",
         dedupe_key=f"intent:{i.id}",
     )
 

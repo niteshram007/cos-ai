@@ -32,6 +32,7 @@ from app.agent.knowledge import (
     knowledge_hash,
     list_facts,
 )
+from app.agent.people_tools import PEOPLE_TOOLS
 from app.agent.promise_tools import PROMISE_TOOLS
 from app.agent.prompts import PROMPT_VERSION, light_system_prompt
 from app.agent.providers import ChatProvider, provider_for
@@ -62,6 +63,7 @@ _CITATION = re.compile(r"\[\[([0-9a-f-]{36})\]\]")
 CHAT_TOOLS = [
     *MEMORY_TOOLS,
     *HOME_TOOLS,
+    *PEOPLE_TOOLS,
     *ACTION_TOOLS,
     *KNOWLEDGE_TOOLS,
     *TASK_TOOLS,

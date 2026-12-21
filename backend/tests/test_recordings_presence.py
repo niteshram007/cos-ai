@@ -54,7 +54,7 @@ async def test_missing_permission_and_local_accounts_are_reported_not_retried(fa
 
 
 async def test_route(client, login, monkeypatch):
-    async def in_call(redis, principal):
+    async def in_call(redis, principal, db=None):
         return {"available": True, "in_call": True, "activity": "InACall"}
 
     monkeypatch.setattr(presence, "call_status", in_call)
@@ -74,3 +74,41 @@ async def test_route(client, login, monkeypatch):
     assert r.json() == {"mode": "off", "available": False, "reason": "off"}
     client.cookies.clear()
     assert (await client.get("/api/v1/recordings/live/call-status")).status_code == 401
+
+
+async def test_falls_back_to_the_persons_own_token(fake_redis, monkeypatch):
+    """Without the application permission, the person's delegated token reads /me/presence
+    (2026-12-21); a refused app token is not asked again for a while."""
+    calls: list[str] = []
+
+    class FakeGraph:
+        def __init__(self, kind: str) -> None:
+            self.kind = kind
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def get_json(self, path: str, **_):
+            calls.append(f"{self.kind}:{path}")
+            if self.kind == "app":
+                raise GraphError(403, "Forbidden", "Missing role")
+            return {"availability": "Busy", "activity": "InACall"}
+
+    class FakeDb:
+        async def commit(self):
+            calls.append("commit")
+
+    monkeypatch.setattr(presence, "GraphClient", lambda *a, **k: FakeGraph("app"))
+    monkeypatch.setattr(presence, "delegated_graph_client", lambda db, pid: FakeGraph("me"))
+    monkeypatch.setattr(presence, "_app_denied_until", 0.0)
+    p = _person(str(uuid.uuid4()))
+    r = await presence.call_status(fake_redis, p, db=FakeDb())
+    assert r == {"available": True, "in_call": True, "activity": "InACall"}
+    assert calls == [f"app:/users/{p.aad_object_id}/presence", "me:/me/presence", "commit"]
+    calls.clear()
+    await fake_redis.delete(f"presence:{p.id}")
+    await presence.call_status(fake_redis, p, db=FakeDb())
+    assert calls == ["me:/me/presence", "commit"]  # the app token is not tried again yet
