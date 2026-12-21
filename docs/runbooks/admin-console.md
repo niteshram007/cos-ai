@@ -79,8 +79,8 @@ personal limits, top-ups, requests and console settings).
 - **Release** `20261221-080440-248d5d2` (before: `20261218-110249-57c677f`), migration 0024 applied. All
   services healthy, no errors in the logs; worker has `admin.allowance_alert` and `admin.budget_check`.
 - **Backup first:** `~/cos/shared/predeploy-20261221/cos-20261221T080433Z.dump` (checksum checked), with
-  `env.prod.bak` and `previous-version.txt`; folder mode 700, files 600. It still holds the data deleted
-  below, as do the hourly dumps until they expire (14 days).
+  `env.prod.bak` and `previous-version.txt`; folder mode 700, files 600. Deleted later the same day
+  (cleanup below).
 - **Approved data deletion** (by the administrator, 2026-12-21):
   - Satya Garbhapu (suspended): the person and all their stored data deleted (676 rows in 15 tables,
     including the Microsoft token cache; no subscriptions, recordings or documents existed). The access
@@ -90,3 +90,14 @@ personal limits, top-ups, requests and console settings).
     first new entry, `admin.audit_log_cleared`, records it; `verify-audit-chain` passes.
 - **Found:** suspending someone doesn't stop the background Microsoft sync (Satya's mail kept syncing);
   the server disk was 97% full after the deploy because old release images are never removed.
+- **Cleanup (approved by the administrator, 2026-12-21, after the deletions):** a fresh dump was taken
+  and checked first (`cos-20261221T084651Z.dump` in the `backups` volume; it holds neither Satya's data
+  nor the old activity log). Then deleted: the other 402 hourly dumps, all 12 `predeploy-*` folders, 5
+  old `.env.prod.bak-*` copies, `releases-backup-20261216`, `~/cos-ci` (old build caches), 104 old
+  release images and the whole Docker build cache. Kept: the current (`20261221-080440-248d5d2`) and
+  rollback (`20261218-110249-57c677f`) images, base images, all volumes, `.env.prod`, certificates and
+  the desktop downloads. Disk went from 97% to 28% used (67 GB free). The backup service keeps writing
+  hourly dumps (14-day retention). Deploys still never remove old images: clean them up now and then.
+- **Left for the administrator (root-owned, needs sudo):** certificate files in `/tmp`, including
+  `! PRIVATE KEY INFO !.txt` and `cos_mindteck_com.zip` (readable by any account on the server), and
+  `~/cos/shared/certs-backup-20261215-181935`.
