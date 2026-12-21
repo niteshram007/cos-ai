@@ -124,3 +124,14 @@ personal limits, top-ups, requests and console settings).
 - A one-off script read today's 11:08 and 13:10 UTC backups. It counted only chats missing both from the live database and from the backup taken just before the deploy.
 - It wrote their totals as `source = 'restored'`, plus the activity-log entry `admin.usage_restored`. Running it again does nothing.
 - Satya Garbhapu's usage, deleted with their data on the same morning at the administrator's request, cannot be restored: no backup from before that deletion exists any more.
+
+**Deployed 2026-12-21 14:01 UTC:**
+- **Release:** `20261221-140120-4a614be`; the previous release, `20261221-130748-0a757fd`, is kept for rollback.
+- **Migration:** 0025 applied.
+- **Backup:** `cos-20261221T140115Z.dump` taken first.
+- **Checks:** all containers healthy, no errors in the logs.
+- **Restore** run at 14:04 UTC:
+  - 5 chats, 42 replies, $1.3599 put back as 5 `restored` rows.
+  - The administrator's December usage went from $0.10 to $1.46; the organisation total is $12.23.
+  - `verify-audit-chain`: intact.
+  - Rollback of the restore, if ever needed: `DELETE FROM ai_usage_kept WHERE source = 'restored'`.
