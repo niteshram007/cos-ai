@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
@@ -209,11 +210,33 @@ async def build_brief_context(
 
 
 async def generate_brief(
-    db: AsyncSession, llm: LLMClient, principal: Principal, now: datetime | None = None
+    db: AsyncSession,
+    llm: LLMClient,
+    principal: Principal,
+    now: datetime | None = None,
+    *,
+    redis: Any = None,
 ) -> Brief:
+    """Write today's brief. With `redis`, a brief already written today from exactly the same
+    data is returned as it is (2026-12-21): pressing "regenerate" with nothing new costs no AI
+    call."""
     now = now or datetime.now(timezone.utc)
     local_date = now.astimezone(_zone(principal.timezone)).date()
     context, cites = await build_brief_context(db, principal, now)
+    ctx_key = f"briefctx:{principal.id}:{local_date.isoformat()}"
+    ctx_hash = hashlib.sha256(f"{SYSTEM}\n{context}".encode()).hexdigest()
+    if redis is not None:
+        seen = await redis.get(ctx_key)
+        if seen is not None and (seen.decode() if isinstance(seen, bytes) else seen) == ctx_hash:
+            existing = await db.scalar(
+                select(Brief).where(
+                    Brief.principal_id == principal.id,
+                    Brief.brief_date == local_date,
+                    Brief.kind == "daily",
+                )
+            )
+            if existing is not None:
+                return existing
     content = await text_call(
         llm,
         system=SYSTEM,
@@ -248,6 +271,8 @@ async def generate_brief(
         )
     )
     assert brief is not None
+    if redis is not None:
+        await redis.set(ctx_key, ctx_hash, ex=26 * 3600)
     await notify(
         db,
         principal.id,

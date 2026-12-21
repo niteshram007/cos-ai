@@ -91,11 +91,18 @@ async def _known_contacts(db: AsyncSession, principal: Principal, emails: list[s
 
 
 async def _reply_sender(db: AsyncSession, principal: Principal, item_id: uuid.UUID) -> set[str]:
+    """Everyone on the email being answered (its sender and its To/Cc): a reply, or reply-all,
+    into the same chain may go back to them (2026-12-21; it was the sender only)."""
     item = await db.get(SourceItem, item_id)
-    if item is None or item.principal_id != principal.id or not item.author_person_id:
+    if item is None or item.principal_id != principal.id:
         return set()
-    author = await db.get(Person, item.author_person_id)
-    return set(author.emails) if author else set()
+    ids = [i for i in [item.author_person_id, *(item.participant_person_ids or [])] if i]
+    if not ids:
+        return set()
+    people = await db.scalars(
+        select(Person).where(Person.principal_id == principal.id, Person.id.in_(ids))
+    )
+    return {e.lower() for p in people for e in p.emails}
 
 
 async def _risk_flags(db: AsyncSession, item_ids: list[uuid.UUID]) -> list[str]:

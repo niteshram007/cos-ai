@@ -13,6 +13,7 @@ import {
   type ChatMessage,
   type ChatProviderInfo,
   type Citation,
+  type HomeCardKey,
   type LibraryDocument,
   type RouteTier,
   type Task,
@@ -22,6 +23,7 @@ import { useLiveEvents } from "@/components/LiveEvents";
 import { Orb, type OrbState } from "@/components/Orb";
 import { useMe } from "@/components/Authed";
 import { useWorkspace } from "@/components/Workspace";
+import { CARD_TITLES, HomeCards, defaultQuestion } from "@/components/HomeCards";
 import {
   ActivityLine,
   APPROVAL_TOOLS,
@@ -135,6 +137,8 @@ export default function CommandPage() {
   const [tasks, setTasks] = useState<Record<string, Task>>({});
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // Home cards selected on the empty chat (daily brief, commitments, to-do, planner).
+  const [homeCards, setHomeCards] = useState<HomeCardKey[]>([]);
   // Model for new messages: "auto" lets the server choose; the person's choice is remembered.
   const [model, setModel] = useState<string>(() =>
     typeof window === "undefined" ? "auto" : (localStorage.getItem(MODEL_KEY) ?? "auto"),
@@ -281,10 +285,12 @@ export default function CommandPage() {
   }, [messages, busy]);
 
   const decide = useCallback(
-    async (id: string, approve: boolean) => {
+    async (id: string, approve: boolean, payload?: Record<string, unknown>) => {
       try {
-        if (approve) await api.approve(id);
-        else await api.reject(id);
+        if (approve) {
+          const done = await api.approve(id, payload);
+          if (done.status === "failed") throw new Error(done.error ?? "failed");
+        } else await api.reject(id);
         setDecisions((d) => ({ ...d, [id]: approve ? "approved" : "rejected" }));
       } catch {
         setDecisions((d) => ({ ...d, [id]: "error" }));
@@ -316,10 +322,13 @@ export default function CommandPage() {
   });
 
   const send = useCallback(
-    async (text: string) => {
+    async (text: string, cardsArg?: HomeCardKey[]) => {
       const ready = pending.filter((p) => p.status === "ready" && p.doc);
       if (busy || pending.some((p) => p.status === "uploading")) return;
-      const message = text.trim() || (ready.length ? "Please review the attached document(s)." : "");
+      // Selected home cards go with the first message of a conversation only.
+      const cards = convRef.current ? [] : (cardsArg ?? homeCards);
+      const message =
+        text.trim() || (cards.length ? defaultQuestion(cards) : ready.length ? "Please review the attached document(s)." : "");
       if (!message) return;
       const documentIds = ready.map((p) => p.doc!.id);
       const attachments = ready.map((p) => ({ id: p.doc!.id, filename: p.doc!.filename }));
@@ -331,7 +340,12 @@ export default function CommandPage() {
       setError(null);
       setBusy(true);
       stick.current = true;
-      setMessages((m) => [...m, { role: "user", text: message, citations: {}, attachments }, { role: "assistant", text: "", citations: {}, parts: [] }]);
+      setHomeCards([]);
+      setMessages((m) => [
+        ...m,
+        { role: "user", text: message, citations: {}, attachments, cards: cards.length ? cards : undefined },
+        { role: "assistant", text: "", citations: {}, parts: [] },
+      ]);
       const patchLast = (fn: (m: UiMessage) => UiMessage) => setMessages((all) => [...all.slice(0, -1), fn(all[all.length - 1])]);
       const patchParts = (fn: (parts: Part[]) => Part[]) => patchLast((m) => ({ ...m, parts: fn(m.parts ?? []) }));
       const finishSteps = () =>
@@ -432,6 +446,7 @@ export default function CommandPage() {
           documentIds,
           clientId.current || undefined,
           model,
+          cards,
         );
         speaker?.flush();
       } catch (err) {
@@ -455,7 +470,7 @@ export default function CommandPage() {
         reloadUsage();
       }
     },
-    [busy, pending, router, tts, adoptConversation, reloadConversations, reloadBriefing, reloadUsage, model],
+    [busy, pending, router, tts, adoptConversation, reloadConversations, reloadBriefing, reloadUsage, model, homeCards],
   );
 
   const onVoice = useCallback(
@@ -523,14 +538,15 @@ export default function CommandPage() {
     s.push("Help me plan my week around my top three priorities");
     s.push("Draft a crisp project update for my leadership team");
     if (!online[0]) s.push("Research the latest trends in my industry and write a one-page brief");
-    return s.slice(0, 4);
+    // The home cards (brief, commitments, to-do, planner) lead; two other ideas are enough.
+    return s.slice(0, 2);
   }, [online, briefing]);
 
   const empty = messages.length === 0 && !loadingConv;
   const inlineApprovals = ws.approvals.filter(
     (a) => a.conversation_id && a.conversation_id === conversationId && !messages.some((m) => m.parts?.some((p) => p.kind === "step" && p.step.approval?.id === a.id)),
   );
-  const canSend = !busy && !stt.listening && !pending.some((p) => p.status === "uploading") && (!!input.trim() || pending.some((p) => p.status === "ready"));
+  const canSend = !busy && !stt.listening && !pending.some((p) => p.status === "uploading") && (!!input.trim() || pending.some((p) => p.status === "ready") || (empty && homeCards.length > 0));
   // Which model answered the last message (no cost or tier jargon; admins see usage in the console).
   const answeredBy = lastRoute?.model ? (models.find((m) => m.id === lastRoute.model)?.label ?? lastRoute.model) : null;
   const onEndpoint = provider?.kind === "endpoint";
@@ -624,7 +640,7 @@ export default function CommandPage() {
             rows={1}
             maxLength={4000}
             readOnly={stt.listening}
-            placeholder={stt.listening ? "Listening…" : "Message Chief of Staff…"}
+            placeholder={stt.listening ? "Listening…" : homeCards.length && empty ? "Ask about the selected cards, or press Enter…" : "Message Chief of Staff…"}
             aria-label="Message Chief of Staff"
             className="max-h-52 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[15px] leading-[22px] text-slate-900 placeholder:text-slate-400 focus:outline-none [field-sizing:content] focus-visible:outline-none"
           />
@@ -762,6 +778,7 @@ export default function CommandPage() {
             <div className="mt-6" style={{ animationDelay: "80ms" }}>
               {composer}
             </div>
+            <HomeCards selected={homeCards} onChange={setHomeCards} onAsk={(q) => send(q)} busy={busy} />
             <div className="mt-4 flex flex-wrap gap-2" style={{ animationDelay: "120ms" }}>
               {recent && recent.id !== conversationId && (
                 <button
@@ -841,6 +858,15 @@ export default function CommandPage() {
                             ))}
                           </div>
                         )}
+                        {m.cards && m.cards.length > 0 && (
+                          <div className="flex flex-wrap justify-end gap-1.5" aria-label="Asked about">
+                            {m.cards.map((k) => (
+                              <span key={k} className="rounded-full border border-brand-200 bg-brand-50 px-2.5 py-0.5 text-[12px] text-brand-800">
+                                {CARD_TITLES[k]}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         <div className="rounded-[18px] bg-[#efeeea] px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-slate-900 [overflow-wrap:anywhere]">{m.text}</div>
                       </div>
                     </div>
@@ -859,7 +885,7 @@ export default function CommandPage() {
                           <ActivityLine step={p.step} task={p.step.taskId ? tasks[p.step.taskId] : undefined} />
                           {p.step.taskId && tasks[p.step.taskId] && <TaskCard task={tasks[p.step.taskId]} />}
                           {p.step.document && <DocumentCard d={p.step.document} />}
-                          {p.step.approval && <ApprovalNotice a={p.step.approval} decided={decisions[p.step.approval.id]} onDecide={decide} />}
+                          {p.step.approval && <ApprovalNotice a={p.step.approval} decided={decisions[p.step.approval.id]} onDecide={decide} editable />}
                         </div>
                       ),
                     )}
@@ -889,7 +915,7 @@ export default function CommandPage() {
               })}
               {inlineApprovals.map((a) => (
                 <div key={a.id} className="">
-                  <ApprovalNotice a={a} decided={decisions[a.id]} onDecide={decide} />
+                  <ApprovalNotice a={a} decided={decisions[a.id]} onDecide={decide} editable />
                 </div>
               ))}
               {error && (

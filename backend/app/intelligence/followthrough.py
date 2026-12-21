@@ -126,6 +126,23 @@ async def propose_reminder(
         ),
         "reply_to_id": None,
     }
+    # When it came from an email they were on, the reminder goes into that same email chain
+    # (2026-12-21). Not when they weren't on it: they would see the quoted earlier messages.
+    reply_to: uuid.UUID | None = None
+    source = (
+        await db.get(SourceItem, commitment.source_item_id) if commitment.source_item_id else None
+    )
+    if (
+        source is not None
+        and person is not None
+        and source.principal_id == principal.id
+        and source.source == "mail"
+        and not source.is_deleted
+        and person.id in [source.author_person_id, *(source.participant_person_ids or [])]
+    ):
+        reply_to = source.id
+        payload["reply_to_id"] = str(source.id)
+        payload["subject"] = source.subject or payload["subject"]
     decision = await evaluate(
         db,
         principal,
@@ -134,6 +151,7 @@ async def propose_reminder(
             risk_level="act",
             recipients=[email],
             related_item_ids=[commitment.source_item_id] if commitment.source_item_id else [],
+            reply_to_item_id=reply_to,
             # Only an address the user typed themselves counts as confirmed.
             ceo_texts=[confirmed_email]
             if confirmed_email and confirmed_email.strip().lower() == email.lower()

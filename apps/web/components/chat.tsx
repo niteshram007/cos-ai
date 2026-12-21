@@ -47,6 +47,8 @@ const TOOLS: Record<string, [running: string, done: string]> = {
   find_person: ["Looking up people", "Looked up people"],
   get_meeting: ["Reading the meeting", "Read the meeting"],
   draft_email: ["Drafting an email", "Drafted an email"],
+  get_overview: ["Looking over your day", "Looked over your day"],
+  update_todo: ["Updating your to-do", "Updated your to-do"],
   send_email: ["Preparing an email", "Prepared an email"],
   respond_to_invite: ["Preparing a response", "Prepared a response"],
   schedule_meeting: ["Preparing a meeting", "Prepared a meeting"],
@@ -256,21 +258,110 @@ export function DocumentCard({ d }: { d: LibraryDocument }) {
 
 export type Decision = "approved" | "rejected" | "error";
 
-/** An action waiting for the user's OK, answerable right in the conversation. */
-export function ApprovalNotice({ a, decided, onDecide }: {
-  a: Pick<ApprovalCard, "id" | "summary" | "warnings">;
+const MAIL_TOOLS = new Set(["send_email", "draft_email"]);
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+const splitAddresses = (v: string) =>
+  v
+    .split(/[,;\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+const field = "w-full rounded-md border border-amber-200 bg-white px-2 py-1 text-[13px] text-slate-900 focus:border-brand-400 focus:outline-none";
+
+/** What the action will send: recipients and text, so the person can check it before saying OK. */
+function ActionPreview({ tool, payload }: { tool: string; payload: Record<string, unknown> }) {
+  if (MAIL_TOOLS.has(tool)) {
+    const to = list(payload.to);
+    const cc = list(payload.cc);
+    return (
+      <dl className="mt-2 space-y-0.5 rounded-md border border-amber-200/70 bg-white/70 p-2.5 text-[13px] text-slate-800">
+        {payload.reply_to_id ? <div className="text-[12px] font-medium text-amber-800">↩ Reply in the same email chain</div> : null}
+        <div className="flex gap-2">
+          <dt className="w-12 shrink-0 text-slate-500">To</dt>
+          <dd className="min-w-0 break-words">{to.join(", ") || "—"}</dd>
+        </div>
+        {cc.length > 0 && (
+          <div className="flex gap-2">
+            <dt className="w-12 shrink-0 text-slate-500">Cc</dt>
+            <dd className="min-w-0 break-words">{cc.join(", ")}</dd>
+          </div>
+        )}
+        {payload.subject ? (
+          <div className="flex gap-2">
+            <dt className="w-12 shrink-0 text-slate-500">Subject</dt>
+            <dd className="min-w-0 break-words">{String(payload.subject)}</dd>
+          </div>
+        ) : null}
+        <dd className="mt-1.5 max-h-56 overflow-y-auto border-t border-amber-100 pt-1.5 whitespace-pre-wrap text-slate-900">{String(payload.body ?? "")}</dd>
+      </dl>
+    );
+  }
+  if (tool === "post_teams_message")
+    return (
+      <div className="mt-2 rounded-md border border-amber-200/70 bg-white/70 p-2.5 text-[13px] text-slate-800">
+        <div className="text-[12px] text-slate-500">{payload.to ? `Teams message to ${String(payload.to)}` : "Teams message in your chat"}</div>
+        <div className="mt-1 max-h-56 overflow-y-auto whitespace-pre-wrap text-slate-900">{String(payload.text ?? "")}</div>
+      </div>
+    );
+  return null;
+}
+
+/** Edits to an email or Teams message before sending. */
+function ActionEditor({ tool, payload, onChange }: { tool: string; payload: Record<string, unknown>; onChange: (p: Record<string, unknown>) => void }) {
+  const id = useId();
+  if (tool === "post_teams_message")
+    return (
+      <div className="mt-2">
+        <label htmlFor={`${id}-text`} className="text-[12px] text-slate-600">
+          Message
+        </label>
+        <textarea id={`${id}-text`} rows={5} maxLength={4000} value={String(payload.text ?? "")} onChange={(e) => onChange({ ...payload, text: e.target.value })} className={field} />
+      </div>
+    );
+  return (
+    <div className="mt-2 space-y-1.5">
+      <label className="block text-[12px] text-slate-600">
+        To
+        <input value={list(payload.to).join(", ")} onChange={(e) => onChange({ ...payload, to: splitAddresses(e.target.value) })} className={field} />
+      </label>
+      <label className="block text-[12px] text-slate-600">
+        Cc
+        <input value={list(payload.cc).join(", ")} onChange={(e) => onChange({ ...payload, cc: splitAddresses(e.target.value) })} className={field} />
+      </label>
+      {!payload.reply_to_id && (
+        <label className="block text-[12px] text-slate-600">
+          Subject
+          <input value={String(payload.subject ?? "")} maxLength={300} onChange={(e) => onChange({ ...payload, subject: e.target.value })} className={field} />
+        </label>
+      )}
+      <label className="block text-[12px] text-slate-600">
+        Message
+        <textarea rows={8} maxLength={20000} value={String(payload.body ?? "")} onChange={(e) => onChange({ ...payload, body: e.target.value })} className={field} />
+      </label>
+    </div>
+  );
+}
+
+/** An action waiting for the user's OK, answerable right in the conversation. Emails and Teams
+ *  messages show what will be sent; with `editable` the person can change it before sending. */
+export function ApprovalNotice({ a, decided, onDecide, editable = false }: {
+  a: Pick<ApprovalCard, "id" | "summary" | "warnings"> & { tool?: string; payload?: Record<string, unknown> };
   decided?: Decision;
-  onDecide: (id: string, approve: boolean) => Promise<void>;
+  onDecide: (id: string, approve: boolean, payload?: Record<string, unknown>) => Promise<void>;
+  editable?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<Record<string, unknown> | null>(null);
+  const tool = a.tool ?? "";
+  const canEdit = editable && !!a.payload && (MAIL_TOOLS.has(tool) || tool === "post_teams_message");
   const decide = async (approve: boolean) => {
     setBusy(true);
     try {
-      await onDecide(a.id, approve);
+      await onDecide(a.id, approve, approve && draft ? draft : undefined);
     } finally {
       setBusy(false);
     }
   };
+  const label = tool === "send_email" || tool === "post_teams_message" ? "Send" : tool === "draft_email" ? "Save draft" : "Approve";
   return (
     <div className="mt-1.5 mb-2 rounded-md border border-amber-200 bg-amber-50/70 p-3 text-sm text-amber-950">
       <div className="flex items-start gap-2.5">
@@ -282,11 +373,19 @@ export function ApprovalNotice({ a, decided, onDecide }: {
               ⚠ {w}
             </div>
           ))}
+          {a.payload && !draft && <ActionPreview tool={tool} payload={a.payload} />}
+          {draft && !decided && <ActionEditor tool={tool} payload={draft} onChange={setDraft} />}
         </div>
       </div>
       {decided ? (
         <div className={`mt-2 pl-[26px] text-[13px] font-medium ${decided === "approved" ? "text-emerald-700" : decided === "rejected" ? "text-slate-500" : "text-rose-700"}`}>
-          {decided === "approved" ? "✓ Approved" : decided === "rejected" ? "Declined" : "Couldn't record your answer; try in Approvals."}
+          {decided === "approved"
+            ? tool === "send_email" || tool === "post_teams_message"
+              ? "✓ Sent"
+              : "✓ Approved"
+            : decided === "rejected"
+              ? "Declined"
+              : "Couldn't do that. Check the details, or try in Approvals."}
         </div>
       ) : (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[26px]">
@@ -295,8 +394,17 @@ export function ApprovalNotice({ a, decided, onDecide }: {
             onClick={() => decide(true)}
             className="rounded-lg bg-slate-900 px-3 py-1.5 text-[13px] font-medium text-white transition hover:bg-slate-700 disabled:opacity-50"
           >
-            Approve
+            {draft ? `${label} edited` : label}
           </button>
+          {canEdit && (
+            <button
+              disabled={busy}
+              onClick={() => setDraft(draft ? null : { ...a.payload })}
+              className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[13px] text-slate-700 transition hover:bg-amber-100/60 disabled:opacity-50"
+            >
+              {draft ? "Discard edits" : "Edit"}
+            </button>
+          )}
           <button
             disabled={busy}
             onClick={() => decide(false)}

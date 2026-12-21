@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
@@ -67,7 +68,7 @@ async def revalidate(db: AsyncSession, principal: Principal, tool: str, p: dict[
             raise ActionInvalid("the meeting has already started")
     if tool == "schedule_meeting" and _parse_local(p["start"], principal.timezone) <= now:
         raise ActionInvalid("the proposed start time is in the past")
-    if tool == "post_teams_message":
+    if tool == "post_teams_message" and not p.get("to"):
         exists = await db.scalar(
             select(SourceItem.id)
             .where(
@@ -234,13 +235,41 @@ async def execute(
         return {"event_id": created.get("id"), "web_link": created.get("webLink")}
 
     if tool == "post_teams_message":
+        chat_id = p.get("chat_id")
+        if p.get("to"):
+            # A 1:1 chat with a colleague: Graph returns the existing chat when there is one.
+            bind = "https://graph.microsoft.com/v1.0/users"
+            chat = (
+                await graph.request(
+                    "POST",
+                    "/chats",
+                    json={
+                        "chatType": "oneOnOne",
+                        "members": [
+                            {
+                                "@odata.type": "#microsoft.graph.aadUserConversationMember",
+                                "roles": ["owner"],
+                                "user@odata.bind": f"{bind}('{principal.aad_object_id}')",
+                            },
+                            {
+                                "@odata.type": "#microsoft.graph.aadUserConversationMember",
+                                "roles": ["owner"],
+                                "user@odata.bind": f"{bind}('{quote(p['to'], safe='@.')}')",
+                            },
+                        ],
+                    },
+                )
+            ).json()
+            chat_id = chat.get("id")
+            if not chat_id:
+                raise ActionInvalid("Teams did not open a chat with that person")
         msg = (
             await graph.request(
                 "POST",
-                f"/chats/{p['chat_id']}/messages",
+                f"/chats/{chat_id}/messages",
                 json={"body": {"contentType": "text", "content": p["text"]}},
             )
         ).json()
-        return {"message_id": msg.get("id")}
+        return {"message_id": msg.get("id"), "chat_id": chat_id}
 
     raise ActionInvalid(f"unknown action {tool!r}")

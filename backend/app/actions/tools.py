@@ -8,7 +8,8 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
 
 from app.actions.executor import ActionInvalid, execute
 from app.actions.policy import PolicyInput, evaluate
@@ -18,6 +19,7 @@ from app.audit.writer import write_audit
 from app.auth.token_store import ReauthRequired
 from app.connectors.microsoft.common import user_path
 from app.connectors.microsoft.graph_client import GraphError
+from app.db.models import Person, SourceItem
 
 Email = str
 
@@ -27,14 +29,30 @@ class _Input(BaseModel):
 
 
 class EmailInput(_Input):
-    to: list[Email] = Field(min_length=1, max_length=20)
+    to: list[Email] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Required for a new email. For a reply, leave empty to answer everyone on "
+        "the chain (or only the sender with reply_all=false).",
+    )
     cc: list[Email] = Field(default_factory=list, max_length=20)
     subject: str = Field(default="", max_length=300, description="Ignored for replies.")
     body: str = Field(min_length=1, max_length=20_000, description="Plain text.")
     reply_to_id: str | None = Field(
-        default=None, description="Item id of the email being replied to."
+        default=None,
+        description="Item id of an email in the chain being answered: the reply goes into that "
+        "same thread (to its latest message). Always set it when answering an email.",
+    )
+    reply_all: bool = Field(
+        default=True, description="Replies: everyone on the chain (default) or just the sender."
     )
     rationale: str = Field(max_length=500, description="Why the CEO would want this.")
+
+    @model_validator(mode="after")
+    def _needs_recipients(self) -> EmailInput:
+        if not self.to and not self.reply_to_id:
+            raise ValueError("a new email needs at least one recipient in 'to'")
+        return self
 
 
 class RespondInviteInput(_Input):
@@ -55,9 +73,22 @@ class ScheduleMeetingInput(_Input):
 
 
 class PostTeamsInput(_Input):
-    chat_id: str = Field(description="thread_id of a Teams chat item.")
+    chat_id: str | None = Field(
+        default=None, description="thread_id of a Teams chat item (to answer in that chat)."
+    )
+    to: Email | None = Field(
+        default=None,
+        description="Or a colleague's work email: a 1:1 Teams message to them (the existing "
+        "chat with them, or a new one).",
+    )
     text: str = Field(min_length=1, max_length=4_000)
     rationale: str = Field(max_length=500)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> PostTeamsInput:
+        if bool(self.chat_id) == bool(self.to):
+            raise ValueError("give either chat_id or to")
+        return self
 
 
 class FindTimesInput(_Input):
@@ -85,6 +116,7 @@ async def _act(
     rationale: str | None,
     reply_to: uuid.UUID | None = None,
     related: list[uuid.UUID] | None = None,
+    notes: list[str] | None = None,
 ) -> dict[str, Any]:
     decision = await evaluate(
         ctx.db,
@@ -108,6 +140,8 @@ async def _act(
     )
     if decision.verdict == "deny":
         return {"status": "refused", "reason": decision.reason}
+    if notes:
+        decision.warnings = [*decision.warnings, *notes]
     if decision.verdict == "auto":
         if ctx.graph is None:
             return {"status": "unavailable", "reason": "Microsoft 365 actions are not connected."}
@@ -163,32 +197,151 @@ async def _act(
     }
 
 
-async def draft_email(ctx: ToolContext, a: EmailInput) -> dict[str, Any]:
+def _addresses(recipients: Any) -> list[str]:
+    out: list[str] = []
+    for r in recipients or []:
+        addr = ((r or {}).get("emailAddress") or {}).get("address")
+        if addr:
+            out.append(str(addr).strip().lower())
+    return out
+
+
+async def _latest_in_chain(ctx: ToolContext, item_id: uuid.UUID) -> SourceItem | None:
+    """The newest received email in the same thread (the reply then quotes the whole chain);
+    the given email itself when it is the newest or has no thread."""
+    item = await ctx.db.scalar(
+        select(SourceItem).where(
+            SourceItem.id == item_id,
+            SourceItem.principal_id == ctx.principal.id,
+            SourceItem.source == "mail",
+            SourceItem.is_deleted.is_(False),
+        )
+    )
+    if item is None or not item.thread_id:
+        return item
+    latest = await ctx.db.scalar(
+        select(SourceItem)
+        .where(
+            SourceItem.principal_id == ctx.principal.id,
+            SourceItem.source == "mail",
+            SourceItem.thread_id == item.thread_id,
+            SourceItem.is_deleted.is_(False),
+            SourceItem.extra["folder"].astext == "inbox",
+            SourceItem.occurred_at >= item.occurred_at,
+        )
+        .order_by(SourceItem.occurred_at.desc())
+        .limit(1)
+    )
+    return latest or item
+
+
+async def _chain_people(ctx: ToolContext, item: SourceItem) -> tuple[list[str], list[str]]:
+    """(to, cc) for a reply-all to `item`, without the CEO: from Outlook when connected (exact
+    To/Cc), else from the people stored with the email (sender in To, the others in Cc)."""
+    me = {ctx.principal.email.lower()}
+    if ctx.graph is not None:
+        try:
+            m = (
+                await ctx.graph.request(
+                    "GET",
+                    f"{user_path(ctx.principal)}/messages/{item.external_id}",
+                    params={"$select": "from,toRecipients,ccRecipients"},
+                )
+            ).json()
+            heads = _addresses([m.get("from")]) + _addresses(m.get("toRecipients"))
+            first = [a for a in dict.fromkeys(heads) if a not in me]
+            rest = _addresses(m.get("ccRecipients"))
+            return first, [a for a in dict.fromkeys(rest) if a not in me and a not in first]
+        except (GraphError, ReauthRequired, ValueError):
+            pass
+    ids = [i for i in [item.author_person_id, *item.participant_person_ids] if i]
+    people = {
+        p.id: p
+        for p in await ctx.db.scalars(
+            select(Person).where(Person.principal_id == ctx.principal.id, Person.id.in_(ids))
+        )
+    }
+    to: list[str] = []
+    cc: list[str] = []
+    for i in ids:
+        p = people.get(i)
+        addr = (p.emails[0].lower() if p and p.emails else None) if p else None
+        if not addr or addr in me or addr in to or addr in cc:
+            continue
+        (to if i == item.author_person_id else cc).append(addr)
+    return to, cc
+
+
+async def _email_payload(
+    ctx: ToolContext, a: EmailInput
+) -> tuple[dict[str, Any], uuid.UUID | None, list[str]] | dict[str, Any]:
+    """The payload to propose, the replied-to item and notes for the approval card; or a
+    refusal."""
     payload = a.model_dump(exclude={"rationale"})
+    if not a.reply_to_id:
+        return payload, None, []
+    rid = _uuid(a.reply_to_id)
+    item = await _latest_in_chain(ctx, rid) if rid else None
+    if item is None:
+        return {"status": "refused", "reason": "reply_to_id is not an email the CEO has"}
+    payload["reply_to_id"] = str(item.id)
+    notes: list[str] = []
+    to, cc = [r.lower() for r in a.to], [r.lower() for r in a.cc]
+    chain_to, chain_cc = await _chain_people(ctx, item)
+    if not to:
+        to = chain_to[:1] if not a.reply_all else chain_to
+        cc = cc if not a.reply_all else list(dict.fromkeys([*cc, *chain_cc]))
+        cc = [c for c in cc if c not in to]
+    if not to:
+        return {"status": "refused", "reason": "no one to reply to on that email; give 'to'"}
+    on_chain = set(chain_to) | set(chain_cc)
+    newcomers = [r for r in [*to, *cc] if on_chain and r not in on_chain]
+    if newcomers:
+        notes.append(
+            f"Not on this email chain: {', '.join(newcomers)}. They will see the earlier "
+            "messages quoted below the reply."
+        )
+    payload.update({"to": to, "cc": cc, "subject": item.subject or ""})
+    return payload, item.id, notes
+
+
+async def draft_email(ctx: ToolContext, a: EmailInput) -> dict[str, Any]:
+    built = await _email_payload(ctx, a)
+    if isinstance(built, dict):
+        return built
+    payload, reply_to, notes = built
     return await _act(
         ctx,
         tool="draft_email",
         risk="draft",
         payload=payload,
-        recipients=[*a.to, *a.cc],
-        summary=f"Draft to {', '.join(a.to)}: {a.subject or '(reply)'}",
+        recipients=[*payload["to"], *payload["cc"]],
+        summary=f"{'Draft reply (same email chain)' if reply_to else 'Draft'} to "
+        + ", ".join(payload["to"])
+        + f": {payload['subject'] or '(no subject)'}",
         rationale=a.rationale,
-        reply_to=_uuid(a.reply_to_id),
+        reply_to=reply_to,
+        notes=notes,
     )
 
 
 async def send_email(ctx: ToolContext, a: EmailInput) -> dict[str, Any]:
-    payload = a.model_dump(exclude={"rationale"})
+    built = await _email_payload(ctx, a)
+    if isinstance(built, dict):
+        return built
+    payload, reply_to, notes = built
     return await _act(
         ctx,
         tool="send_email",
         risk="act",
         payload=payload,
-        recipients=[*a.to, *a.cc],
-        summary=f"{'Reply' if a.reply_to_id else 'Email'} to {', '.join(a.to)}"
-        + (f": {a.subject}" if a.subject else ""),
+        recipients=[*payload["to"], *payload["cc"]],
+        summary=f"{'Reply (same email chain)' if reply_to else 'Email'} to "
+        + ", ".join(payload["to"])
+        + (f": {payload['subject']}" if payload["subject"] else ""),
         rationale=a.rationale,
-        reply_to=_uuid(a.reply_to_id),
+        reply_to=reply_to,
+        notes=notes,
     )
 
 
@@ -227,10 +380,25 @@ async def schedule_meeting(ctx: ToolContext, a: ScheduleMeetingInput) -> dict[st
 
 
 async def post_teams_message(ctx: ToolContext, a: PostTeamsInput) -> dict[str, Any]:
-    from sqlalchemy import select
+    if a.to:
+        from app.actions.policy import internal_domains, is_internal
 
-    from app.db.models import SourceItem
-
+        to = a.to.strip().lower()
+        if not is_internal(to, internal_domains(ctx.principal)):
+            return {
+                "status": "refused",
+                "reason": "Teams messages by address go to colleagues in the organisation only; "
+                "for someone outside, send an email.",
+            }
+        return await _act(
+            ctx,
+            tool="post_teams_message",
+            risk="act",
+            payload={"to": to, "text": a.text, "chat_id": None},
+            recipients=[to],
+            summary=f"Teams message to {to}: {a.text[:80]}",
+            rationale=a.rationale,
+        )
     anchor = await ctx.db.scalar(
         select(SourceItem.id)
         .where(
@@ -249,7 +417,7 @@ async def post_teams_message(ctx: ToolContext, a: PostTeamsInput) -> dict[str, A
         ctx,
         tool="post_teams_message",
         risk="act",
-        payload=a.model_dump(exclude={"rationale"}),
+        payload={"chat_id": a.chat_id, "text": a.text, "to": None},
         recipients=[],
         summary=f"Teams message: {a.text[:80]}",
         rationale=a.rationale,
@@ -332,8 +500,11 @@ ACTION_TOOLS: list[Tool] = [
     Tool(
         name="send_email",
         description=(
-            "Propose sending an email or reply as the CEO. Queued for the CEO's approval unless "
-            "their rules allow it. Recipients must be addresses the CEO gave you or known contacts."
+            "Propose sending an email or reply as the CEO. Queued for the CEO's approval (they "
+            "see and can edit it in chat) unless their rules allow it. To answer an email, set "
+            "reply_to_id: the reply goes into the same email chain, by default to everyone on "
+            "it; never start a new email for a reply. Recipients must be addresses the CEO gave "
+            "you, people on the chain, or known contacts."
         ),
         input_model=EmailInput,
         handler=send_email,
@@ -363,7 +534,10 @@ ACTION_TOOLS: list[Tool] = [
     ),
     Tool(
         name="post_teams_message",
-        description="Propose posting a message to one of the CEO's Teams chats.",
+        description=(
+            "Propose a Teams message as the CEO: in one of their chats (chat_id, e.g. to answer "
+            "there) or 1:1 to a colleague by work email (to). Queued for approval."
+        ),
         input_model=PostTeamsInput,
         handler=post_teams_message,
         risk_level="act",

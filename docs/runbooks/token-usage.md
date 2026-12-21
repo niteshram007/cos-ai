@@ -47,3 +47,31 @@ and every earlier tool result.
   - Before this change, resuming a task that had hit its step budget paused it again
     immediately.
 - Tasks created before this change have no `max_cost_usd`. They use the setting's value.
+
+### Repeated questions and the chat home (2026-12-21)
+
+- **Chat home cards** (`backend/app/agent/home.py`): the daily brief, commitments, to-do and
+  planner cards are built from the database with no AI call (`GET /api/v1/chat/home`).
+- **Selected cards travel with the message.** When the person selects cards and asks, a compact
+  text block of that data goes with the message. The model answers in one pass instead of
+  several tool round trips, each of which re-sends the whole prompt.
+  - Those turns always use the standard tier, so words like "brief" or "plan" don't upgrade
+    them to the high-effort tier.
+- **Same question, same data: no AI call.** A card question in a new conversation is keyed on:
+  - the message;
+  - the selected cards;
+  - a hash of the cards' data;
+  - the prompt version.
+
+  The answer is kept in Redis (`homeans:<person>:<hash>`) for 3 hours.
+  - Asking the same thing again while the data is unchanged replays that answer. It shows as
+    the `local` tier, is stored with `meta.reused`, and makes no model call.
+  - Any change to the data (a new commitment, a meeting moving, the planner's quarter-hour
+    clock) gives a new key.
+  - Only answers that used read-only tools are kept. Nothing that proposed an action, changed
+    the to-do or saved memory is kept.
+- **One read tool for the day.** `get_overview` returns brief, commitments, to-do and planner in
+  a single tool call, instead of the model searching mail, calendar and commitments separately.
+- **Daily brief "regenerate"** (`POST /api/v1/briefs/generate`): when today's brief was written
+  from exactly the same data, the existing brief is returned with no AI call. This uses the
+  Redis key `briefctx:<person>:<date>`, kept for 26 hours.

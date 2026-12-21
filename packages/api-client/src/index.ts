@@ -458,7 +458,27 @@ export type ChatMessage = {
   kind?: "notice";
   task_id?: string | null;
   attachments?: { id: string; filename: string }[];
+  /** Home cards the person selected with this message. */
+  cards?: HomeCardKey[];
 };
+
+/** The chat home's cards (GET /chat/home), built from the person's data with no AI call. */
+export type HomeCardKey = "brief" | "commitments" | "todo" | "planner";
+
+export type HomeCard = {
+  key: HomeCardKey;
+  title: string;
+  count: number;
+  preview: string[];
+  empty: boolean;
+  overdue?: number;
+  clashes?: number;
+  replies?: number;
+  stale?: boolean;
+  date?: string;
+};
+
+export type ChatHome = { cards: HomeCard[]; headline: string | null };
 
 export type ConversationSummary = { id: string; title: string | null; updated_at: string };
 
@@ -1421,12 +1441,22 @@ export const api = {
     documentIds: string[] = [],
     clientId?: string,
     model: string = "auto",
+    cards: HomeCardKey[] = [],
   ) =>
     streamEvents(
       "/api/v1/chat",
-      { message, conversation_id: conversationId, document_ids: documentIds, client_id: clientId ?? null, model },
+      {
+        message,
+        conversation_id: conversationId,
+        document_ids: documentIds,
+        client_id: clientId ?? null,
+        model,
+        cards,
+      },
       onEvent,
     ),
+  /** The chat home's cards: daily brief, commitments, to-do and planner. */
+  chatHome: () => request<ChatHome>("/api/v1/chat/home"),
   /** With a model endpoint (`provider.kind` "endpoint") `models` is empty: nothing to choose. */
   chatModels: () =>
     request<{ default: string; models: { id: string; label: string }[]; provider?: ChatProviderInfo }>(

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import aliased
 
-from app.api.deps import CurrentSession, DbDep
+from app.api.deps import CurrentSession, DbDep, RedisDep
 from app.api.v1.chat import LLMDep
 from app.audit.writer import write_audit
 from app.db.models import (
@@ -304,10 +304,12 @@ async def latest_brief(session: CurrentSession, db: DbDep) -> dict[str, Any]:
 
 
 @router.post("/briefs/generate")
-async def brief_now(session: CurrentSession, db: DbDep, llm: LLMDep) -> dict[str, Any]:
+async def brief_now(
+    session: CurrentSession, db: DbDep, llm: LLMDep, redis: RedisDep
+) -> dict[str, Any]:
     principal = await _principal(db, session)
     try:
-        brief = await generate_brief(db, llm, principal)
+        brief = await generate_brief(db, llm, principal, redis=redis)
     except LLMError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     await write_audit(

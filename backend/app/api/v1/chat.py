@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anthropic
@@ -21,7 +22,9 @@ from sqlalchemy import func, select
 
 from app.actions.tools import ACTION_TOOLS
 from app.agent import allowance, conversations
+from app.agent import home as home_cards
 from app.agent.capabilities import microsoft_connected, tools_for
+from app.agent.home_tools import HOME_TOOLS
 from app.agent.knowledge import (
     KNOWLEDGE_TOOLS,
     PROMPT_FACTS,
@@ -30,7 +33,7 @@ from app.agent.knowledge import (
     list_facts,
 )
 from app.agent.promise_tools import PROMISE_TOOLS
-from app.agent.prompts import light_system_prompt
+from app.agent.prompts import PROMPT_VERSION, light_system_prompt
 from app.agent.providers import ChatProvider, provider_for
 from app.agent.recall_tools import RECALL_TOOLS
 from app.agent.router import Route, history_uses_tools, route
@@ -58,6 +61,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 _CITATION = re.compile(r"\[\[([0-9a-f-]{36})\]\]")
 CHAT_TOOLS = [
     *MEMORY_TOOLS,
+    *HOME_TOOLS,
     *ACTION_TOOLS,
     *KNOWLEDGE_TOOLS,
     *TASK_TOOLS,
@@ -123,6 +127,47 @@ class ChatRequest(BaseModel):
     # "auto" (or absent): the router picks the model per message. Otherwise one of
     # GET /chat/models, used for this message with the full set of tools.
     model: str | None = Field(default=None, max_length=64)
+    # Cards the person selected on the chat home (daily brief, commitments, to-do, planner):
+    # their current data travels with this message and the agent answers from it.
+    cards: list[Literal["brief", "commitments", "todo", "planner"]] = Field(
+        default_factory=list, max_length=4
+    )
+
+
+# Tools that only read: a home-card answer that used nothing else may be reused (below).
+_READ_ONLY = {
+    "get_overview",
+    "search_memory",
+    "get_item",
+    "get_thread",
+    "get_calendar",
+    "get_meeting",
+    "recent_emails",
+    "find_person",
+    "recall_memory",
+    "list_promises",
+}
+ANSWER_TTL = 3 * 3600
+
+
+def _answer_key(principal_id: uuid.UUID, message: str, cards: Sequence[str], data: str) -> str:
+    raw = "\x1f".join([PROMPT_VERSION, message.strip().lower(), ",".join(sorted(cards)), data])
+    return f"homeans:{principal_id}:{hashlib.sha256(raw.encode()).hexdigest()[:40]}"
+
+
+def _reusable(records: list[TurnRecord]) -> str | None:
+    """The answer text, if this turn only read (no action, approval or memory change)."""
+    for r in records:
+        if r.role != "assistant":
+            continue
+        for b in r.content:
+            if b.get("type") == "tool_use" and b.get("name") not in _READ_ONLY:
+                return None
+    final = next((r for r in reversed(records) if r.role == "assistant"), None)
+    if final is None or final.meta.get("stop_reason") != "end_turn":
+        return None
+    text = str(final.meta.get("text") or "").strip()
+    return text or None
 
 
 MODEL_LABELS = {
@@ -130,6 +175,16 @@ MODEL_LABELS = {
     "claude-sonnet-5-5": "Claude Sonnet 5.5",
     "claude-haiku-5-5": "Claude Haiku 5.5",
 }
+
+
+@router.get("/home")
+async def home(session: CurrentSession, db: DbDep) -> dict[str, Any]:
+    """The chat home's cards, built from the database (no AI call)."""
+    principal = await db.get(Principal, session.principal_uuid)
+    if principal is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+    cards = await home_cards.build_cards(db, principal)
+    return {"cards": [c.view() for c in cards], "headline": home_cards.headline(cards)}
 
 
 @router.get("/models")
@@ -233,6 +288,49 @@ async def chat(
             if chosen is not None and decision.tier in ("local", "light"):
                 # A model the person picked answers every message, with tools.
                 decision = Route("standard", "model chosen")
+            cards = list(dict.fromkeys(body.cards))
+            card_data: list[home_cards.CardData] = []
+            answer_key: str | None = None
+            if cards:
+                # Selected home cards: the data is in the message, so the standard tier
+                # answers in one pass (no local/light shortcut, no "deep" upgrade from words
+                # like "brief" or "plan").
+                if chosen is None:
+                    decision = Route("standard", "home cards")
+                card_data = await home_cards.build_cards(db, principal, cards)
+                if not history and not attachments and chosen is None:
+                    answer_key = _answer_key(
+                        principal_id, body.message, cards, home_cards.data_hash(card_data)
+                    )
+                    reused = await redis.get(answer_key)
+                    if reused:
+                        # The same question about the same, unchanged data: the earlier answer
+                        # again, with no AI call.
+                        text = reused.decode() if isinstance(reused, bytes) else str(reused)
+                        yield _sse("route", {"tier": "local", "model": None})
+                        yield _sse("text", {"text": text})
+                        yield _sse("done", {"citations": {}})
+                        await conversations.persist(
+                            db,
+                            conv.id,
+                            [
+                                TurnRecord(
+                                    "user",
+                                    [{"type": "text", "text": body.message}],
+                                    visible=True,
+                                    meta={"text": body.message, "cards": cards},
+                                ),
+                                TurnRecord(
+                                    "assistant",
+                                    [{"type": "text", "text": text}],
+                                    visible=True,
+                                    meta={"text": text, "tier": "local", "reused": True},
+                                ),
+                            ],
+                        )
+                        conv.updated_at = func.now()
+                        await db.commit()
+                        return
             if decision.tier == "local" and decision.reply is not None:
                 # Answered on the server: no AI call, no tokens.
                 yield _sse("route", {"tier": "local", "model": None})
@@ -333,6 +431,9 @@ async def chat(
                     redis=redis,
                     enqueue_task=enqueue_task,
                 )
+                if card_data:
+                    block = home_cards.context_block(card_data)
+                    ctx.situation = f"{ctx.situation}\n\n{block}" if ctx.situation else block
                 if decision.tier == "light":
                     # Small, fast model; no tools, no situation block.
                     ctx.situation = None
@@ -397,6 +498,13 @@ async def chat(
                         {"message": "Something went wrong while answering. Please try again."},
                     )
                 finally:
+                    if cards and records and records[0].role == "user":
+                        records[0].meta["cards"] = cards
+                    if answer_key is not None and (answer := _reusable(records)):
+                        try:
+                            await redis.set(answer_key, answer, ex=ANSWER_TTL)
+                        except Exception:  # noqa: BLE001 - reuse is an optimisation
+                            log.warning("home answer not stored", exc_info=True)
                     for r in records:
                         if r.role == "assistant":
                             r.meta["tier"] = decision.tier
@@ -497,6 +605,8 @@ async def get_conversation(
             }
             if r.meta.get("attachments"):
                 item["attachments"] = r.meta["attachments"]
+            if r.meta.get("cards"):
+                item["cards"] = r.meta["cards"]
             messages.append(item)
     for m in messages:
         used = set(_CITATION.findall(m["text"]))
