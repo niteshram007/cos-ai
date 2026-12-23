@@ -415,6 +415,20 @@ could be offered for recording. Names are now cut to 256 characters and addresse
 characters (not real addresses) are left out instead of failing the round
 (`app/intelligence/entities.py`); the next round catches up by itself.
 
+**Deployed 2026-12-23:**
+- 02:56 UTC, release `20261223-025556-ef988f5` (before: `20261221-144007-1cd2c3a`), no migration.
+  Backup `cos-20261223T025550Z.dump` (checksum checked) and `.env.prod` copied first; the only
+  setting changed was `TRANSCRIPTS_ENABLED` `'false'` → `'true'`. Checked after: all services
+  healthy; browser workspace sessions end after 720 idle minutes (the 12-hour limit), admin console
+  and desktop after 30; the transcript sync ran and recorded the tenant notice; audit chain intact.
+- 03:12 UTC, release `20261223-031227-d872478` (the calendar fix), no migration. Backup
+  `cos-20261223T031223Z.dump` first. The stuck calendar caught up at once (261 events, no
+  calendar sync failing); no errors after the new worker started (03:14:27).
+- The pre-deploy copies were removed after these checks; the hourly backups keep 14 days.
+- **Rollback:** `scripts/deploy.sh rollback` (code), and set `TRANSCRIPTS_ENABLED='false'` in
+  `~/cos/shared/.env.prod` to stop asking Microsoft for transcripts. `WEB_IDLE_SIGN_OUT=true`
+  restores the browser's 30-minute idle sign-out without a code change.
+
 **Not changed:** the desktop app's "Start Chief of Staff when I log in" default (needs a desktop
 release); auto-record rules (meetings not yet accepted, private ones and ones with outside guests
 are still asked about first).
