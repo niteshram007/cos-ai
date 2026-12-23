@@ -2,7 +2,9 @@
 httpOnly cookie; Redis keys use a hash of that id so a Redis dump does not expose live session ids.
 
 Lifetimes: a session ends after `idle_seconds` without use (the Redis key's expiry, extended on
-each use) and in any case `ttl_seconds` after it was created. `auth_at` records the last time the
+each use) and in any case `ttl_seconds` after it was created. Browser workspace sessions (not
+admin, not desktop) skip the idle limit unless `idle_browser_members` is set: a browser tab records
+Teams calls only while it stays signed in. `auth_at` records the last time the
 person proved who they are (sign-in or re-check), for step-up on sensitive actions."""
 
 from __future__ import annotations
@@ -42,14 +44,27 @@ def _key(session_id: str) -> str:
 
 
 class SessionStore:
-    def __init__(self, redis: Redis, ttl_seconds: int, idle_seconds: int | None = None) -> None:
+    def __init__(
+        self,
+        redis: Redis,
+        ttl_seconds: int,
+        idle_seconds: int | None = None,
+        *,
+        idle_browser_members: bool = True,
+    ) -> None:
         self._redis = redis
         self._ttl = ttl_seconds
         self._idle = min(idle_seconds or ttl_seconds, ttl_seconds)
+        self._idle_browser_members = idle_browser_members
+
+    def idle_applies(self, data: SessionData) -> bool:
+        """Whether this session ends after the idle window (else only at the absolute limit)."""
+        return data.admin or data.device_id is not None or self._idle_browser_members
 
     def _expiry(self, data: SessionData, now: float) -> int:
         remaining = int(data.created_at + self._ttl - now)
-        return max(1, min(self._idle, remaining))
+        idle = self._idle if self.idle_applies(data) else self._ttl
+        return max(1, min(idle, remaining))
 
     async def _write(self, session_id: str, data: SessionData, now: float) -> None:
         expiry = self._expiry(data, now)

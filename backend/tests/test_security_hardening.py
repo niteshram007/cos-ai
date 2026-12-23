@@ -258,6 +258,33 @@ async def test_sessions_end_when_idle_and_at_absolute_limit(fake_redis, monkeypa
     assert await store.get("x" * 500) is None
 
 
+async def test_browser_workspace_sessions_skip_the_idle_limit(fake_redis, monkeypatch):
+    """Since 2026-12-23 a browser workspace stays signed in while open (it records Teams calls);
+    admin console and desktop sessions still end when idle, and all at the absolute limit."""
+    import app.auth.sessions as sessions_mod
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(sessions_mod.time, "time", lambda: now[0])
+    store = SessionStore(fake_redis, ttl_seconds=3600, idle_seconds=600, idle_browser_members=False)
+    member, _ = await store.create(uuid.uuid4())
+    admin, _ = await store.create(uuid.uuid4(), admin=True, mfa=True)
+    desktop, _ = await store.create(uuid.uuid4(), device_id=uuid.uuid4())
+    assert 600 < await fake_redis.ttl(sessions_mod._key(member)) <= 3600
+    assert 0 < await fake_redis.ttl(sessions_mod._key(admin)) <= 600
+    assert 0 < await fake_redis.ttl(sessions_mod._key(desktop)) <= 600
+    now[0] += 3601
+    assert await store.get(member) is None  # the absolute limit still applies
+
+
+async def test_me_tells_the_browser_when_to_sign_out(client, fake_redis, principal, login):
+    me = (await client.get("/api/v1/auth/me")).json()
+    assert me["client"] == "web" and me["idle_minutes"] == 0  # browser workspace: never idle
+    sid, _ = await SessionStore(fake_redis, 3600).create(principal.id, device_id=uuid.uuid4())
+    client.cookies.set("cos_session", sid)
+    me = (await client.get("/api/v1/auth/me")).json()
+    assert me["client"] == "desktop" and me["idle_minutes"] == get_settings().session_idle_minutes
+
+
 async def test_lockout_is_per_address(fake_redis):
     for _ in range(MAX_FAILURES):
         await record_failure(fake_redis, "ceo@acme.example", "203.0.113.9")

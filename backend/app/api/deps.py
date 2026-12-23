@@ -33,6 +33,7 @@ def session_store(redis: Redis, settings: Settings) -> SessionStore:
         redis,
         ttl_seconds=settings.session_ttl_hours * 3600,
         idle_seconds=settings.session_idle_minutes * 60,
+        idle_browser_members=settings.web_idle_sign_out,
     )
 
 

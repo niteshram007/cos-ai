@@ -178,6 +178,8 @@ Goal: a transcript within ~10 minutes. Measured on this server
 | `AUTO_RECORD_ALLOW_AUTO` | `true` | `false`: people can choose only *Ask* or *Do nothing*; an earlier *Auto* choice acts (and shows in Settings) as *Ask*. |
 | `AUTO_RECORD_EXTERNAL_ASK` | `true` | Always ask first when anyone outside `INTERNAL_DOMAINS` (or the person's own domain) is invited. |
 | `AUTO_RECORD_SKIP_KEYWORDS` | (none) | Comma-separated whole words; meetings whose title contains one are never offered (e.g. `1:1,HR,interview`). |
+| `TRANSCRIPTS_ENABLED` | `true` | Pick up Teams' own transcripts of meetings the person organised or was invited to, with no app open (checked every 15 minutes for 7 days after a meeting). Needs Graph access to transcripts allowed for the tenant; see "Meetings missed when no app is open" below. |
+| `WEB_IDLE_SIGN_OUT` | `false` | `true`: the browser workspace signs people out after `SESSION_IDLE_MINUTES` without activity, as before 2026-12-23. Admin console and desktop sessions always do; every session ends `SESSION_TTL_HOURS` (12) after sign-in. |
 
 ## Privacy and consent
 
@@ -362,3 +364,50 @@ application permission (admin consent in Entra), `/recordings/live/call-status` 
   Nitesh's desktop call (already large-v3-turbo) got new notes only (7 topics/24 points); its 2 edited and 2 closed
   action items were kept. Notes cost $0.43 in total. No webhooks configured, so nothing was sent out. To undo, restore
   `meetings.digest` and the transcript `body_text`/`extra` from the backup file.
+
+## Meetings missed when no app is open (2026-12-23)
+
+**Reported:** meetings were recorded only while Chief of Staff was open, so most were missed. In
+the 14 days to 2026-12-23, 1 of 29 Teams meetings in production had a transcript.
+
+**Causes (checked in production):**
+- Recording happens in a client: the desktop app (it records calls while running; closing the
+  window keeps it in the tray, but "Start Chief of Staff when I log in" is off by default, so after
+  a restart it isn't running until someone opens it) or a signed-in browser tab (it records when
+  Teams shows the person in a call; Teams presence works, delegated `Presence.Read.All`).
+- The browser workspace signed people out after 30 minutes without mouse or keyboard activity,
+  which is exactly what happens during a call, so the tab stopped recording.
+- The server-side route, Teams' own transcripts, was off (`TRANSCRIPTS_ENABLED=false`), and
+  Microsoft refuses it anyway: every lookup (as organiser or invitee, `/me` or `/users/{id}`)
+  answers 403 "Graph API access to transcripts is disabled for this tenant". That is a Microsoft
+  365 tenant setting; nothing on the request side gets around it. The delegated permission
+  `OnlineMeetingTranscript.Read.All` itself is granted.
+
+**Changed:**
+- Browser workspace sessions no longer end for inactivity (`WEB_IDLE_SIGN_OUT=false`; `/auth/me`
+  returns `idle_minutes: 0`, so the browser's idle timer doesn't run). An open tab stays signed in
+  until the 12-hour session limit. Admin console sessions (password + authenticator) and desktop
+  sessions still end after 30 idle minutes. People should lock their computer when they leave it.
+- Teams transcripts are switched on (`TRANSCRIPTS_ENABLED=true`). While the tenant refuses, the
+  first refusal stops the round, Settings → Connected data shows "Teams transcripts are turned off
+  for your organisation's Microsoft 365…", meetings are left as they are, and Microsoft is asked
+  again every 6 hours. Once the tenant allows it, transcripts of meetings that were transcribed in
+  Teams (up to 7 days back) arrive with no deploy, and get notes, decisions and actions like a
+  recording.
+
+**For Mindteck IT (Teams administrators), to have meetings captured with no app open:**
+1. Allow Graph API access to meeting transcripts for the tenant (it currently answers
+   "disabled for this tenant").
+2. Keep transcription allowed in the Teams meeting policy (`AllowTranscription`), for organisers
+   and for the people who start it.
+3. Optionally let organisers have meetings transcribed automatically: the meeting policy's
+   `AutoRecording` setting shows "Record and transcribe automatically" in meeting options (off by
+   default for meetings). Microsoft's auto-recording page says that setting doesn't cover
+   transcripts, so check after turning it on that an automatically recorded meeting also has a
+   transcript.
+A Teams transcript exists only when someone transcribed the meeting; the server can't record
+audio itself.
+
+**Not changed:** the desktop app's "Start Chief of Staff when I log in" default (needs a desktop
+release); auto-record rules (meetings not yet accepted, private ones and ones with outside guests
+are still asked about first).

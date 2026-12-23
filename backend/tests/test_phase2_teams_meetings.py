@@ -312,3 +312,78 @@ async def test_transcript_sync_links_meeting(db, principal, client, login):
     assert m["subject"] == "Acme QBR" and m["transcript_status"] == "available"
     detail = (await client.get(f"/api/v1/meetings/{m['id']}")).json()
     assert detail["transcripts"][0]["excerpt"].startswith("[00:01] Asha Rao")
+
+
+@respx.mock
+async def test_transcripts_turned_off_for_tenant_backs_off(db, principal):
+    from app.connectors.microsoft import transcripts as tmod
+
+    now = datetime.now(timezone.utc)
+    pipeline = make_pipeline(db, principal, None)
+    await pipeline.upsert(
+        [
+            NormalizedItem(
+                source="calendar",
+                external_id=f"ev-tenant-off-{i}",
+                occurred_at=now - timedelta(hours=3 + i),
+                ends_at=now - timedelta(hours=2 + i),
+                subject=f"Review {i}",
+                people=[PersonRef("ceo@contoso.example", "Test CEO", "organizer")],
+                extra={"join_url": f"https://teams.microsoft.com/l/meetup-join/{i}"},
+            )
+            for i in range(3)
+        ]
+    )
+    await pipeline.commit()
+    me = principal.aad_object_id
+    calls: list[str] = []
+    blocked = [True]
+
+    def handler(request: httpx.Request):
+        path = request.url.path
+        calls.append(path)
+        if path == f"/v1.0/users/{me}/onlineMeetings":
+            n = request.url.params["$filter"].rstrip("'")[-1]
+            return httpx.Response(200, json={"value": [{"id": f"OM{n}"}]})
+        if path.endswith("/transcripts") and blocked[0]:
+            return httpx.Response(
+                403,
+                json={
+                    "error": {
+                        "code": "Forbidden",
+                        "message": "Graph API access to transcripts is disabled for this tenant.",
+                    }
+                },
+            )
+        if path.endswith("/transcripts"):
+            return httpx.Response(200, json={"value": []})
+        return httpx.Response(404, json={"error": {"code": "unexpected"}})
+
+    respx.route(host="graph.microsoft.com").mock(side_effect=handler)
+    await _sync(db, principal, "transcript")
+    # One refusal stops the round: the other meetings aren't asked about.
+    assert sum(p.endswith("/transcripts") for p in calls) == 1
+    state = await db.scalar(
+        select(SyncState).where(
+            SyncState.principal_id == principal.id, SyncState.source == "transcript"
+        )
+    )
+    assert state.last_error == tmod.TENANT_OFF
+    meetings = list(await db.scalars(select(Meeting).where(Meeting.principal_id == principal.id)))
+    assert all(m.transcript_status == "pending" for m in meetings)  # nothing marked as missing
+
+    # Within the back-off window nothing is asked at all.
+    calls.clear()
+    await _sync(db, principal, "transcript")
+    assert calls == []
+
+    # Later, with the setting turned on, the round runs and the notice goes away.
+    state.last_synced_at = now - tmod.TENANT_RECHECK - timedelta(minutes=1)
+    for m in meetings:
+        m.last_checked_at = None
+    await db.commit()
+    blocked[0] = False
+    await _sync(db, principal, "transcript")
+    assert sum(p.endswith("/transcripts") for p in calls) == 3
+    await db.refresh(state)
+    assert state.last_error is None

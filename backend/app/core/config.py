@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     session_ttl_hours: int = 12  # absolute lifetime of a session, however active
     # A session not used for this long ends (the desktop app re-opens one silently).
     session_idle_minutes: int = Field(default=30, ge=5, le=24 * 60)
+    # Whether that idle limit also signs members out of the browser workspace. Off since
+    # 2026-12-23: a browser tab records Teams calls only while it stays signed in, and a call is
+    # exactly when nobody touches it. Admin console sessions still end when idle, and every
+    # session still ends SESSION_TTL_HOURS after sign-in.
+    web_idle_sign_out: bool = False
     # Sensitive actions (admin changes, turning off two-step verification) need a sign-in or
     # re-check within this window.
     step_up_minutes: int = Field(default=10, ge=1, le=120)

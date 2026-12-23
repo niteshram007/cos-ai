@@ -33,6 +33,15 @@ log = logging.getLogger(__name__)
 SOURCE = "transcript"
 RESOURCE_KEY = "onlineMeetings"
 RECHECK_MINUTES = 15
+# Microsoft 365 lets a Teams administrator turn off Graph access to transcripts for the whole
+# organisation (403 "Graph API access to transcripts is disabled for this tenant"; nothing on the
+# request side can get around it). Then every meeting gets the same answer: say so once (shown in
+# Settings) and look again now and then, so transcripts arrive by themselves once it's turned on.
+TENANT_OFF = (
+    "Teams transcripts are turned off for your organisation's Microsoft 365 (a Teams "
+    "administrator setting). Checked again every few hours."
+)
+TENANT_RECHECK = timedelta(hours=6)
 _CUE_TIME = re.compile(r"^(\d+:)?\d{1,2}:\d{2}\.\d{3}\s+-->\s+")
 _VOICE = re.compile(r"<v\s+([^>]+)>(.*?)(?:</v>|$)", re.S)
 
@@ -42,6 +51,13 @@ class Turn:
     speaker: str | None
     start_seconds: int
     text: str
+
+
+def tenant_blocked(exc: GraphError) -> bool:
+    text = f"{exc.code} {exc.message}".lower()
+    return exc.status == 403 and (
+        "graphaccesstotranscriptsdisabled" in text or "disabled for this tenant" in text
+    )
 
 
 def _seconds(stamp: str) -> int:
@@ -219,6 +235,12 @@ class TranscriptConnector:
         settings = get_settings()
         now = datetime.now(timezone.utc)
         stats = SyncStats()
+        if (
+            state.last_error == TENANT_OFF
+            and state.last_synced_at
+            and now - state.last_synced_at < TENANT_RECHECK
+        ):
+            return stats
         for event, meeting in await self._candidates(ctx, now):
             if meeting is None:
                 meeting = Meeting(principal_id=ctx.principal.id, calendar_item_id=event.id)
@@ -237,6 +259,14 @@ class TranscriptConnector:
                     f"{user_path(ctx.principal)}/onlineMeetings/{meeting.online_meeting_id}/transcripts"
                 )
             except GraphError as exc:
+                if tenant_blocked(exc):
+                    # Same answer for every meeting: leave them as they are and stop until later.
+                    log.info("teams transcripts are turned off for the tenant")
+                    state.delta_link = state.delta_link or "scan"
+                    state.last_synced_at = now
+                    state.last_error = TENANT_OFF
+                    await ctx.db.commit()
+                    return stats
                 log.info("transcript lookup failed", extra={"status": exc.status, "code": exc.code})
                 self._set_status(meeting, "error" if exc.status not in (403, 404) else "pending")
                 await ctx.db.commit()

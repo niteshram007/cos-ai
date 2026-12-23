@@ -905,7 +905,7 @@ function MeetingsCard() {
               </option>
             </select>
             <span className="mt-1 block text-xs text-slate-500">
-              In the browser: starts when Teams shows you in a call (keep a Chief of Staff tab open), and stops when the call ends. In the desktop app: when your call app
+              In the browser: starts when Teams shows you in a call, and stops when the call ends. Keep a Chief of Staff tab open (pinning it helps): it stays signed in while it is open. In the desktop app: when your call app
               (Teams, Zoom, Webex…) is using the microphone during a calendar meeting
               {policy?.external_ask !== false && "; meetings with people from outside your organisation are asked about first"}, and calls that aren&apos;t on your calendar
               are only asked about.

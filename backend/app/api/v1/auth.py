@@ -880,6 +880,8 @@ class MeResponse(BaseModel):
     mfa_enabled: bool = False
     # Two-step verification is mandatory for this account but not set up: show set-up first.
     mfa_setup_required: bool = False
+    # Minutes without activity before the browser signs out; 0 = never (browser workspace
+    # sessions since 2026-12-23, see WEB_IDLE_SIGN_OUT).
     idle_minutes: int = 30
 
 
@@ -909,5 +911,7 @@ async def me(session: CurrentSession, db: DbDep, settings: SettingsDep) -> MeRes
         mfa_enabled=mfa_enabled(grant),
         mfa_setup_required=not session.mfa
         and mfa_required(settings, "admin" if session.admin else "member"),
-        idle_minutes=settings.session_idle_minutes,
+        idle_minutes=settings.session_idle_minutes
+        if session.admin or session.device_id or settings.web_idle_sign_out
+        else 0,
     )

@@ -132,6 +132,11 @@ The tables below list what to add for planned tools. Add delegated permissions w
 | `Files.Read.All` | Delegated | No | Read OneDrive and SharePoint files the user can open (meeting prep, "find the latest deck") |
 | `Sites.Read.All` | Delegated | No | Search SharePoint sites the user can open |
 
+> **`OnlineMeetingTranscript.Read.All` is granted, but refused by the tenant (checked 2026-12-23):**
+> Graph answers 403 "Graph API access to transcripts is disabled for this tenant" for every meeting.
+> A Teams administrator has to allow Graph access to transcripts; see
+> `docs/runbooks/meeting-recordings.md`, "Meetings missed when no app is open".
+
 ### Tier 2: advanced (add when the feature is designed)
 
 | Permission | Type | Admin consent | Enables |
