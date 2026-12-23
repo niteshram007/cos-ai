@@ -387,3 +387,37 @@ async def test_transcripts_turned_off_for_tenant_backs_off(db, principal):
     assert sum(p.endswith("/transcripts") for p in calls) == 3
     await db.refresh(state)
     assert state.last_error is None
+
+
+async def test_overlong_attendee_name_does_not_stop_calendar_sync(db, principal):
+    """A calendar attendee with a 300-character name stopped a calendar syncing (2026-12-21)."""
+    now = datetime.now(timezone.utc)
+    pipeline = make_pipeline(db, principal, None)
+    long_name = "Project steering group " + "x" * 300
+    await pipeline.upsert(
+        [
+            NormalizedItem(
+                source="calendar",
+                external_id="ev-long-attendee-name",
+                occurred_at=now + timedelta(hours=1),
+                ends_at=now + timedelta(hours=2),
+                subject="Steering group",
+                people=[
+                    PersonRef("steering@contoso.example", long_name, "attendee"),
+                    PersonRef("x" * 330 + "@contoso.example", "Too long an address", "attendee"),
+                    PersonRef("asha@acme.com", "Asha Rao", "attendee"),
+                ],
+            )
+        ]
+    )
+    await pipeline.commit()
+    group = await db.scalar(
+        select(Person).where(
+            Person.principal_id == principal.id, Person.emails.any("steering@contoso.example")
+        )
+    )
+    assert group.display_name == long_name[:256]
+    event = await db.scalar(
+        select(SourceItem).where(SourceItem.external_id == "ev-long-attendee-name")
+    )
+    assert len(event.participant_person_ids) == 2  # the impossible address is left out

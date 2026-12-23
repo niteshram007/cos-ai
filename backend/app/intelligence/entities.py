@@ -32,10 +32,17 @@ FREE_MAIL_DOMAINS = frozenset(
 )
 
 
+# Column sizes of `people`: a value that doesn't fit would fail the whole sync round (one
+# calendar attendee with a 300-character name stopped a calendar from syncing, 2026-12-21).
+NAME_MAX = 256
+EMAIL_MAX = 320
+
+
 def normalise_email(address: str | None) -> str | None:
     if not address or "@" not in address:
         return None
-    return address.strip().lower()
+    address = address.strip().lower()
+    return address if len(address) <= EMAIL_MAX else None
 
 
 def ref_key(ref: PersonRef) -> str | None:
@@ -110,7 +117,7 @@ class EntityResolver:
             if ref.aad_id and not cur["aad"]:
                 cur["aad"] = ref.aad_id.lower()
             if ref.name and not cur["name"]:
-                cur["name"] = ref.name
+                cur["name"] = ref.name.strip()[:NAME_MAX] or None
         if not info:
             return {}
         await self._lock()

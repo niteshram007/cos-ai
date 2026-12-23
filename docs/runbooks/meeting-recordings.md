@@ -408,6 +408,13 @@ the 14 days to 2026-12-23, 1 of 29 Teams meetings in production had a transcript
 A Teams transcript exists only when someone transcribed the meeting; the server can't record
 audio itself.
 
+**Also found after the first deploy:** one member's calendar had not synced since 2026-12-21 15:49
+UTC: an attendee's name was longer than `people.display_name` (256 characters), so every round
+failed (`StringDataRightTruncationError`, retried every 30 minutes) and none of their newer meetings
+could be offered for recording. Names are now cut to 256 characters and addresses over 320
+characters (not real addresses) are left out instead of failing the round
+(`app/intelligence/entities.py`); the next round catches up by itself.
+
 **Not changed:** the desktop app's "Start Chief of Staff when I log in" default (needs a desktop
 release); auto-record rules (meetings not yet accepted, private ones and ones with outside guests
 are still asked about first).
